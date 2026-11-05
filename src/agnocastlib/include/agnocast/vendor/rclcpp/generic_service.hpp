@@ -123,12 +123,13 @@ public:
       throw;
     }
 
-    service_handle_ =
-      std::shared_ptr<rcl_service_t>(new rcl_service_t, [this](rcl_service_t * service) {
-        if (rcl_service_fini(service, node_handle_.get()) != RCL_RET_OK) {
+    service_handle_ = std::shared_ptr<rcl_service_t>(
+      new rcl_service_t,
+      [handle = node_handle_, service_name = service_name_](rcl_service_t * service) {
+        if (rcl_service_fini(service, handle.get()) != RCL_RET_OK) {
           RCLCPP_ERROR(
-            node_logger_.get_child("agnocast.rclcpp"),
-            "Error in destruction of rcl service handle '%s': %s", service_name_.c_str(),
+            ::rclcpp::get_node_logger(handle.get()).get_child("agnocast.rclcpp"),
+            "Error in destruction of rcl service handle '%s': %s", service_name.c_str(),
             rcl_get_error_string().str);
           rcl_reset_error();
         }
