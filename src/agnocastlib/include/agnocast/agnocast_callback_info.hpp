@@ -130,6 +130,9 @@ uint32_t register_callback(
   return callback_info_id;
 }
 
+// PoC: the publisher of the message whose callback is running on this thread, or -1 outside one.
+topic_local_id_t get_receiving_publisher_id();
+
 void receive_and_execute_message(
   uint32_t callback_info_id, pid_t my_pid, const CallbackInfo & callback_info,
   std::mutex & ready_agnocast_executables_mutex,

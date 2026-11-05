@@ -1324,6 +1324,7 @@ static int receive_msg_core(
 
     ioctl_ret->ret_entry_ids[ioctl_ret->ret_entry_num] = en->entry_id;
     ioctl_ret->ret_entry_addrs[ioctl_ret->ret_entry_num] = en->msg_virtual_address;
+    ioctl_ret->ret_publisher_ids[ioctl_ret->ret_entry_num] = en->publisher_id;
     ioctl_ret->ret_entry_num++;
   }
 

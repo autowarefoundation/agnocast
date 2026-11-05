@@ -329,17 +329,32 @@ PubsubBridgeResult BridgeLoader::create_a2r_pubsub_bridge_generic(
   return {agno_sub, cb_group};
 }
 
+ServiceBridgeEntity BridgeLoader::create_r2a_service_bridge_in_groups(
+  const rclcpp::Node::SharedPtr & node, const std::string & service_name,
+  const std::string & service_type, const rclcpp::QoS & qos,
+  const rclcpp::CallbackGroup::SharedPtr & srv_cb_group,
+  const rclcpp::CallbackGroup::SharedPtr & client_cb_group)
+{
+  return create_r2a_service_bridge_generic(
+    node, service_name, service_type, qos, srv_cb_group, client_cb_group);
+}
+
 ServiceBridgeEntity BridgeLoader::create_r2a_service_bridge_generic(
   const rclcpp::Node::SharedPtr & node, const std::string & service_name,
-  const std::string & service_type, const rclcpp::QoS & qos)
+  const std::string & service_type, const rclcpp::QoS & qos,
+  rclcpp::CallbackGroup::SharedPtr srv_cb_group, rclcpp::CallbackGroup::SharedPtr client_cb_group)
 {
   const std::string request_type = service_type + "_Request";
 
   // auto_add=false: ServiceBridgeItem::start_r2a_bridge adds these groups to the executor
   // explicitly, after the entities are created. Do not drop the false here; with the default (true)
   // the node auto-registers them and that explicit add_callback_group would abort the process.
-  auto srv_cb_group = node->create_callback_group(rclcpp::CallbackGroupType::Reentrant, false);
-  auto client_cb_group = node->create_callback_group(rclcpp::CallbackGroupType::Reentrant, false);
+  if (!srv_cb_group) {
+    srv_cb_group = node->create_callback_group(rclcpp::CallbackGroupType::Reentrant, false);
+  }
+  if (!client_cb_group) {
+    client_cb_group = node->create_callback_group(rclcpp::CallbackGroupType::Reentrant, false);
+  }
 
   auto agno_client = std::make_shared<agnocast::GenericClient>(
     node.get(), service_name, service_type, qos, client_cb_group, ClientRole::BridgeInternal);
@@ -382,6 +397,36 @@ ServiceBridgeEntity BridgeLoader::create_a2r_service_bridge_generic(
   const rclcpp::Node::SharedPtr & node, const std::string & service_name,
   const std::string & service_type, const rclcpp::QoS & qos)
 {
+  // auto_add=false: the bridge manager adds these groups to the executor explicitly, after the
+  // agnocast entities below are created, so they are never classified before their agnocast
+  // subscriptions (created internally by the client/service) exist.
+  auto srv_cbg = node->create_callback_group(rclcpp::CallbackGroupType::MutuallyExclusive, false);
+  auto client_cbg =
+    node->create_callback_group(rclcpp::CallbackGroupType::MutuallyExclusive, false);
+  auto ros_client =
+    create_a2r_service_ros2_client(node, service_name, service_type, qos, client_cbg);
+  auto handle =
+    create_a2r_service_agnocast_server(node, service_name, service_type, qos, ros_client, srv_cbg);
+  return {handle, srv_cbg, client_cbg};
+}
+
+std::shared_ptr<void> BridgeLoader::create_a2r_service_ros2_client(
+  const rclcpp::Node::SharedPtr & node, const std::string & service_name,
+  const std::string & service_type, const rclcpp::QoS & qos,
+  const rclcpp::CallbackGroup::SharedPtr & client_cb_group)
+{
+  return agnocast::vendor_rclcpp::GenericClient::create_generic_client(
+    node.get(), service_name, service_type, qos, client_cb_group);
+}
+
+std::shared_ptr<void> BridgeLoader::create_a2r_service_agnocast_server(
+  const rclcpp::Node::SharedPtr & node, const std::string & service_name,
+  const std::string & service_type, const rclcpp::QoS & qos,
+  const std::shared_ptr<void> & ros_client_handle,
+  const rclcpp::CallbackGroup::SharedPtr & srv_cbg)
+{
+  auto ros_client =
+    std::static_pointer_cast<agnocast::vendor_rclcpp::GenericClient>(ros_client_handle);
   constexpr size_t kMaxPendingRequests = 10;
   constexpr auto kDrainInterval = std::chrono::milliseconds(200);
 
@@ -468,16 +513,6 @@ ServiceBridgeEntity BridgeLoader::create_a2r_service_bridge_generic(
 
   auto response_copier = get_copier(response_type);
 
-  // auto_add=false: the bridge manager adds these groups to the executor explicitly, after the
-  // agnocast entities below are created, so they are never classified before their agnocast
-  // subscriptions (created internally by the client/service) exist.
-  auto srv_cbg = node->create_callback_group(rclcpp::CallbackGroupType::MutuallyExclusive, false);
-  auto client_cbg =
-    node->create_callback_group(rclcpp::CallbackGroupType::MutuallyExclusive, false);
-
-  auto ros_client = agnocast::vendor_rclcpp::GenericClient::create_generic_client(
-    node.get(), service_name, service_type, qos, client_cbg);
-
   // buffer to hold requests before the ROS 2 service becomes ready.
   auto pending_requests = std::make_shared<std::deque<ipc_shared_ptr<void>>>();
 
@@ -500,7 +535,7 @@ ServiceBridgeEntity BridgeLoader::create_a2r_service_bridge_generic(
 
   // drain_requests_timer owns both the Agnocast service and the ROS 2 client,
   // so it represents this A2R service bridge entity.
-  return {drain_requests_timer, srv_cbg, client_cbg};
+  return drain_requests_timer;
   // NOLINTNEXTLINE(clang-analyzer-cplusplus.NewDeleteLeaks)
 }
 

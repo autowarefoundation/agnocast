@@ -33,6 +33,9 @@ struct ServiceBridgeDeps
   // PoC: the bridge manager already serves every Agnocast service to ROS 2 (shown up front), so
   // arrow (5) must not add a second ROS 2 service.
   bool r2a_shown = false;
+  // PoC: the bridge manager shows A2R services itself (shown_a2r_services_), so arrow (3) must not
+  // add a second bridge.
+  bool a2r_shown = false;
 #if RCLCPP_VERSION_MAJOR < 28
   // What ros2_client_exists() reads, filled once per maintenance tick because the pre-Jazzy query
   // behind it walks the whole graph.

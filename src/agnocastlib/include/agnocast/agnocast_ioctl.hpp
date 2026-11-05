@@ -165,6 +165,8 @@ union ioctl_receive_msg_args {
     int64_t ret_entry_ids[MAX_RECEIVE_NUM];
     uint64_t ret_entry_addrs[MAX_RECEIVE_NUM];
     uint32_t ret_pub_shm_num;
+    // PoC: the publisher of each entry, so that one bridge receiver can sort a topic by its groups.
+    topic_local_id_t ret_publisher_ids[MAX_RECEIVE_NUM];
   };
 };
 #pragma GCC diagnostic pop

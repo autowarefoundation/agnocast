@@ -19,6 +19,16 @@ const int callback_map_bkt_cnt = 100;  // arbitrary size to prevent rehash
 std::unordered_map<uint32_t, CallbackInfo> id2_callback_info(callback_map_bkt_cnt);
 std::atomic<uint32_t> next_callback_info_id;
 
+namespace
+{
+thread_local topic_local_id_t receiving_publisher_id = -1;
+}  // namespace
+
+topic_local_id_t get_receiving_publisher_id()
+{
+  return receiving_publisher_id;
+}
+
 uint32_t allocate_callback_info_id()
 {
   const uint32_t callback_info_id = next_callback_info_id.fetch_add(1);
@@ -34,6 +44,7 @@ void receive_and_execute_message(
   std::vector<AgnocastExecutable> & ready_agnocast_executables)
 {
   std::vector<std::pair<int64_t, uint64_t>> entries;  // entry_id, entry_addr
+  std::vector<topic_local_id_t> publisher_ids;
 
   std::array<publisher_shm_info, MAX_PUBLISHER_NUM> pub_shm_infos{};
 
@@ -67,10 +78,12 @@ void receive_and_execute_message(
   // Collect entries (oldest first order from ioctl)
   for (uint16_t i = 0; i < receive_args.ret_entry_num; i++) {
     entries.emplace_back(receive_args.ret_entry_ids[i], receive_args.ret_entry_addrs[i]);
+    publisher_ids.push_back(receive_args.ret_publisher_ids[i]);
   }
 
   // Process entries from oldest to newest (ioctl returns oldest first)
-  for (const auto & entry : entries) {
+  for (size_t entry_index = 0; entry_index < entries.size(); entry_index++) {
+    const auto & entry = entries[entry_index];
     const auto & [entry_id, entry_addr] = entry;
     [[maybe_unused]] const void * callback_addr = &entry;  // For CARET
 
@@ -96,7 +109,9 @@ void receive_and_execute_message(
     // earlier, we will not change the name in order to avoid requiring changes to be made to the
     // implementation of CARET.
     TRACEPOINT(agnocast_callable_start, callback_addr);
+    receiving_publisher_id = publisher_ids[entry_index];
     callback_info.callback(std::move(*typed_msg));
+    receiving_publisher_id = -1;
     // NOTE: agnocast_callable_end should be renamed to agnocast_callback_end. As mentioned earlier,
     // we will not change the name in order to avoid requiring changes to be made to the
     // implementation of CARET.

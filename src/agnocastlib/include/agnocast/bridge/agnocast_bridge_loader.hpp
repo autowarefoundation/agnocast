@@ -35,6 +35,26 @@ public:
     rclcpp::Node::SharedPtr node, const std::string & service_name,
     const std::string & service_type, const rclcpp::QoS & qos);
 
+  // Generic R2A service bridge placed in the given groups, for callers that put many services in
+  // one group. The returned entity carries the same groups.
+  static ServiceBridgeEntity create_r2a_service_bridge_in_groups(
+    const rclcpp::Node::SharedPtr & node, const std::string & service_name,
+    const std::string & service_type, const rclcpp::QoS & qos,
+    const rclcpp::CallbackGroup::SharedPtr & srv_cb_group,
+    const rclcpp::CallbackGroup::SharedPtr & client_cb_group);
+
+  // Generic A2R service bridge in two steps, for show mode: the ROS 2 client first, which makes the
+  // Agnocast client visible in ROS 2, then the bridge-internal Agnocast service once the ROS 2
+  // service exists. The returned handles own their entities.
+  static std::shared_ptr<void> create_a2r_service_ros2_client(
+    const rclcpp::Node::SharedPtr & node, const std::string & service_name,
+    const std::string & service_type, const rclcpp::QoS & qos,
+    const rclcpp::CallbackGroup::SharedPtr & client_cb_group);
+  static std::shared_ptr<void> create_a2r_service_agnocast_server(
+    const rclcpp::Node::SharedPtr & node, const std::string & service_name,
+    const std::string & service_type, const rclcpp::QoS & qos,
+    const std::shared_ptr<void> & ros_client, const rclcpp::CallbackGroup::SharedPtr & srv_cb_group);
+
 private:
   rclcpp::Logger logger_;
 
@@ -51,7 +71,9 @@ private:
 
   static ServiceBridgeEntity create_r2a_service_bridge_generic(
     const rclcpp::Node::SharedPtr & node, const std::string & service_name,
-    const std::string & service_type, const rclcpp::QoS & qos);
+    const std::string & service_type, const rclcpp::QoS & qos,
+    rclcpp::CallbackGroup::SharedPtr srv_cb_group = nullptr,
+    rclcpp::CallbackGroup::SharedPtr client_cb_group = nullptr);
 
   static ServiceBridgeEntity create_a2r_service_bridge_generic(
     const rclcpp::Node::SharedPtr & node, const std::string & service_name,

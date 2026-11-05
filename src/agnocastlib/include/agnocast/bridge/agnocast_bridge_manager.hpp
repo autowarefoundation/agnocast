@@ -83,7 +83,7 @@ private:
   // PoC (stage 1): advertise every Agnocast endpoint on the ROS 2 graph up front, reading the
   // endpoints from the kernel module. Enabled by AGNOCAST_BRIDGE_SHOW=1. Nothing is relayed by
   // these parts; the existing on-demand bridges above keep carrying the data.
-  enum class ExecModel { PerPart, Grouped };
+  enum class ExecModel { PerPart, Grouped, PerTopic };
 
   struct ShownPart
   {
@@ -103,6 +103,12 @@ private:
     // Group mode: the QoS last written to the kmod-side part, which follows the ROS 2 side.
     uint32_t applied_depth = 0;
     bool applied_transient_local = false;
+    // Group mode, R2A: whether any external ROS 2 publisher has been seen, to count the senders that
+    // stand ready but never carry.
+    bool ever_had_ros2_pub = false;
+    // Group mode, services: the empty node that shows the agnocast::Node's name, shared by its
+    // services.
+    std::shared_ptr<rcl_node_t> name_node;
   };
 
   // (topic name, endpoint id, is_publisher)
@@ -114,6 +120,43 @@ private:
 
   bool show_enabled_ = false;
   bool group_mode_ = false;
+  // AGNOCAST_BRIDGE_SHOW=group_demux: group mode, but A2R has one receiver per topic, which hands
+  // each message to its group's writer by the publisher the kernel module reports.
+  bool demux_mode_ = false;
+  // AGNOCAST_BRIDGE_SHARE_PARAM_SERVICES=1, group mode: the parameter services' servers share one CIE
+  // thread and their clients another; the other services keep one thread per part.
+  bool share_param_services_ = false;
+  // share_param_services_: every parameter service's ROS 2 server goes in one group and its Agnocast
+  // client in another, kept for the manager's lifetime. Parts are added to and dropped from them;
+  // the groups themselves are never removed from the executor.
+  rclcpp::CallbackGroup::SharedPtr param_srv_group_;
+  rclcpp::CallbackGroup::SharedPtr param_client_group_;
+  bool param_groups_attached_ = false;
+  // AGNOCAST_BRIDGE_SHOW=wait: nothing until AGNOCAST_BRIDGE_WAIT_SEC (default 30) after start, then
+  // one pair per topic and direction from the endpoints there are, with the strongest QoS, and no
+  // change afterwards.
+  bool wait_mode_ = false;
+  std::chrono::steady_clock::time_point wait_until_;
+  bool wait_decided_ = false;
+  // (topic name, is A2R)
+  std::map<std::pair<std::string, bool>, ShownPart> wait_parts_;
+  std::map<std::pair<std::string, bool>, std::string> failed_wait_parts_;
+
+  struct DemuxTable
+  {
+    std::mutex mtx;
+    std::map<topic_local_id_t, std::shared_ptr<rclcpp::GenericPublisher>> writers;
+  };
+  struct DemuxReceiver
+  {
+    std::shared_ptr<agnocast::GenericSubscription> receiver;
+    rclcpp::CallbackGroup::SharedPtr relay_group;
+    std::shared_ptr<DemuxTable> table;
+    bool paused = false;
+    uint32_t applied_depth = 0;
+  };
+  std::map<std::string, DemuxReceiver> demux_receivers_;
+  std::atomic<uint64_t> demux_miss_count_ = 0;
   ExecModel exec_model_ = ExecModel::PerPart;
   std::string show_stats_path_;
   std::map<ShownKey, ShownPart> shown_pubsub_;
@@ -121,7 +164,21 @@ private:
   std::map<GroupKey, ShownPart> shown_groups_;
   std::map<GroupKey, std::string> failed_groups_;
   std::map<std::string, ShownPart> shown_services_;
+  // Show mode, A2R services (an Agnocast client, no Agnocast service): the ROS 2 client is shown as
+  // soon as the Agnocast client exists; the bridge-internal Agnocast service is added only while a
+  // ROS 2 service exists, so the Agnocast client never sees a service nobody answers.
+  struct ShownA2RService
+  {
+    std::string type;
+    std::shared_ptr<void> ros_client;
+    rclcpp::CallbackGroup::SharedPtr client_group;
+    std::shared_ptr<void> server;
+    rclcpp::CallbackGroup::SharedPtr server_group;
+  };
+  std::map<std::string, ShownA2RService> shown_a2r_services_;
   std::map<std::pair<std::string, std::string>, std::weak_ptr<rclcpp::Node>> shadow_nodes_;
+  // (namespace, name)
+  std::map<std::pair<std::string, std::string>, std::weak_ptr<rcl_node_t>> name_nodes_;
   std::atomic<uint64_t> shown_reader_msg_count_ = 0;
   std::atomic<uint64_t> shown_server_request_count_ = 0;
   // Grouped: a group belongs to its node, so each owner gets one group, shared by all its parts and
@@ -138,6 +195,7 @@ private:
   rclcpp::CallbackGroup::SharedPtr relay_shared_group_;
   std::vector<std::shared_ptr<agnocast::GenericSubscription>> retiring_receivers_;
   size_t last_logged_part_num_ = 0;
+  size_t last_logged_idle_senders_ = 0;
   int last_logged_thread_num_ = -1;
 
   // PoC startup profiling (AGNOCAST_BRIDGE_PROFILE).
@@ -150,15 +208,25 @@ private:
   void sync_relays(const std::string & topic_name, const std::vector<ShownKey> & keys);
   void sync_shown_groups();
   void sync_group_relays(const std::string & topic_name, const std::vector<GroupKey> & keys);
+  void sync_demux_receiver(
+    const std::string & topic_name, uint32_t external_subs, uint32_t sub_depth_max);
+  void retire_demux_receivers(const std::set<std::string> & topics);
+  void sync_wait_mode();
+  void decide_wait_bridges();
   void retire_dead_services();
-  rclcpp::CallbackGroup::SharedPtr create_relay_group();
+  rclcpp::CallbackGroup::SharedPtr create_relay_group(const std::string & topic_name = {});
   void attach_relay_group(const rclcpp::CallbackGroup::SharedPtr & group);
   void detach_relay_group(const rclcpp::CallbackGroup::SharedPtr & group);
   std::set<std::string> own_node_names() const;
   void show_service(const BridgeMsgServicePayload & payload);
+  void show_a2r_client(const BridgeMsgServicePayload & payload);
+  void sync_a2r_services();
+  void drop_part_group(rclcpp::CallbackGroup::SharedPtr & group);
   std::shared_ptr<rclcpp::Node> find_or_create_shadow_node(const std::string & full_node_name);
+  std::shared_ptr<rcl_node_t> find_or_create_name_node(
+    const std::pair<std::string, std::string> & identity);
   rclcpp::CallbackGroup::SharedPtr create_shown_part_group(
-    const std::shared_ptr<rclcpp::Node> & owner);
+    const std::shared_ptr<rclcpp::Node> & owner, const std::string & topic_name = {});
   void attach_shown_part_group(const ShownPart & part);
   void detach_shown_part_group(const ShownPart & part);
   void report_shown_parts(std::chrono::steady_clock::duration sync_time);

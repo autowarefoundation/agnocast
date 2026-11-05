@@ -475,7 +475,7 @@ void ServiceBridgeItem::check_and_update_pending(const ServiceBridgeDeps & deps)
   release_shadow_node();
 
   // Arrow (3).
-  if (may_start_a2r_bridge_ && ros2_service_exists(deps) && agno_client_exists()) {
+  if (!deps.a2r_shown && may_start_a2r_bridge_ && ros2_service_exists(deps) && agno_client_exists()) {
     if (start_a2r_bridge(deps) != 0) {
       RCLCPP_WARN(
         deps.logger, "Failed to start A2R service bridge for '%s': %s", service_name_.c_str(),
