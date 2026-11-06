@@ -38,7 +38,7 @@ std::function<bool(const ipc_shared_ptr<void> &, const std::shared_ptr<void> &)>
   static const std::string ts_identifier = "rosidl_typesupport_cpp";
 
   std::shared_ptr<rcpputils::SharedLibrary> ts_lib =
-    rclcpp::get_typesupport_library(message_type, ts_identifier);
+    get_typesupport_library_cached(message_type, ts_identifier);
 
 #if RCLCPP_VERSION_MAJOR >= 28
   const rosidl_message_type_support_t * ts_handle =
@@ -73,6 +73,12 @@ std::function<bool(const ipc_shared_ptr<void> &, const std::shared_ptr<void> &)>
 BridgeCreateProfile & last_bridge_create_profile()
 {
   static BridgeCreateProfile profile;
+  return profile;
+}
+
+ServiceCreateProfile & last_service_create_profile()
+{
+  static ServiceCreateProfile profile;
   return profile;
 }
 
@@ -253,7 +259,10 @@ void * BridgeLoader::get_bridge_factory_symbol(
 {
   const char * type_label = is_service ? "service" : "message";
   std::string snake_type = convert_type_to_snake_case(type_name);
-  std::vector<std::string> lib_paths = generate_library_paths();
+  if (!library_paths_) {
+    library_paths_ = generate_library_paths();
+  }
+  const std::vector<std::string> & lib_paths = *library_paths_;
 
   std::string last_dlopen_error;
   void * handle = load_library_from_paths(lib_paths, last_dlopen_error);
@@ -316,8 +325,8 @@ PubsubBridgeResult BridgeLoader::create_r2a_pubsub_bridge_generic(
   // - Jazzy treats the callback as AnySubscriptionCallback, but if we receive the message as
   //   std::shared_ptr<SerializedMessage>, rclcpp deep-copies the message.
   // Keep the Humble/Jazzy split here for performance optimization.
-  auto sub = node->create_generic_subscription(
-    topic_name, message_type, qos,
+  auto sub = create_generic_subscription_cached(
+    node, topic_name, message_type, qos,
 #if RCLCPP_VERSION_MAJOR >= 28
     [agno_pub](const rclcpp::SerializedMessage & serialized_msg) {
       agno_pub->publish(serialized_msg);
@@ -342,8 +351,8 @@ PubsubBridgeResult BridgeLoader::create_a2r_pubsub_bridge_generic(
 {
   auto & prof = last_bridge_create_profile();
   const int64_t ros_start = bridge_profile_now_ns();
-  auto ros_pub = node->create_generic_publisher(
-    topic_name, message_type,
+  auto ros_pub = create_generic_publisher_cached(
+    node, topic_name, message_type,
     rclcpp::QoS(agnocast::DEFAULT_QOS_DEPTH).reliable().transient_local());
   prof.ros_us = elapsed_us(ros_start);
   last_endpoint_create_profile() = EndpointCreateProfile{};
@@ -396,12 +405,20 @@ ServiceBridgeEntity BridgeLoader::create_r2a_service_bridge_generic(
     client_cb_group = node->create_callback_group(rclcpp::CallbackGroupType::Reentrant, false);
   }
 
+  auto & prof = last_service_create_profile();
+  prof = ServiceCreateProfile{};
+  const int64_t client_start = bridge_profile_now_ns();
   auto agno_client = std::make_shared<agnocast::GenericClient>(
     node.get(), service_name, service_type, qos, client_cb_group, ClientRole::BridgeInternal);
+  prof.client_us = elapsed_us(client_start);
+  const int64_t copier_start = bridge_profile_now_ns();
+  auto copier = get_copier(request_type);
+  prof.copier_us = elapsed_us(copier_start);
+  const int64_t service_start = bridge_profile_now_ns();
 
   auto ros_srv = agnocast::vendor_rclcpp::GenericService::create_generic_service(
     node.get(), service_name, service_type,
-    [agno_client = std::move(agno_client), request_copier = get_copier(request_type)](
+    [agno_client = std::move(agno_client), request_copier = std::move(copier)](
       const std::shared_ptr<agnocast::vendor_rclcpp::GenericService> & service_handle,
       const std::shared_ptr<rmw_request_id_t> & request_header,
       const std::shared_ptr<void> & ros_req) {
@@ -428,6 +445,7 @@ ServiceBridgeEntity BridgeLoader::create_r2a_service_bridge_generic(
         });
     },
     qos, srv_cb_group);
+  prof.service_us = elapsed_us(service_start);
 
   return {ros_srv, srv_cb_group, client_cb_group};
   // NOLINTNEXTLINE(clang-analyzer-cplusplus.NewDeleteLeaks)
@@ -462,8 +480,7 @@ std::shared_ptr<void> BridgeLoader::create_a2r_service_ros2_client(
 std::shared_ptr<void> BridgeLoader::create_a2r_service_agnocast_server(
   const rclcpp::Node::SharedPtr & node, const std::string & service_name,
   const std::string & service_type, const rclcpp::QoS & qos,
-  const std::shared_ptr<void> & ros_client_handle,
-  const rclcpp::CallbackGroup::SharedPtr & srv_cbg)
+  const std::shared_ptr<void> & ros_client_handle, const rclcpp::CallbackGroup::SharedPtr & srv_cbg)
 {
   auto ros_client =
     std::static_pointer_cast<agnocast::vendor_rclcpp::GenericClient>(ros_client_handle);

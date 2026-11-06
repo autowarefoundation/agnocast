@@ -6,6 +6,7 @@
 #include <rclcpp/rclcpp.hpp>
 
 #include <memory>
+#include <optional>
 #include <string>
 #include <unordered_map>
 #include <vector>
@@ -25,6 +26,15 @@ struct BridgeCreateProfile
   bool plugin = false;
 };
 BridgeCreateProfile & last_bridge_create_profile();
+
+// PoC startup profiling: the steps of the last generic R2A service bridge made on this process.
+struct ServiceCreateProfile
+{
+  int64_t client_us = 0;   // the bridge-internal Agnocast client
+  int64_t copier_us = 0;   // the request copier (typesupport)
+  int64_t service_us = 0;  // the ROS 2 service
+};
+ServiceCreateProfile & last_service_create_profile();
 
 class BridgeLoader
 {
@@ -73,6 +83,9 @@ private:
 
   // path -> handle
   std::unordered_map<std::string, void *> loaded_libraries_;
+  // Where the plugin library may be: found once, as it does not change while the process runs.
+  // Finding it walks every prefix of AMENT_PREFIX_PATH, all of them when no plugin is installed.
+  std::optional<std::vector<std::string>> library_paths_;
 
   static PubsubBridgeResult create_r2a_pubsub_bridge_generic(
     const rclcpp::Node::SharedPtr & node, const std::string & topic_name,
