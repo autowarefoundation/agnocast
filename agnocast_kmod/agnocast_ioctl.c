@@ -1513,6 +1513,7 @@ int agnocast_ioctl_get_subscriber_num(
   ioctl_ret->ret_other_domain_subscriber_num = 0;
   ioctl_ret->ret_a2r_bridge_exist = false;
   ioctl_ret->ret_r2a_bridge_exist = false;
+  ioctl_ret->ret_bridge_subscriber_num = 0;
 
   down_read(&global_htables_rwsem);
 
@@ -1526,6 +1527,7 @@ int agnocast_ioctl_get_subscriber_num(
   uint32_t inter_count = 0;
   uint32_t intra_count = 0;
   uint32_t other_domain_count = 0;
+  uint32_t bridge_count = 0;
 
   // Match ROS 2's get_subscription_count: the same/other-process counts report only same-domain
   // subscribers. A bridge rule still delivers cross-domain (see the publish/receive paths), but a
@@ -1544,10 +1546,12 @@ int agnocast_ioctl_get_subscriber_num(
       }
       continue;
     }
-    // Bridge subscribers are not counted: a topic can have several of them (one per bridged
-    // publisher), and none of them is a subscriber the application should see.
+    // Bridge subscribers are counted apart: a topic can have several of them (one per bridged
+    // publisher), and none of them is a subscriber a publisher should see. On a service request
+    // topic, though, a bridge subscriber is an A2R service that answers, which a client counts.
     if (sub_info->is_bridge) {
       ioctl_ret->ret_a2r_bridge_exist = true;
+      bridge_count++;
       continue;
     }
     if (sub_info->pid == pid) {
@@ -1570,6 +1574,7 @@ int agnocast_ioctl_get_subscriber_num(
   ioctl_ret->ret_other_process_subscriber_num = inter_count;
   ioctl_ret->ret_same_process_subscriber_num = intra_count;
   ioctl_ret->ret_other_domain_subscriber_num = other_domain_count;
+  ioctl_ret->ret_bridge_subscriber_num = bridge_count;
   ioctl_ret->ret_ros2_subscriber_num = READ_ONCE(wrapper->topic->ros2_subscriber_num);
 
   up_read(&global_htables_rwsem);

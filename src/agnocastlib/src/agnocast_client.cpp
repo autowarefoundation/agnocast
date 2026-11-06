@@ -34,10 +34,10 @@ uint32_t get_reachable_agnocast_sub_count(const std::string & topic_name)
     exit(EXIT_FAILURE);
   }
 
-  // PoC: the kmod leaves bridge subscribers out of the counts, but on a request topic the only one is
-  // the A2R bridge's service, which does answer.
+  // On a request topic, a bridge subscriber is the A2R bridge's service, which does answer. The
+  // kmod reports those apart from the others.
   return args.ret_same_process_subscriber_num + args.ret_other_process_subscriber_num +
-         args.ret_other_domain_subscriber_num + (args.ret_a2r_bridge_exist ? 1U : 0U);
+         args.ret_other_domain_subscriber_num + args.ret_bridge_subscriber_num;
 }
 
 bool service_is_ready_core(const std::string & service_name)

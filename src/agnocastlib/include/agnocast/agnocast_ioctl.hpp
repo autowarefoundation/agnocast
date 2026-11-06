@@ -226,6 +226,9 @@ union ioctl_get_subscriber_num_args {
     uint32_t ret_other_domain_subscriber_num;
     bool ret_a2r_bridge_exist;
     bool ret_r2a_bridge_exist;
+    // Bridge subscribers in the own domain, left out of the counts above. Placed last so the
+    // union keeps its size and the ioctl its number.
+    uint32_t ret_bridge_subscriber_num;
   };
 };
 #pragma GCC diagnostic pop

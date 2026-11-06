@@ -44,7 +44,6 @@ void receive_and_execute_message(
   std::vector<AgnocastExecutable> & ready_agnocast_executables)
 {
   std::vector<std::pair<int64_t, uint64_t>> entries;  // entry_id, entry_addr
-  std::vector<topic_local_id_t> publisher_ids;
 
   std::array<publisher_shm_info, MAX_PUBLISHER_NUM> pub_shm_infos{};
 
@@ -78,7 +77,6 @@ void receive_and_execute_message(
   // Collect entries (oldest first order from ioctl)
   for (uint16_t i = 0; i < receive_args.ret_entry_num; i++) {
     entries.emplace_back(receive_args.ret_entry_ids[i], receive_args.ret_entry_addrs[i]);
-    publisher_ids.push_back(receive_args.ret_publisher_ids[i]);
   }
 
   // Process entries from oldest to newest (ioctl returns oldest first)
@@ -109,7 +107,9 @@ void receive_and_execute_message(
     // earlier, we will not change the name in order to avoid requiring changes to be made to the
     // implementation of CARET.
     TRACEPOINT(agnocast_callable_start, callback_addr);
-    receiving_publisher_id = publisher_ids[entry_index];
+    // Read from the ioctl's reply, which outlives the loop, so the receive path allocates no more
+    // than it did before the publisher was reported (review R1-7).
+    receiving_publisher_id = receive_args.ret_publisher_ids[entry_index];
     callback_info.callback(std::move(*typed_msg));
     receiving_publisher_id = -1;
     // NOTE: agnocast_callable_end should be renamed to agnocast_callback_end. As mentioned earlier,
@@ -163,6 +163,20 @@ std::vector<std::string> get_agnocast_topics_by_group(
   return topic_names;
 }
 
+void rearm_callback_group(const rclcpp::CallbackGroup::SharedPtr & group)
+{
+  {
+    std::lock_guard<std::mutex> lock(id2_callback_info_mtx);
+    for (auto & [id, callback_info] : id2_callback_info) {
+      if (callback_info.callback_group == group) {
+        callback_info.need_epoll_update = true;
+        callback_info.need_initial_receive = true;
+      }
+    }
+  }
+  EpollUpdateDispatcher::get_instance().request_update_all();
+}
+
 void SubscriptionEventHandler::prepare_epoll(
   int epoll_fd, const CallbackGroupValidator & validate_callback_group)
 {
@@ -189,13 +203,14 @@ void SubscriptionEventHandler::prepare_epoll(
       exit(EXIT_FAILURE);
     }
 
-    if (callback_info.is_transient_local) {
+    if (callback_info.is_transient_local || callback_info.need_initial_receive) {
       agnocast::enqueue_receive_and_execute(
         callback_info_id, my_pid_, callback_info, *ready_agnocast_executables_mutex_,
         *ready_agnocast_executables_);
     }
 
     callback_info.need_epoll_update = false;
+    callback_info.need_initial_receive = false;
   }
 }
 

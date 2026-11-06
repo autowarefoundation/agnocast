@@ -85,6 +85,23 @@ private:
   // these parts; the existing on-demand bridges above keep carrying the data.
   enum class ExecModel { PerPart, Grouped, PerTopic };
 
+  // A part that could not be made is tried again while its counterpart lives, after a wait that
+  // doubles from 1 s up to 30 s (review R2-6). The WARN is logged on the first failure and whenever
+  // the error changes, so a part that never works does not fill the log.
+  struct RetryState
+  {
+    std::string error;
+    std::chrono::steady_clock::time_point next_try;
+    uint32_t failures = 0;
+  };
+
+  // ROS 2 publishers by the Agnocast publisher whose messages they carry.
+  struct DemuxTable
+  {
+    std::mutex mtx;
+    std::map<topic_local_id_t, std::shared_ptr<rclcpp::GenericPublisher>> writers;
+  };
+
   struct ShownPart
   {
     std::shared_ptr<rclcpp::Node> owner;
@@ -109,6 +126,13 @@ private:
     // Group mode, services: the empty node that shows the agnocast::Node's name, shared by its
     // services.
     std::shared_ptr<rcl_node_t> name_node;
+    // Group mode, A2R: retries of the receiver, made while the topic has an external reader.
+    RetryState relay_retry;
+    // Group mode, A2R, transient local: one ROS 2 publisher per external Agnocast publisher instead
+    // of writer, so that each keeps its own latest messages for a late ROS 2 subscriber, as with
+    // ROS 2 (review R2-3). The receiver picks the writer by the publisher the kmod reports.
+    std::shared_ptr<DemuxTable> pub_writers;
+    RetryState pub_writer_retry;
   };
 
   // (topic name, endpoint id, is_publisher)
@@ -117,6 +141,26 @@ private:
   // endpoints. (topic name, is_publisher, depth, transient local, reliable); a publisher has no
   // reliability, so it is always false for publisher groups.
   using GroupKey = std::tuple<std::string, bool, uint32_t, bool, bool>;
+
+  static bool retry_due(const RetryState & state);
+  // Returns whether the failure is worth a WARN.
+  static bool note_failure(RetryState & state, const std::string & error);
+  // PoC test hook, AGNOCAST_BRIDGE_TEST_FAIL=<kind>:<count>[@<skip>][,...]: after <skip> attempts,
+  // the next <count> attempts to make a part of <kind> (group, service, a2r_client, a2r_server)
+  // throw. Also topic_list and endpoints: the kernel module's list or endpoint query fails (EIO);
+  // route: routing a new sender (R2A) or receiver (A2R) fails.
+  struct TestFailure
+  {
+    uint32_t skip = 0;
+    uint32_t count = 0;
+  };
+  std::map<std::string, TestFailure> test_failures_;
+  bool test_fail(const std::string & kind);
+  void inject_test_failure(const std::string & kind);
+  // The last error of a list or endpoint query, so that a lasting failure is logged once. Cleared
+  // after a sync without one.
+  std::string last_list_error_;
+  void warn_list_failure(const std::string & what);
 
   bool show_enabled_ = false;
   bool group_mode_ = false;
@@ -127,8 +171,9 @@ private:
   // thread and their clients another; the other services keep one thread per part.
   bool share_param_services_ = false;
   // share_param_services_: every parameter service's ROS 2 server goes in one group and its Agnocast
-  // client in another, kept for the manager's lifetime. Parts are added to and dropped from them;
-  // the groups themselves are never removed from the executor.
+  // client in another, kept for the manager's lifetime. They are attached only while they hold a
+  // part; dropping parts stops both groups' threads first and attaches them again after (review
+  // R1-1, R1-2).
   rclcpp::CallbackGroup::SharedPtr param_srv_group_;
   rclcpp::CallbackGroup::SharedPtr param_client_group_;
   bool param_groups_attached_ = false;
@@ -142,11 +187,6 @@ private:
   std::map<std::pair<std::string, bool>, ShownPart> wait_parts_;
   std::map<std::pair<std::string, bool>, std::string> failed_wait_parts_;
 
-  struct DemuxTable
-  {
-    std::mutex mtx;
-    std::map<topic_local_id_t, std::shared_ptr<rclcpp::GenericPublisher>> writers;
-  };
   struct DemuxReceiver
   {
     std::shared_ptr<agnocast::GenericSubscription> receiver;
@@ -162,8 +202,15 @@ private:
   std::map<ShownKey, ShownPart> shown_pubsub_;
   std::map<ShownKey, std::string> failed_pubsub_;
   std::map<GroupKey, ShownPart> shown_groups_;
-  std::map<GroupKey, std::string> failed_groups_;
+  std::map<GroupKey, RetryState> failed_groups_;
   std::map<std::string, ShownPart> shown_services_;
+  // R2A services whose parts could not be made, with the request to make them from.
+  struct FailedService
+  {
+    BridgeMsgServicePayload payload;
+    RetryState retry;
+  };
+  std::map<std::string, FailedService> failed_services_;
   // Show mode, A2R services (an Agnocast client, no Agnocast service): the ROS 2 client is shown as
   // soon as the Agnocast client exists; the bridge-internal Agnocast service is added only while a
   // ROS 2 service exists, so the Agnocast client never sees a service nobody answers.
@@ -174,8 +221,15 @@ private:
     rclcpp::CallbackGroup::SharedPtr client_group;
     std::shared_ptr<void> server;
     rclcpp::CallbackGroup::SharedPtr server_group;
+    RetryState server_retry;
   };
   std::map<std::string, ShownA2RService> shown_a2r_services_;
+  // A2R service names whose ROS 2 client could not be made.
+  std::map<std::string, RetryState> failed_a2r_clients_;
+  // Every A2R service name an Agnocast client asked for, with its type, kept while Agnocast clients
+  // exist. A name not shown because of an Agnocast service is shown once that service goes away,
+  // without a new request (review R1-3).
+  std::map<std::string, std::string> a2r_client_types_;
   std::map<std::pair<std::string, std::string>, std::weak_ptr<rclcpp::Node>> shadow_nodes_;
   // (namespace, name)
   std::map<std::pair<std::string, std::string>, std::weak_ptr<rcl_node_t>> name_nodes_;
@@ -208,20 +262,27 @@ private:
   void sync_relays(const std::string & topic_name, const std::vector<ShownKey> & keys);
   void sync_shown_groups();
   void sync_group_relays(const std::string & topic_name, const std::vector<GroupKey> & keys);
+  void sync_pub_writers(
+    const GroupKey & key, ShownPart & part, const std::set<topic_local_id_t> & publisher_ids);
   void sync_demux_receiver(
     const std::string & topic_name, uint32_t external_subs, uint32_t sub_depth_max);
   void retire_demux_receivers(const std::set<std::string> & topics);
   void sync_wait_mode();
   void decide_wait_bridges();
   void retire_dead_services();
+  void retry_failed_services();
+  void attach_param_groups();
+  void stop_param_groups();
   rclcpp::CallbackGroup::SharedPtr create_relay_group(const std::string & topic_name = {});
   void attach_relay_group(const rclcpp::CallbackGroup::SharedPtr & group);
   void detach_relay_group(const rclcpp::CallbackGroup::SharedPtr & group);
   std::set<std::string> own_node_names() const;
   void show_service(const BridgeMsgServicePayload & payload);
   void show_a2r_client(const BridgeMsgServicePayload & payload);
+  void show_a2r_client(const std::string & service_name, const std::string & service_type);
   void sync_a2r_services();
   void drop_part_group(rclcpp::CallbackGroup::SharedPtr & group);
+  void drop_a2r_server(ShownA2RService & part);
   std::shared_ptr<rclcpp::Node> find_or_create_shadow_node(const std::string & full_node_name);
   std::shared_ptr<rcl_node_t> find_or_create_name_node(
     const std::pair<std::string, std::string> & identity);
