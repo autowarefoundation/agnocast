@@ -57,7 +57,8 @@ bool bridge_profile_enabled()
 
 EndpointCreateProfile & last_endpoint_create_profile()
 {
-  static EndpointCreateProfile profile;
+  // Per thread: every application's endpoints write it, from any thread (review R3-6).
+  thread_local EndpointCreateProfile profile;
   return profile;
 }
 

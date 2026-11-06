@@ -207,6 +207,11 @@ private:
   // every sync (review R2-8). Asking each topic's ROS 2 endpoints made most of a sync's time.
   rclcpp::Event::SharedPtr graph_event_;
   std::chrono::steady_clock::time_point last_full_relay_sync_;
+  // Also asked again: a topic whose Agnocast endpoints changed since the last sync (the kmod may
+  // have made the topic anew, losing what was written to it), and one whose kmod writes failed
+  // (review R3-5).
+  std::map<std::string, std::vector<std::pair<topic_local_id_t, bool>>> topic_endpoint_ids_;
+  std::set<std::string> relay_pending_topics_;
   std::map<GroupKey, RetryState> failed_groups_;
   std::map<std::string, ShownPart> shown_services_;
   // R2A services whose parts could not be made, with the request to make them from.
@@ -266,7 +271,8 @@ private:
   void sync_shown_parts();
   void sync_relays(const std::string & topic_name, const std::vector<ShownKey> & keys);
   void sync_shown_groups();
-  void sync_group_relays(
+  // Returns false when a write to the kernel module failed, to be tried again next sync.
+  bool sync_group_relays(
     const std::string & topic_name, const std::vector<GroupKey> & keys,
     const std::set<std::string> & own);
   void sync_pub_writers(

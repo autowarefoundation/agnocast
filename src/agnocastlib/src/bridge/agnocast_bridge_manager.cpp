@@ -1039,16 +1039,17 @@ bool set_bridge_qos(
   return ioctl(agnocast_fd, AGNOCAST_SET_BRIDGE_QOS_CMD, &args) == 0;
 }
 
-void write_external_ros2_nums(const std::string & topic_name, uint32_t subs, uint32_t pubs)
+bool write_external_ros2_nums(const std::string & topic_name, uint32_t subs, uint32_t pubs)
 {
   struct ioctl_set_ros2_subscriber_num_args sub_num_args = {};
   sub_num_args.topic_name = {topic_name.c_str(), topic_name.size()};
   sub_num_args.ros2_subscriber_num = subs;
-  (void)ioctl(agnocast_fd, AGNOCAST_SET_ROS2_SUBSCRIBER_NUM_CMD, &sub_num_args);
+  const bool subs_ok = ioctl(agnocast_fd, AGNOCAST_SET_ROS2_SUBSCRIBER_NUM_CMD, &sub_num_args) == 0;
   struct ioctl_set_ros2_publisher_num_args pub_num_args = {};
   pub_num_args.topic_name = {topic_name.c_str(), topic_name.size()};
   pub_num_args.ros2_publisher_num = pubs;
-  (void)ioctl(agnocast_fd, AGNOCAST_SET_ROS2_PUBLISHER_NUM_CMD, &pub_num_args);
+  const bool pubs_ok = ioctl(agnocast_fd, AGNOCAST_SET_ROS2_PUBLISHER_NUM_CMD, &pub_num_args) == 0;
+  return subs_ok && pubs_ok;
 }
 
 }  // namespace
@@ -1335,10 +1336,7 @@ void BridgeManager::show_service(const BridgeMsgServicePayload & payload)
     part.server = entity.entity_handle;
     part.group = entity.srv_cb_group;
     part.relay_group = entity.client_cb_group;
-    if (shared_param_service) {
-      // Attached once a part exists: CIE picks the executor kind from the contents (review R1-2).
-      attach_param_groups();
-    } else {
+    if (!shared_param_service) {
       if (exec_model_ == ExecModel::Grouped) {
         set_shared_executor_key(part.group, "agnocast_bridge_dds_default");
       } else {
@@ -1353,6 +1351,11 @@ void BridgeManager::show_service(const BridgeMsgServicePayload & payload)
       executor_->add_callback_group(part.relay_group, part.owner->get_node_base_interface());
     }
     shown_services_.emplace(service_name, std::move(part));
+    if (shared_param_service) {
+      // Attached once a part exists, so after it is in shown_services_ (review R1-2, R3-1): CIE
+      // picks the executor kind from the contents.
+      attach_param_groups();
+    }
     if (const auto failed = failed_services_.find(service_name); failed != failed_services_.end()) {
       RCLCPP_INFO(
         logger_, "Showed service '%s' after %u failures", service_name.c_str(),
@@ -2085,6 +2088,18 @@ void BridgeManager::sync_shown_groups()
       query_failed = true;
       continue;
     }
+    std::vector<std::pair<topic_local_id_t, bool>> endpoint_ids;
+    for (const auto & ep : endpoints) {
+      if (!ep.is_bridge) {
+        endpoint_ids.emplace_back(ep.id, ep.is_publisher);
+      }
+    }
+    std::sort(endpoint_ids.begin(), endpoint_ids.end());
+    auto & last_ids = topic_endpoint_ids_[topic.name];
+    if (last_ids != endpoint_ids) {
+      new_topics.insert(topic.name);
+      last_ids = std::move(endpoint_ids);
+    }
     std::map<GroupKey, std::string> groups;
     std::map<GroupKey, std::set<topic_local_id_t>> publisher_ids;
     for (const auto & ep : endpoints) {
@@ -2230,6 +2245,8 @@ void BridgeManager::sync_shown_groups()
     last_full_relay_sync_ = relay_start;
   }
   const auto own = own_node_names();
+  const auto pending_topics = std::move(relay_pending_topics_);
+  relay_pending_topics_.clear();
   size_t relayed_topics = 0;
   for (auto it = shown_groups_.begin(); it != shown_groups_.end();) {
     const std::string topic_name = std::get<0>(it->first);
@@ -2239,8 +2256,12 @@ void BridgeManager::sync_shown_groups()
       keys.push_back(it->first);
       retrying |= it->second.relay_retry.failures > 0 || it->second.pub_writer_retry.failures > 0;
     }
-    if (full_relay_sync || retrying || new_topics.count(topic_name) > 0) {
-      sync_group_relays(topic_name, keys, own);
+    if (
+      full_relay_sync || retrying || new_topics.count(topic_name) > 0 ||
+      pending_topics.count(topic_name) > 0) {
+      if (!sync_group_relays(topic_name, keys, own)) {
+        relay_pending_topics_.insert(topic_name);
+      }
       relayed_topics++;
     }
   }
@@ -2267,6 +2288,15 @@ void BridgeManager::sync_shown_groups()
   }
   if (!query_failed) {
     last_list_error_.clear();
+  }
+  if (listed) {
+    std::set<std::string> listed_names;
+    for (const auto & topic : topics) {
+      listed_names.insert(topic.name);
+    }
+    for (auto it = topic_endpoint_ids_.begin(); it != topic_endpoint_ids_.end();) {
+      it = listed_names.count(it->first) > 0 ? std::next(it) : topic_endpoint_ids_.erase(it);
+    }
   }
 
   retire_dead_services();
@@ -2323,10 +2353,11 @@ void BridgeManager::sync_pub_writers(
 // which reach every group alike, so it takes the strongest of them: the receiver the deepest ROS 2
 // subscriber, the sender the ROS 2 publishers' depths summed (one sender holds them all). Both
 // start from the group's QoS and are only ever raised.
-void BridgeManager::sync_group_relays(
+bool BridgeManager::sync_group_relays(
   const std::string & topic_name, const std::vector<GroupKey> & keys,
   const std::set<std::string> & own)
 {
+  bool written = true;
   const auto is_external = [&own](const rclcpp::TopicEndpointInfo & info) {
     std::string ns = info.node_namespace();
     const std::string fqn = (ns == "/" ? "" : ns) + "/" + info.node_name();
@@ -2352,7 +2383,7 @@ void BridgeManager::sync_group_relays(
       pub_transient_local |= (rmw_qos.durability == RMW_QOS_POLICY_DURABILITY_TRANSIENT_LOCAL);
     }
   }
-  write_external_ros2_nums(topic_name, external_subs, external_pubs);
+  written &= write_external_ros2_nums(topic_name, external_subs, external_pubs);
 
   for (const auto & key : keys) {
     auto & part = shown_groups_.at(key);
@@ -2367,11 +2398,14 @@ void BridgeManager::sync_group_relays(
       const uint32_t want_depth = std::max(part.applied_depth, pub_depth_sum);
       const bool want_transient_local = part.applied_transient_local || pub_transient_local;
       if (
-        (want_depth != part.applied_depth ||
-         want_transient_local != part.applied_transient_local) &&
-        set_bridge_qos(topic_name, part.sender->get_id(), true, want_depth, want_transient_local)) {
-        part.applied_depth = want_depth;
-        part.applied_transient_local = want_transient_local;
+        want_depth != part.applied_depth || want_transient_local != part.applied_transient_local) {
+        if (set_bridge_qos(
+              topic_name, part.sender->get_id(), true, want_depth, want_transient_local)) {
+          part.applied_depth = want_depth;
+          part.applied_transient_local = want_transient_local;
+        } else {
+          written = false;
+        }
       }
       continue;
     }
@@ -2489,26 +2523,32 @@ void BridgeManager::sync_group_relays(
     }
 
     const bool want_paused = (external_subs == 0);
-    if (
-      want_paused != part.relay_paused && set_bridge_group_route(
-                                            topic_name, part.receiver->get_id(), false, depth,
-                                            transient_local, reliable, want_paused, true)) {
-      part.relay_paused = want_paused;
-      profile_event(
-        "relay", std::string(R"("state":")") + (want_paused ? "paused" : "resumed") +
-                   R"(","name":")" + topic_name + "\"");
+    if (want_paused != part.relay_paused) {
+      if (set_bridge_group_route(
+            topic_name, part.receiver->get_id(), false, depth, transient_local, reliable,
+            want_paused, true)) {
+        part.relay_paused = want_paused;
+        profile_event(
+          "relay", std::string(R"("state":")") + (want_paused ? "paused" : "resumed") +
+                     R"(","name":")" + topic_name + "\"");
+      } else {
+        written = false;
+      }
     }
-    if (
-      want_depth > part.applied_depth &&
-      set_bridge_qos(
-        topic_name, part.receiver->get_id(), false, want_depth, part.applied_transient_local)) {
-      part.applied_depth = want_depth;
+    if (want_depth > part.applied_depth) {
+      if (set_bridge_qos(
+            topic_name, part.receiver->get_id(), false, want_depth, part.applied_transient_local)) {
+        part.applied_depth = want_depth;
+      } else {
+        written = false;
+      }
     }
   }
 
   if (demux_mode_) {
     sync_demux_receiver(topic_name, external_subs, sub_depth_max);
   }
+  return written;
 }
 
 // Group demux mode, A2R: one receiver per topic. The kernel module reports each message's
