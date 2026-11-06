@@ -219,12 +219,37 @@ void CallbackIsolatedAgnocastExecutor::spin()
       });
     };
 
+  // A group collected above may be removed before its child is spawned: remove_callback_group()
+  // and then stop_callback_group() can run in between, the latter finding no child to stop. It is
+  // checked again while child_resources_mutex_ (which stop_callback_group() takes) is held, so a
+  // group is spawned only if still added, and a stop that comes after the spawn finds the child.
+  // Lock order: child_resources_mutex_, then mutex_.
+  const auto still_added = [this](const rclcpp::CallbackGroup::SharedPtr & group) {
+    std::lock_guard<std::mutex> guard{mutex_};
+    if (weak_groups_to_nodes_.count(group) > 0) {
+      return true;
+    }
+    if (!group->automatically_add_to_executor_with_node()) {
+      return false;
+    }
+    for (const auto & weak_node : weak_nodes_) {
+      auto node = weak_node.lock();
+      if (node && node->callback_group_in_node(group)) {
+        return true;
+      }
+    }
+    return false;
+  };
+
   {
     std::lock_guard<std::mutex> guard{child_resources_mutex_};
     if (!spinning.load()) {
       return;
     }
     for (auto & [group, node] : groups_and_nodes) {
+      if (!still_added(group)) {
+        continue;
+      }
       spawn_child_executor(group, node);
     }
   }  // guard child_resources_mutex_
@@ -284,7 +309,7 @@ void CallbackIsolatedAgnocastExecutor::spin()
       break;
     }
     for (auto & [group, node] : new_groups) {
-      if (group->get_associated_with_executor_atomic().load()) {
+      if (group->get_associated_with_executor_atomic().load() || !still_added(group)) {
         continue;
       }
       spawn_child_executor(group, node);

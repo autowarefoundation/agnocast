@@ -2333,38 +2333,43 @@ void BridgeManager::sync_pub_writers(
     return;
   }
   const auto & topic_name = std::get<0>(key);
-  std::lock_guard<std::mutex> lock(part.pub_writers->mtx);
   auto & table = *part.pub_writers;
-  auto & writers = table.writers;
-  for (auto it = writers.begin(); it != writers.end();) {
-    if (publisher_ids.count(it->first) > 0) {
-      ++it;
-      continue;
-    }
-    // A writer the receiver made after the list was taken is for a publisher the list missed.
-    const auto made = table.made_at.find(it->first);
-    if (made != table.made_at.end() && made->second > listed_at) {
-      if (test_pub_writers_delay_ms_ > 0) {
-        RCLCPP_INFO(
-          logger_, "Kept the writer of publisher %d on '%s', made after the endpoint list",
-          it->first, topic_name.c_str());
+  std::vector<topic_local_id_t> missing;
+  {
+    std::lock_guard<std::mutex> lock(table.mtx);
+    auto & writers = table.writers;
+    for (auto it = writers.begin(); it != writers.end();) {
+      if (publisher_ids.count(it->first) > 0) {
+        ++it;
+        continue;
       }
-      ++it;
-      continue;
+      // A writer the receiver made after the list was taken is for a publisher the list missed.
+      const auto made = table.made_at.find(it->first);
+      if (made != table.made_at.end() && made->second > listed_at) {
+        if (test_pub_writers_delay_ms_ > 0) {
+          RCLCPP_INFO(
+            logger_, "Kept the writer of publisher %d on '%s', made after the endpoint list",
+            it->first, topic_name.c_str());
+        }
+        ++it;
+        continue;
+      }
+      table.last_entry.erase(it->first);
+      table.made_at.erase(it->first);
+      it = writers.erase(it);
     }
-    table.last_entry.erase(it->first);
-    table.made_at.erase(it->first);
-    it = writers.erase(it);
+    for (const auto id : publisher_ids) {
+      if (writers.count(id) == 0) {
+        missing.push_back(id);
+      }
+    }
   }
-  for (const auto id : publisher_ids) {
-    if (writers.count(id) > 0) {
-      continue;
-    }
+  // Made outside the lock, which the relays take (review R3-4); one a relay made meanwhile stays.
+  for (const auto id : missing) {
+    std::shared_ptr<rclcpp::GenericPublisher> made;
     try {
-      auto writer = create_generic_publisher_cached(
+      made = create_generic_publisher_cached(
         container_node_, topic_name, part.type_name, a2r_writer_qos(key));
-      writers.emplace(id, std::move(writer));
-      table.made_at[id] = std::chrono::steady_clock::now();
     } catch (const std::exception & e) {
       if (note_failure(part.pub_writer_retry, e.what())) {
         RCLCPP_WARN(
@@ -2372,6 +2377,10 @@ void BridgeManager::sync_pub_writers(
           std::get<2>(key), e.what());
       }
       return;
+    }
+    std::lock_guard<std::mutex> lock(table.mtx);
+    if (table.writers.try_emplace(id, std::move(made)).second) {
+      table.made_at[id] = std::chrono::steady_clock::now();
     }
   }
   part.pub_writer_retry = {};
@@ -2470,34 +2479,43 @@ bool BridgeManager::sync_group_relays(
           relay = [table = part.pub_writers, node = container_node_, topic_name,
                    type_name = part.type_name,
                    writer_qos = a2r_writer_qos(key)](const rclcpp::SerializedMessage & msg) {
+            const topic_local_id_t publisher_id = agnocast::get_receiving_publisher_id();
+            const int64_t entry_id = agnocast::get_receiving_entry_id();
             std::shared_ptr<rclcpp::GenericPublisher> writer;
             {
               std::lock_guard<std::mutex> lock(table->mtx);
-              const topic_local_id_t publisher_id = agnocast::get_receiving_publisher_id();
-              auto it = table->writers.find(publisher_id);
-              if (it == table->writers.end()) {
-                // A publisher the manager has not synced yet. Its first messages are often its only
-                // ones, so the writer is made here rather than the message dropped.
-                try {
-                  it = table->writers
-                         .emplace(
-                           publisher_id,
-                           create_generic_publisher_cached(node, topic_name, type_name, writer_qos))
-                         .first;
-                  table->made_at[publisher_id] = std::chrono::steady_clock::now();
-                } catch (const std::exception &) {
-                  return;
-                }
+              const auto it = table->writers.find(publisher_id);
+              if (it != table->writers.end()) {
+                writer = it->second;
               }
+            }
+            if (!writer) {
+              // A publisher the manager has not synced yet. Its first messages are often its only
+              // ones, so the writer is made here rather than the message dropped. Made outside the
+              // lock, which the other publishers' relays and the sync take (review R3-4); one made
+              // meanwhile by the sync is used instead.
+              std::shared_ptr<rclcpp::GenericPublisher> made;
+              try {
+                made = create_generic_publisher_cached(node, topic_name, type_name, writer_qos);
+              } catch (const std::exception &) {
+                return;
+              }
+              std::lock_guard<std::mutex> lock(table->mtx);
+              const auto [it, inserted] = table->writers.try_emplace(publisher_id, std::move(made));
+              if (inserted) {
+                table->made_at[publisher_id] = std::chrono::steady_clock::now();
+              }
+              writer = it->second;
+            }
+            {
               // A receiver made again takes the latest messages from the kmod once more; the ones
               // this writer already published are in its history.
-              const int64_t entry_id = agnocast::get_receiving_entry_id();
+              std::lock_guard<std::mutex> lock(table->mtx);
               auto & last = table->last_entry.try_emplace(publisher_id, -1).first->second;
               if (entry_id >= 0 && entry_id <= last) {
                 return;
               }
               last = entry_id;
-              writer = it->second;
             }
             writer->publish(msg);
           };
