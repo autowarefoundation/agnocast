@@ -2,7 +2,9 @@
 
 #include "agnocast/agnocast_ioctl.hpp"
 #include "rclcpp/rclcpp.hpp"
+#include "rcpputils/shared_library.hpp"
 
+#include <memory>
 #include <string>
 
 namespace agnocast
@@ -115,5 +117,12 @@ uint64_t agnocast_get_timestamp();
 // Returns a pointer to the inner node handle that can be used for the TRACEPOINT macro.
 const void * get_node_base_address(agnocast::Node * node);
 const void * get_node_base_address(rclcpp::Node * node);
+
+// rclcpp::get_typesupport_library(), looked up once per package and typesupport identifier and
+// then shared. The lookup walks every prefix of AMENT_PREFIX_PATH, and the library depends only on
+// the package, so a process that makes many endpoints of a few packages (the bridge with the
+// parameter services) would otherwise repeat it for each.
+std::shared_ptr<rcpputils::SharedLibrary> get_typesupport_library_cached(
+  const std::string & type, const std::string & typesupport_identifier);
 
 }  // namespace agnocast

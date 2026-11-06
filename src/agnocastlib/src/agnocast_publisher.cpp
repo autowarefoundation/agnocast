@@ -269,11 +269,11 @@ void GenericPublisher::load_type_support(const std::string & topic_type)
   // immediately.
   auto & prof = last_endpoint_create_profile();
   int64_t t = bridge_profile_now_ns();
-  ts_lib_ = rclcpp::get_typesupport_library(topic_type, "rosidl_typesupport_cpp");
+  ts_lib_ = get_typesupport_library_cached(topic_type, "rosidl_typesupport_cpp");
   prof.ts_cpp_us = (bridge_profile_now_ns() - t) / 1000;
   t = bridge_profile_now_ns();
   ts_lib_introspection_ =
-    rclcpp::get_typesupport_library(topic_type, "rosidl_typesupport_introspection_cpp");
+    get_typesupport_library_cached(topic_type, "rosidl_typesupport_introspection_cpp");
   prof.ts_introspection_us = (bridge_profile_now_ns() - t) / 1000;
 #if RCLCPP_VERSION_MAJOR >= 28
   type_support_handle_ =

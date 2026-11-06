@@ -1,6 +1,7 @@
 #include "agnocast/agnocast_utils.hpp"
 
 #include "agnocast/node/agnocast_node.hpp"
+#include "rclcpp/typesupport_helpers.hpp"
 
 #include <sys/stat.h>
 
@@ -8,7 +9,10 @@
 #include <cstdlib>
 #include <cstring>
 #include <limits>
+#include <map>
+#include <mutex>
 #include <system_error>
+#include <utility>
 
 namespace agnocast
 {
@@ -136,6 +140,22 @@ const void * get_node_base_address(rclcpp::Node * node)
 {
   return static_cast<const void *>(
     node->get_node_base_interface()->get_shared_rcl_node_handle().get());
+}
+
+std::shared_ptr<rcpputils::SharedLibrary> get_typesupport_library_cached(
+  const std::string & type, const std::string & typesupport_identifier)
+{
+  static std::mutex mtx;
+  static std::map<std::pair<std::string, std::string>, std::shared_ptr<rcpputils::SharedLibrary>>
+    libraries;
+  const std::string package = type.substr(0, type.find('/'));
+  std::lock_guard<std::mutex> lock(mtx);
+  auto & library = libraries[{package, typesupport_identifier}];
+  if (!library) {
+    // Throws as rclcpp does for an unknown type; the entry stays empty and is tried again.
+    library = rclcpp::get_typesupport_library(type, typesupport_identifier);
+  }
+  return library;
 }
 
 }  // namespace agnocast

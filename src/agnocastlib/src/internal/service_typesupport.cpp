@@ -1,5 +1,7 @@
 #include "agnocast/internal/service_typesupport.hpp"
 
+#include "agnocast/agnocast_utils.hpp"
+
 #include <rclcpp/typesupport_helpers.hpp>
 
 #include <rclcpp/version.h>
@@ -141,9 +143,9 @@ ServiceTsBundle load_service_typesupport(const std::string & service_type)
 
   ServiceTsBundle bundle;
 
-  bundle.ts_lib = rclcpp::get_typesupport_library(service_type, ts_identifier);
+  bundle.ts_lib = get_typesupport_library_cached(service_type, ts_identifier);
   bundle.ts_lib_introspection =
-    rclcpp::get_typesupport_library(service_type, ts_identifier_introspection);
+    get_typesupport_library_cached(service_type, ts_identifier_introspection);
 
   // Not the service introspection handle: its ServiceMembers is filled in lazily on first access
   // without synchronization.
