@@ -238,6 +238,7 @@ void BridgeManager::start_ros_execution()
 {
   const std::string node_name = get_bridge_node_name(self_ipc_ns_inode_);
   container_node_ = std::make_shared<rclcpp::Node>(node_name);
+  graph_event_ = container_node_->get_graph_event();
 
   // We must not use single-threaded executors because of how service bridges work. Service bridges
   // require two callback groups to execute concurrently. If a single-threaded executor is used, it
@@ -2059,6 +2060,7 @@ void BridgeManager::sync_shown_groups()
     }
   };
   bool query_failed = false;
+  std::set<std::string> new_topics;  // a part was made for it in this sync
   bool listed = !test_fail("topic_list");
   const auto topics = listed ? list_agnocast_topics(&listed) : std::vector<ListedTopic>{};
   if (!listed) {
@@ -2167,6 +2169,7 @@ void BridgeManager::sync_shown_groups()
           attach_shown_part_group(part);
         }
         shown_groups_.emplace(key, std::move(part));
+        new_topics.insert(topic_name);
         created++;
         if (failed != failed_groups_.end()) {
           RCLCPP_INFO(
@@ -2218,13 +2221,28 @@ void BridgeManager::sync_shown_groups()
   }
 
   const auto relay_start = std::chrono::steady_clock::now();
+  constexpr auto kFullRelaySync = std::chrono::seconds(5);
+  // check_and_clear() first: a change during this sync is then seen by the next one.
+  const bool graph_changed = graph_event_ && graph_event_->check_and_clear();
+  const bool full_relay_sync =
+    graph_changed || relay_start - last_full_relay_sync_ >= kFullRelaySync;
+  if (full_relay_sync) {
+    last_full_relay_sync_ = relay_start;
+  }
+  const auto own = own_node_names();
+  size_t relayed_topics = 0;
   for (auto it = shown_groups_.begin(); it != shown_groups_.end();) {
     const std::string topic_name = std::get<0>(it->first);
     std::vector<GroupKey> keys;
+    bool retrying = false;
     for (; it != shown_groups_.end() && std::get<0>(it->first) == topic_name; ++it) {
       keys.push_back(it->first);
+      retrying |= it->second.relay_retry.failures > 0 || it->second.pub_writer_retry.failures > 0;
     }
-    sync_group_relays(topic_name, keys);
+    if (full_relay_sync || retrying || new_topics.count(topic_name) > 0) {
+      sync_group_relays(topic_name, keys, own);
+      relayed_topics++;
+    }
   }
   if (demux_mode_) {
     std::set<std::string> a2r_topics;
@@ -2237,10 +2255,12 @@ void BridgeManager::sync_shown_groups()
   }
   if (bridge_profile_enabled()) {
     profile_event(
-      "relay_sync",
-      R"("dur_us":)" + std::to_string(std::chrono::duration_cast<std::chrono::microseconds>(
-                                        std::chrono::steady_clock::now() - relay_start)
-                                        .count()));
+      "relay_sync", R"("dur_us":)" +
+                      std::to_string(std::chrono::duration_cast<std::chrono::microseconds>(
+                                       std::chrono::steady_clock::now() - relay_start)
+                                       .count()) +
+                      R"(,"topics":)" + std::to_string(relayed_topics) + R"(,"full":)" +
+                      (full_relay_sync ? "true" : "false"));
   }
   for (auto it = failed_groups_.begin(); it != failed_groups_.end();) {
     it = (seen.count(it->first) > 0) ? std::next(it) : failed_groups_.erase(it);
@@ -2304,9 +2324,9 @@ void BridgeManager::sync_pub_writers(
 // subscriber, the sender the ROS 2 publishers' depths summed (one sender holds them all). Both
 // start from the group's QoS and are only ever raised.
 void BridgeManager::sync_group_relays(
-  const std::string & topic_name, const std::vector<GroupKey> & keys)
+  const std::string & topic_name, const std::vector<GroupKey> & keys,
+  const std::set<std::string> & own)
 {
-  const auto own = own_node_names();
   const auto is_external = [&own](const rclcpp::TopicEndpointInfo & info) {
     std::string ns = info.node_namespace();
     const std::string fqn = (ns == "/" ? "" : ns) + "/" + info.node_name();

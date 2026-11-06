@@ -120,8 +120,8 @@ private:
     // Group mode: the QoS last written to the kmod-side part, which follows the ROS 2 side.
     uint32_t applied_depth = 0;
     bool applied_transient_local = false;
-    // Group mode, R2A: whether any external ROS 2 publisher has been seen, to count the senders that
-    // stand ready but never carry.
+    // Group mode, R2A: whether any external ROS 2 publisher has been seen, to count the senders
+    // that stand ready but never carry.
     bool ever_had_ros2_pub = false;
     // Group mode, services: the empty node that shows the agnocast::Node's name, shared by its
     // services.
@@ -167,19 +167,19 @@ private:
   // AGNOCAST_BRIDGE_SHOW=group_demux: group mode, but A2R has one receiver per topic, which hands
   // each message to its group's writer by the publisher the kernel module reports.
   bool demux_mode_ = false;
-  // AGNOCAST_BRIDGE_SHARE_PARAM_SERVICES=1, group mode: the parameter services' servers share one CIE
-  // thread and their clients another; the other services keep one thread per part.
+  // AGNOCAST_BRIDGE_SHARE_PARAM_SERVICES=1, group mode: the parameter services' servers share one
+  // CIE thread and their clients another; the other services keep one thread per part.
   bool share_param_services_ = false;
-  // share_param_services_: every parameter service's ROS 2 server goes in one group and its Agnocast
-  // client in another, kept for the manager's lifetime. They are attached only while they hold a
-  // part; dropping parts stops both groups' threads first and attaches them again after (review
-  // R1-1, R1-2).
+  // share_param_services_: every parameter service's ROS 2 server goes in one group and its
+  // Agnocast client in another, kept for the manager's lifetime. They are attached only while they
+  // hold a part; dropping parts stops both groups' threads first and attaches them again after
+  // (review R1-1, R1-2).
   rclcpp::CallbackGroup::SharedPtr param_srv_group_;
   rclcpp::CallbackGroup::SharedPtr param_client_group_;
   bool param_groups_attached_ = false;
-  // AGNOCAST_BRIDGE_SHOW=wait: nothing until AGNOCAST_BRIDGE_WAIT_SEC (default 30) after start, then
-  // one pair per topic and direction from the endpoints there are, with the strongest QoS, and no
-  // change afterwards.
+  // AGNOCAST_BRIDGE_SHOW=wait: nothing until AGNOCAST_BRIDGE_WAIT_SEC (default 30) after start,
+  // then one pair per topic and direction from the endpoints there are, with the strongest QoS, and
+  // no change afterwards.
   bool wait_mode_ = false;
   std::chrono::steady_clock::time_point wait_until_;
   bool wait_decided_ = false;
@@ -202,6 +202,11 @@ private:
   std::map<ShownKey, ShownPart> shown_pubsub_;
   std::map<ShownKey, std::string> failed_pubsub_;
   std::map<GroupKey, ShownPart> shown_groups_;
+  // Group mode: the ROS 2 side of every topic is asked again only when the ROS 2 graph changed, and
+  // at least every kFullRelaySync; a topic whose parts were just made or wait for a retry is asked
+  // every sync (review R2-8). Asking each topic's ROS 2 endpoints made most of a sync's time.
+  rclcpp::Event::SharedPtr graph_event_;
+  std::chrono::steady_clock::time_point last_full_relay_sync_;
   std::map<GroupKey, RetryState> failed_groups_;
   std::map<std::string, ShownPart> shown_services_;
   // R2A services whose parts could not be made, with the request to make them from.
@@ -261,7 +266,9 @@ private:
   void sync_shown_parts();
   void sync_relays(const std::string & topic_name, const std::vector<ShownKey> & keys);
   void sync_shown_groups();
-  void sync_group_relays(const std::string & topic_name, const std::vector<GroupKey> & keys);
+  void sync_group_relays(
+    const std::string & topic_name, const std::vector<GroupKey> & keys,
+    const std::set<std::string> & own);
   void sync_pub_writers(
     const GroupKey & key, ShownPart & part, const std::set<topic_local_id_t> & publisher_ids);
   void sync_demux_receiver(
