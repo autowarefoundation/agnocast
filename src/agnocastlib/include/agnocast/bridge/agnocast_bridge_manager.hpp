@@ -100,6 +100,12 @@ private:
   {
     std::mutex mtx;
     std::map<topic_local_id_t, std::shared_ptr<rclcpp::GenericPublisher>> writers;
+    // Group mode, transient-local A2R (pub_writers), per writer: the last kmod entry it published,
+    // so that a receiver made again does not publish what the writer's history already holds
+    // (review R3-3); and when it was made, so that the sync does not drop a writer made after the
+    // endpoint list it compares with (review R3-2).
+    std::map<topic_local_id_t, int64_t> last_entry;
+    std::map<topic_local_id_t, std::chrono::steady_clock::time_point> made_at;
   };
 
   struct ShownPart
@@ -155,6 +161,9 @@ private:
     uint32_t count = 0;
   };
   std::map<std::string, TestFailure> test_failures_;
+  // PoC test hook, AGNOCAST_BRIDGE_TEST_PUB_WRITERS_DELAY_MS: wait this long between a topic's
+  // endpoint list and its writer sync, to widen the window of review R3-2.
+  int test_pub_writers_delay_ms_ = 0;
   bool test_fail(const std::string & kind);
   void inject_test_failure(const std::string & kind);
   // The last error of a list or endpoint query, so that a lasting failure is logged once. Cleared
@@ -276,7 +285,8 @@ private:
     const std::string & topic_name, const std::vector<GroupKey> & keys,
     const std::set<std::string> & own);
   void sync_pub_writers(
-    const GroupKey & key, ShownPart & part, const std::set<topic_local_id_t> & publisher_ids);
+    const GroupKey & key, ShownPart & part, const std::set<topic_local_id_t> & publisher_ids,
+    std::chrono::steady_clock::time_point listed_at);
   void sync_demux_receiver(
     const std::string & topic_name, uint32_t external_subs, uint32_t sub_depth_max);
   void retire_demux_receivers(const std::set<std::string> & topics);

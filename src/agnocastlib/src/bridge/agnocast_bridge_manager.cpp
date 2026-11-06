@@ -30,6 +30,7 @@
 #include <sstream>
 #include <stdexcept>
 #include <string>
+#include <thread>
 #include <vector>
 
 namespace agnocast
@@ -71,6 +72,9 @@ BridgeManager::BridgeManager()
         test_failures_[entry.substr(0, colon)] = failure;
       }
     }
+  }
+  if (const char * delay_env = std::getenv("AGNOCAST_BRIDGE_TEST_PUB_WRITERS_DELAY_MS")) {
+    test_pub_writers_delay_ms_ = std::atoi(delay_env);
   }
   const char * share_param_env = std::getenv("AGNOCAST_BRIDGE_SHARE_PARAM_SERVICES");
   share_param_services_ =
@@ -2078,6 +2082,7 @@ void BridgeManager::sync_shown_groups()
       continue;
     }
 
+    const auto endpoints_listed_at = std::chrono::steady_clock::now();
     bool endpoints_ok = !test_fail("endpoints");
     const auto endpoints = endpoints_ok
                              ? get_topic_endpoints(topic.name, topic.domain_id, &endpoints_ok)
@@ -2210,10 +2215,13 @@ void BridgeManager::sync_shown_groups()
       }
     }
 
+    if (test_pub_writers_delay_ms_ > 0) {
+      std::this_thread::sleep_for(std::chrono::milliseconds(test_pub_writers_delay_ms_));
+    }
     for (const auto & [key, ids] : publisher_ids) {
       const auto it = shown_groups_.find(key);
       if (it != shown_groups_.end() && it->second.pub_writers) {
-        sync_pub_writers(key, it->second, ids);
+        sync_pub_writers(key, it->second, ids, endpoints_listed_at);
       }
     }
   }
@@ -2318,16 +2326,35 @@ void BridgeManager::sync_shown_groups()
 // receiver also makes one for a message whose publisher came since the last sync, so that a
 // publisher that publishes once right after it starts is not lost.
 void BridgeManager::sync_pub_writers(
-  const GroupKey & key, ShownPart & part, const std::set<topic_local_id_t> & publisher_ids)
+  const GroupKey & key, ShownPart & part, const std::set<topic_local_id_t> & publisher_ids,
+  std::chrono::steady_clock::time_point listed_at)
 {
   if (!retry_due(part.pub_writer_retry)) {
     return;
   }
   const auto & topic_name = std::get<0>(key);
   std::lock_guard<std::mutex> lock(part.pub_writers->mtx);
-  auto & writers = part.pub_writers->writers;
+  auto & table = *part.pub_writers;
+  auto & writers = table.writers;
   for (auto it = writers.begin(); it != writers.end();) {
-    it = publisher_ids.count(it->first) > 0 ? std::next(it) : writers.erase(it);
+    if (publisher_ids.count(it->first) > 0) {
+      ++it;
+      continue;
+    }
+    // A writer the receiver made after the list was taken is for a publisher the list missed.
+    const auto made = table.made_at.find(it->first);
+    if (made != table.made_at.end() && made->second > listed_at) {
+      if (test_pub_writers_delay_ms_ > 0) {
+        RCLCPP_INFO(
+          logger_, "Kept the writer of publisher %d on '%s', made after the endpoint list",
+          it->first, topic_name.c_str());
+      }
+      ++it;
+      continue;
+    }
+    table.last_entry.erase(it->first);
+    table.made_at.erase(it->first);
+    it = writers.erase(it);
   }
   for (const auto id : publisher_ids) {
     if (writers.count(id) > 0) {
@@ -2337,6 +2364,7 @@ void BridgeManager::sync_pub_writers(
       auto writer = create_generic_publisher_cached(
         container_node_, topic_name, part.type_name, a2r_writer_qos(key));
       writers.emplace(id, std::move(writer));
+      table.made_at[id] = std::chrono::steady_clock::now();
     } catch (const std::exception & e) {
       if (note_failure(part.pub_writer_retry, e.what())) {
         RCLCPP_WARN(
@@ -2456,10 +2484,19 @@ bool BridgeManager::sync_group_relays(
                            publisher_id,
                            create_generic_publisher_cached(node, topic_name, type_name, writer_qos))
                          .first;
+                  table->made_at[publisher_id] = std::chrono::steady_clock::now();
                 } catch (const std::exception &) {
                   return;
                 }
               }
+              // A receiver made again takes the latest messages from the kmod once more; the ones
+              // this writer already published are in its history.
+              const int64_t entry_id = agnocast::get_receiving_entry_id();
+              auto & last = table->last_entry.try_emplace(publisher_id, -1).first->second;
+              if (entry_id >= 0 && entry_id <= last) {
+                return;
+              }
+              last = entry_id;
               writer = it->second;
             }
             writer->publish(msg);

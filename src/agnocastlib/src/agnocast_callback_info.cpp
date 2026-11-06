@@ -22,11 +22,17 @@ std::atomic<uint32_t> next_callback_info_id;
 namespace
 {
 thread_local topic_local_id_t receiving_publisher_id = -1;
+thread_local int64_t receiving_entry_id = -1;
 }  // namespace
 
 topic_local_id_t get_receiving_publisher_id()
 {
   return receiving_publisher_id;
+}
+
+int64_t get_receiving_entry_id()
+{
+  return receiving_entry_id;
 }
 
 uint32_t allocate_callback_info_id()
@@ -110,8 +116,10 @@ void receive_and_execute_message(
     // Read from the ioctl's reply, which outlives the loop, so the receive path allocates no more
     // than it did before the publisher was reported (review R1-7).
     receiving_publisher_id = receive_args.ret_publisher_ids[entry_index];
+    receiving_entry_id = entry_id;
     callback_info.callback(std::move(*typed_msg));
     receiving_publisher_id = -1;
+    receiving_entry_id = -1;
     // NOTE: agnocast_callable_end should be renamed to agnocast_callback_end. As mentioned earlier,
     // we will not change the name in order to avoid requiring changes to be made to the
     // implementation of CARET.

@@ -38,11 +38,19 @@ extern "C" ServiceBridgeEntity create_r2a_service_bridge_@(snake_type_name)(
       auto agno_req = agno_client->borrow_loaned_request();
       *agno_req = *ros_req;
 
+      // The service only weakly: a strong reference would make a cycle (the service holds the
+      // client, the client the pending callbacks) that outlives the bridge while a response is
+      // outstanding.
       agno_client->async_send_request(
-        std::move(agno_req), [service_handle, request_header](
-                               const typename agnocast::Client<ServiceT>::SharedFuture & future) {
+        std::move(agno_req),
+        [weak_service = std::weak_ptr<rclcpp::Service<ServiceT>>(service_handle), request_header](
+          const typename agnocast::Client<ServiceT>::SharedFuture & future) {
+          const auto service = weak_service.lock();
+          if (!service) {
+            return;
+          }
           const auto & agno_res = future.get();
-          service_handle->send_response(*request_header, *agno_res);
+          service->send_response(*request_header, *agno_res);
         });
     },
 #if RCLCPP_VERSION_MAJOR >= 28

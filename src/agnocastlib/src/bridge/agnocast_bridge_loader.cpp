@@ -434,14 +434,21 @@ ServiceBridgeEntity BridgeLoader::create_r2a_service_bridge_generic(
         return;
       }
 
+      // The service only weakly: it holds the client through this callback, and the client holds
+      // the pending ones, so a strong reference would keep both alive after the part is dropped
+      // while a response is outstanding (review R3-8). A response for a dropped service is dropped.
       agno_client->async_send_request(
-        std::move(agno_req),
-        [service_handle, request_header](const agnocast::GenericClient::SharedFuture & future) {
+        std::move(agno_req), [weak_service = std::weak_ptr(service_handle), request_header](
+                               const agnocast::GenericClient::SharedFuture & future) {
+          const auto service = weak_service.lock();
+          if (!service) {
+            return;
+          }
           const auto & agno_res = future.get();
 
           // Reuse Agnocast response payload directly as ROS response buffer.
           auto borrowed_ros_res = std::shared_ptr<void>(agno_res.get(), [](void *) { /* no-op */ });
-          service_handle->send_response(*request_header, borrowed_ros_res);
+          service->send_response(*request_header, borrowed_ros_res);
         });
     },
     qos, srv_cb_group);
