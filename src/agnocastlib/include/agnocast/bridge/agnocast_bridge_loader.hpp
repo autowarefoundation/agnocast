@@ -13,6 +13,19 @@
 namespace agnocast
 {
 
+// Startup profiling of the v2.4.1 path (worker thread only): the steps of the last pub/sub bridge.
+struct BridgeCreateProfile
+{
+  int64_t lookup_us = 0;
+  int64_t agno_us = 0;
+  int64_t ros_us = 0;
+  int64_t agno_init_us = 0;
+  int64_t agno_ts_cpp_us = 0;
+  int64_t agno_ts_intro_us = 0;
+  bool plugin = false;
+};
+BridgeCreateProfile & last_bridge_create_profile();
+
 class BridgeLoader
 {
 public:

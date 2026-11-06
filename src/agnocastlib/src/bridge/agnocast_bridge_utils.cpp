@@ -55,6 +55,12 @@ bool bridge_profile_enabled()
   return enabled;
 }
 
+EndpointCreateProfile & last_endpoint_create_profile()
+{
+  static EndpointCreateProfile profile;
+  return profile;
+}
+
 int64_t bridge_profile_now_ns()
 {
   struct timespec ts = {};

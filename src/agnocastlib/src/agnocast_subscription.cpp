@@ -164,7 +164,9 @@ GenericSubscription::TypeSupportBundle GenericSubscription::load_typesupport_imp
   const std::string & topic_type)
 {
   TypeSupportBundle result;
+  const int64_t t = bridge_profile_now_ns();
   result.library = rclcpp::get_typesupport_library(topic_type, "rosidl_typesupport_cpp");
+  last_endpoint_create_profile().ts_cpp_us = (bridge_profile_now_ns() - t) / 1000;
   // rclcpp::get_typesupport_handle() was deprecated in Jazzy (rclcpp 28) in favor of
   // rclcpp::get_message_typesupport_handle() to distinguish message handles from service handles.
 #if RCLCPP_VERSION_MAJOR >= 28

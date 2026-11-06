@@ -232,7 +232,9 @@ TypeErasedPublisher::TypeErasedPublisher(
   rclcpp::Node * node, const std::string & topic_name, const std::string & topic_type,
   const rclcpp::QoS & qos, const agnocast::PublisherOptions & options, const PublisherRole role)
 {
+  const int64_t init_start = bridge_profile_now_ns();
   this->init_base(node, topic_name, topic_type, qos, options, role);
+  last_endpoint_create_profile().init_us = (bridge_profile_now_ns() - init_start) / 1000;
 
   TRACEPOINT(
     agnocast_publisher_init, static_cast<const void *>(this),
@@ -265,9 +267,14 @@ void GenericPublisher::load_type_support(const std::string & topic_type)
   // fail to load or an invalid message type name is provided. These
   // exceptions are not handled here, causing the constructor to exit
   // immediately.
+  auto & prof = last_endpoint_create_profile();
+  int64_t t = bridge_profile_now_ns();
   ts_lib_ = rclcpp::get_typesupport_library(topic_type, "rosidl_typesupport_cpp");
+  prof.ts_cpp_us = (bridge_profile_now_ns() - t) / 1000;
+  t = bridge_profile_now_ns();
   ts_lib_introspection_ =
     rclcpp::get_typesupport_library(topic_type, "rosidl_typesupport_introspection_cpp");
+  prof.ts_introspection_us = (bridge_profile_now_ns() - t) / 1000;
 #if RCLCPP_VERSION_MAJOR >= 28
   type_support_handle_ =
     rclcpp::get_message_typesupport_handle(topic_type, "rosidl_typesupport_cpp", *ts_lib_);

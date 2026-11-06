@@ -32,6 +32,15 @@ bool bridge_profile_enabled();
 void set_next_bridge_subscription_paused(bool paused);
 bool take_next_bridge_subscription_paused();
 int64_t bridge_profile_now_ns();
+
+// Startup profiling of the bridge manager: where the last agnocast generic endpoint spent its time.
+struct EndpointCreateProfile
+{
+  int64_t init_us = 0;          // registration with the kmod (publisher init_base)
+  int64_t ts_cpp_us = 0;        // typesupport library rosidl_typesupport_cpp
+  int64_t ts_introspection_us = 0;  // typesupport library rosidl_typesupport_introspection_cpp
+};
+EndpointCreateProfile & last_endpoint_create_profile();
 void bridge_profile_write(const std::string & json_line);
 
 // How long a daemon cross-NS bridge request keeps a bridge forced after the last
