@@ -20,6 +20,14 @@ void DummyEventHandler::handle(EpollEventLocalID event_local_id)
     event_local_id);
 }
 
+void WakeEventHandler::handle(EpollEventLocalID event_local_id)
+{
+  // EFD_NONBLOCK: a wake already drained returns EAGAIN, which is fine.
+  uint64_t counter = 0;
+  const ssize_t ret = read(static_cast<int>(event_local_id), &counter, sizeof(counter));
+  (void)ret;
+}
+
 EpollManager::EpollManager(EventHandlerArray sources)
 : epoll_fd_(epoll_create1(0)), sources_(std::move(sources))
 {

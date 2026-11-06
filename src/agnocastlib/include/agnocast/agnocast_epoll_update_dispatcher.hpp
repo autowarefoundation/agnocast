@@ -14,6 +14,8 @@ class EpollUpdateTracker;
 struct TrackerContext
 {
   std::atomic<bool> need_update{true};
+  // PoC: an eventfd written after each update request, or -1. Guarded by the dispatcher's mutex.
+  int wake_fd = -1;
 };
 
 class EpollUpdateDispatcher
@@ -55,6 +57,10 @@ public:
   [[nodiscard]] bool take_update_request();
 
   [[nodiscard]] uint64_t id() const { return id_; }
+
+  // PoC: have each update request also write this eventfd, so that an executor blocked in its epoll
+  // wait notices it; -1 stops it. No request writes the old fd once this returns.
+  void set_wake_fd(int fd);
 
 private:
   friend class EpollUpdateDispatcher;

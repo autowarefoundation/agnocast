@@ -247,7 +247,14 @@ void BridgeManager::start_ros_execution()
   // We must not use single-threaded executors because of how service bridges work. Service bridges
   // require two callback groups to execute concurrently. If a single-threaded executor is used, it
   // can deadlock. See the service bridge implementation for details.
-  executor_ = std::make_shared<agnocast::CallbackIsolatedAgnocastExecutor>();
+  // PoC test hook, AGNOCAST_BRIDGE_TEST_EXEC_TIMEOUT_MS: how long an idle Agnocast child executor
+  // waits before it looks at its ROS 2 work again (CIE's default is 50 ms).
+  int exec_timeout_ms = 50;
+  if (const char * timeout_env = std::getenv("AGNOCAST_BRIDGE_TEST_EXEC_TIMEOUT_MS")) {
+    exec_timeout_ms = std::max(1, std::atoi(timeout_env));
+  }
+  executor_ = std::make_shared<agnocast::CallbackIsolatedAgnocastExecutor>(
+    rclcpp::ExecutorOptions{}, exec_timeout_ms);
   executor_->add_node(container_node_);
 
   executor_thread_ = std::thread([this]() {

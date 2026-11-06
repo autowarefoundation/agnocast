@@ -1,10 +1,26 @@
 #include "agnocast/agnocast_epoll_update_dispatcher.hpp"
 
+#include <unistd.h>
+
 #include <atomic>
 #include <cstdint>
 
 namespace agnocast
 {
+
+namespace
+{
+void write_wake_fd(int fd)
+{
+  if (fd < 0) {
+    return;
+  }
+  // EFD_NONBLOCK; a write fails only when the counter would overflow, and then it is readable.
+  const uint64_t one = 1;
+  const ssize_t ret = write(fd, &one, sizeof(one));
+  (void)ret;
+}
+}  // namespace
 
 EpollUpdateTracker EpollUpdateDispatcher::register_tracker()
 {
@@ -25,6 +41,7 @@ void EpollUpdateDispatcher::request_update_all()
   std::lock_guard<std::mutex> lock(mutex_);
   for (auto & [id, context] : trackers_) {
     context->need_update.store(true, std::memory_order_release);
+    write_wake_fd(context->wake_fd);
   }
 }
 
@@ -34,6 +51,7 @@ void EpollUpdateDispatcher::request_update(uint64_t tracker_id)
   auto it = trackers_.find(tracker_id);
   if (it != trackers_.end()) {
     it->second->need_update.store(true, std::memory_order_release);
+    write_wake_fd(it->second->wake_fd);
   }
 }
 
@@ -48,6 +66,15 @@ EpollUpdateTracker::~EpollUpdateTracker()
   if (id_ != 0) {
     EpollUpdateDispatcher::get_instance().unregister_tracker(id_);
   }
+}
+
+void EpollUpdateTracker::set_wake_fd(int fd)
+{
+  if (!context_) {
+    return;
+  }
+  std::lock_guard<std::mutex> lock(EpollUpdateDispatcher::get_instance().mutex_);
+  context_->wake_fd = fd;
 }
 
 bool EpollUpdateTracker::take_update_request()

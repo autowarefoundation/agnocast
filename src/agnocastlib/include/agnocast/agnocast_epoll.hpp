@@ -73,6 +73,26 @@ public:
 };
 
 /**
+ * @brief PoC: handler for an eventfd that only wakes the executor from its epoll wait. The
+ * eventfd's number is the event's local id, and handling drains it.
+ */
+class WakeEventHandler : public EpollEventHandler
+{
+public:
+  WakeEventHandler() = default;
+
+  [[nodiscard]] EpollEventType get_type() const override { return EpollEventType::Shutdown; }
+
+  void prepare_epoll(int epoll_fd, const CallbackGroupValidator & validate_callback_group) override
+  {
+    (void)epoll_fd;
+    (void)validate_callback_group;
+  }
+
+  void handle(EpollEventLocalID event_local_id) override;
+};
+
+/**
  * @brief Dummy handler used to fill unused slots in the EventHandlerArray.
  * Logs a warning if an event notification is unexpectedly received.
  * Since EpollManager requires every slot in the EventHandlerArray to be populated with a valid
