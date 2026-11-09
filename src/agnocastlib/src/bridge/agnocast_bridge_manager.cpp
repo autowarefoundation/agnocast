@@ -55,8 +55,7 @@ BridgeManager::BridgeManager()
 
   const char * show_env = std::getenv("AGNOCAST_BRIDGE_SHOW");
   const std::string show = show_env != nullptr ? show_env : "";
-  demux_mode_ = (show == "group_demux");
-  group_mode_ = (show == "group") || demux_mode_;
+  group_mode_ = (show == "group");
   if (const char * fail_env = std::getenv("AGNOCAST_BRIDGE_TEST_FAIL")) {
     std::stringstream entries(fail_env);
     std::string entry;
@@ -965,20 +964,6 @@ long read_rss_kb()
   return resident * (sysconf(_SC_PAGESIZE) / 1024);
 }
 
-bool set_bridge_route(
-  const std::string & topic_name, topic_local_id_t id, bool is_publisher, topic_local_id_t peer_id,
-  bool paused, bool resume_from_next = false)
-{
-  struct ioctl_set_bridge_route_args args = {};
-  args.topic_name = {topic_name.c_str(), topic_name.size()};
-  args.id = id;
-  args.peer_id = peer_id;
-  args.is_publisher = is_publisher;
-  args.paused = paused;
-  args.resume_from_next = resume_from_next;
-  return ioctl(agnocast_fd, AGNOCAST_SET_BRIDGE_ROUTE_CMD, &args) == 0;
-}
-
 // Group mode: routes a bridge endpoint to the Agnocast endpoints of its group's QoS.
 bool set_bridge_group_route(
   const std::string & topic_name, topic_local_id_t id, bool is_publisher, uint32_t depth,
@@ -1459,7 +1444,7 @@ void BridgeManager::report_shown_parts(std::chrono::steady_clock::duration sync_
   // Threads are logged too: CIE spawns a group's thread on its next monitoring pass, after the
   // part.
   const size_t part_num = shown_groups_.size() + shown_services_.size() + failed_groups_.size() +
-                          wait_parts_.size() + failed_wait_parts_.size() + demux_receivers_.size();
+                          wait_parts_.size() + failed_wait_parts_.size();
   const int thread_num = count_dir_entries("/proc/self/task");
   if (
     part_num == last_logged_part_num_ && thread_num == last_logged_thread_num_ &&
@@ -1488,24 +1473,20 @@ void BridgeManager::report_shown_parts(std::chrono::steady_clock::duration sync_
     "{\"t_ns\":%lld,\"model\":\"%s\",\"unit\":\"%s\",\"writers\":%zu,\"readers\":%zu,"
     "\"servers\":%zu,"
     "\"failed\":%zu,\"shadows\":%zu,\"threads\":%d,\"fds\":%d,\"rss_kb\":%ld,\"sync_ms\":%lld,"
-    "\"reader_msgs\":%llu,\"server_reqs\":%llu,\"demux_miss\":%llu,\"r2a_senders\":%zu,"
+    "\"reader_msgs\":%llu,\"server_reqs\":%llu,\"r2a_senders\":%zu,"
     "\"r2a_idle_senders\":%zu,\"name_nodes\":%zu}",
     static_cast<long long>(now_ns),
     exec_model_ == ExecModel::PerPart   ? "per_part"
     : exec_model_ == ExecModel::Grouped ? "grouped"
                                         : "per_topic",
-    wait_mode_    ? "wait"
-    : demux_mode_ ? "group_demux"
-                  : "group",
-    writers, readers, shown_services_.size(),
+    wait_mode_ ? "wait" : "group", writers, readers, shown_services_.size(),
     failed_groups_.size() + failed_wait_parts_.size() + failed_services_.size() +
       failed_a2r_clients_.size(),
     shadows, thread_num, count_dir_entries("/proc/self/fd"), read_rss_kb(),
     static_cast<long long>(sync_ms),
     static_cast<unsigned long long>(shown_reader_msg_count_.load(std::memory_order_relaxed)),
     static_cast<unsigned long long>(shown_server_request_count_.load(std::memory_order_relaxed)),
-    static_cast<unsigned long long>(demux_miss_count_.load(std::memory_order_relaxed)), r2a_senders,
-    idle_senders, name_nodes);
+    r2a_senders, idle_senders, name_nodes);
   RCLCPP_INFO(logger_, "show: %s", line);
   if (!show_stats_path_.empty()) {
     std::ofstream out(show_stats_path_, std::ios::app);
@@ -1920,7 +1901,7 @@ void BridgeManager::sync_shown_groups()
         part.qos_depth = depth;
         part.qos_is_transient_local = transient_local;
         const size_t dds_depth = std::max<uint32_t>(depth, 1);
-        if (is_publisher && transient_local && !demux_mode_) {
+        if (is_publisher && transient_local) {
           // The writers, one per publisher, are made just below with the publishers' ids.
           part.pub_writers = std::make_shared<DemuxTable>();
         } else if (is_publisher) {
@@ -2061,15 +2042,6 @@ void BridgeManager::sync_shown_groups()
   }
   for (auto it = relay_pending_topics_.begin(); it != relay_pending_topics_.end();) {
     it = shown_topics.count(it->first) > 0 ? std::next(it) : relay_pending_topics_.erase(it);
-  }
-  if (demux_mode_) {
-    std::set<std::string> a2r_topics;
-    for (const auto & [key, part] : shown_groups_) {
-      if (std::get<1>(key)) {
-        a2r_topics.insert(std::get<0>(key));
-      }
-    }
-    retire_demux_receivers(a2r_topics);
   }
   if (bridge_profile_enabled()) {
     profile_event(
@@ -2250,10 +2222,6 @@ bool BridgeManager::sync_group_relays(
       continue;
     }
 
-    if (demux_mode_) {
-      continue;  // A2R: the topic's one receiver, below.
-    }
-
     // A2R: the receiver exists only while the topic has an external reader (on a shared executor it
     // is paused instead). A transient-local group's receiver takes the latest messages when it
     // starts; a paused one resumes from the next message, so as not to replay them again.
@@ -2423,133 +2391,7 @@ bool BridgeManager::sync_group_relays(
     }
   }
 
-  if (demux_mode_) {
-    sync_demux_receiver(topic_name, external_subs, sub_depth_max);
-  }
   return written;
-}
-
-// Group demux mode, A2R: one receiver per topic. The kernel module reports each message's
-// publisher, and the receiver hands the message to the writer of that publisher's group.
-void BridgeManager::sync_demux_receiver(
-  const std::string & topic_name, uint32_t external_subs, uint32_t sub_depth_max)
-{
-  uint32_t group_depth_max = 0;
-  bool transient_local = false;
-  std::string type_name;
-  for (const auto & [key, part] : shown_groups_) {
-    if (std::get<0>(key) != topic_name || !std::get<1>(key)) {
-      continue;
-    }
-    group_depth_max = std::max<uint32_t>(group_depth_max, std::max<uint32_t>(std::get<2>(key), 1));
-    transient_local |= std::get<3>(key);
-    type_name = part.type_name;
-  }
-  if (type_name.empty()) {
-    return;
-  }
-
-  auto & demux = demux_receivers_[topic_name];
-  if (!demux.table) {
-    demux.table = std::make_shared<DemuxTable>();
-  }
-  {
-    const uint32_t own_domain = static_cast<uint32_t>(
-      container_node_->get_node_base_interface()->get_context()->get_domain_id());
-    std::map<topic_local_id_t, std::shared_ptr<rclcpp::GenericPublisher>> writers;
-    for (const auto & ep : get_topic_endpoints(topic_name, own_domain)) {
-      if (ep.is_bridge || !ep.is_publisher) {
-        continue;
-      }
-      auto it = shown_groups_.find(
-        GroupKey{topic_name, true, ep.qos_depth, ep.qos_is_transient_local, false});
-      if (it != shown_groups_.end()) {
-        writers.emplace(ep.id, it->second.writer);
-      }
-    }
-    std::lock_guard<std::mutex> lock(demux.table->mtx);
-    demux.table->writers.swap(writers);
-  }
-
-  const uint32_t want_depth = sub_depth_max > 0 ? sub_depth_max : group_depth_max;
-  if (!demux.receiver) {
-    if (external_subs == 0) {
-      return;
-    }
-    try {
-      rclcpp::QoS qos{rclcpp::KeepLast(want_depth)};
-      qos.reliable();
-      if (transient_local) {
-        qos.transient_local();
-      }
-      demux.relay_group = create_relay_group(topic_name);
-      agnocast::SubscriptionOptions options;
-      options.callback_group = demux.relay_group;
-      options.ignore_local_publications = true;
-      auto table = demux.table;
-      auto * miss_count = &demux_miss_count_;
-      set_next_bridge_subscription_paused(true);
-      demux.receiver = std::make_shared<agnocast::GenericSubscription>(
-        container_node_.get(), topic_name, type_name, qos,
-        [table, miss_count](const rclcpp::SerializedMessage & msg) {
-          std::shared_ptr<rclcpp::GenericPublisher> writer;
-          {
-            std::lock_guard<std::mutex> lock(table->mtx);
-            auto it = table->writers.find(agnocast::get_receiving_publisher_id());
-            if (it != table->writers.end()) {
-              writer = it->second;
-            }
-          }
-          if (writer) {
-            writer->publish(msg);
-          } else {
-            miss_count->fetch_add(1, std::memory_order_relaxed);
-          }
-        },
-        options, agnocast::SubscriptionRole::BridgeInternal);
-      // Resumed before the group reaches the executor; a transient-local receiver starts from the
-      // latest messages.
-      set_bridge_route(topic_name, demux.receiver->get_id(), false, -1, false);
-      attach_relay_group(demux.relay_group);
-      demux.paused = false;
-      demux.applied_depth = want_depth;
-    } catch (const std::exception & e) {
-      set_next_bridge_subscription_paused(false);
-      RCLCPP_WARN(logger_, "Failed to start relaying '%s': %s", topic_name.c_str(), e.what());
-      demux.receiver.reset();
-      demux.relay_group.reset();
-    }
-    return;
-  }
-
-  const bool want_paused = (external_subs == 0);
-  if (
-    want_paused != demux.paused &&
-    set_bridge_route(topic_name, demux.receiver->get_id(), false, -1, want_paused, true)) {
-    demux.paused = want_paused;
-  }
-  if (
-    want_depth > demux.applied_depth &&
-    set_bridge_qos(topic_name, demux.receiver->get_id(), false, want_depth, transient_local)) {
-    demux.applied_depth = want_depth;
-  }
-}
-
-void BridgeManager::retire_demux_receivers(const std::set<std::string> & topics)
-{
-  for (auto it = demux_receivers_.begin(); it != demux_receivers_.end();) {
-    if (topics.count(it->first) > 0) {
-      ++it;
-      continue;
-    }
-    auto & demux = it->second;
-    if (demux.receiver && demux.relay_group == relay_shared_group_) {
-      set_bridge_route(it->first, demux.receiver->get_id(), false, -1, true);
-      retiring_receivers_.push_back(demux.receiver);
-    }
-    detach_relay_group(demux.relay_group);
-    it = demux_receivers_.erase(it);
-  }
 }
 
 void BridgeManager::sync_wait_mode()

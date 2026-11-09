@@ -189,9 +189,6 @@ private:
 
   bool show_enabled_ = false;
   bool group_mode_ = false;
-  // AGNOCAST_BRIDGE_SHOW=group_demux: group mode, but A2R has one receiver per topic, which hands
-  // each message to its group's writer by the publisher the kernel module reports.
-  bool demux_mode_ = false;
   // AGNOCAST_BRIDGE_SHARE_PARAM_SERVICES=1, group mode: the parameter services' servers share one
   // CIE thread and their clients another; the other services keep one thread per part.
   bool share_param_services_ = false;
@@ -212,16 +209,6 @@ private:
   std::map<std::pair<std::string, bool>, ShownPart> wait_parts_;
   std::map<std::pair<std::string, bool>, std::string> failed_wait_parts_;
 
-  struct DemuxReceiver
-  {
-    std::shared_ptr<agnocast::GenericSubscription> receiver;
-    rclcpp::CallbackGroup::SharedPtr relay_group;
-    std::shared_ptr<DemuxTable> table;
-    bool paused = false;
-    uint32_t applied_depth = 0;
-  };
-  std::map<std::string, DemuxReceiver> demux_receivers_;
-  std::atomic<uint64_t> demux_miss_count_ = 0;
   ExecModel exec_model_ = ExecModel::PerPart;
   std::string show_stats_path_;
   std::map<GroupKey, ShownPart> shown_groups_;
@@ -300,9 +287,6 @@ private:
   void sync_pub_writers(
     const GroupKey & key, ShownPart & part, const std::set<topic_local_id_t> & publisher_ids,
     std::chrono::steady_clock::time_point listed_at, uint64_t generation);
-  void sync_demux_receiver(
-    const std::string & topic_name, uint32_t external_subs, uint32_t sub_depth_max);
-  void retire_demux_receivers(const std::set<std::string> & topics);
   void sync_wait_mode();
   void decide_wait_bridges();
   void retire_dead_services();
