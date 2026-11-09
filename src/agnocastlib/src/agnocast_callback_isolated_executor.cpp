@@ -11,6 +11,7 @@
 #include <unistd.h>
 
 #include <cstdlib>
+#include <cstring>
 #include <map>
 #include <mutex>
 #include <set>
@@ -69,8 +70,34 @@ public:
 class BlockingDedicatedAgnocastExecutor : public SingleThreadedAgnocastExecutor
 {
   const int timeout_ms_;
+  // -1 when it could not be made: then this child wakes every timeout_ms_, as the base class does.
   const int wake_fd_;
   rclcpp::CallbackGroup::SharedPtr group_;
+
+  static int make_wake_fd(const EpollManager & epoll_manager)
+  {
+    // Test only: AGNOCAST_BRIDGE_TEST_FAIL naming wake_fd makes every one fail, as at EMFILE.
+    static const bool test_fail = [] {
+      const char * env = std::getenv("AGNOCAST_BRIDGE_TEST_FAIL");
+      return env != nullptr && std::strstr(env, "wake_fd") != nullptr;
+    }();
+    if (test_fail) {
+      errno = EMFILE;
+      return -1;
+    }
+    const int fd = eventfd(0, EFD_NONBLOCK | EFD_CLOEXEC);
+    if (fd == -1) {
+      return -1;
+    }
+    if (!epoll_manager.add_event(
+          fd, EpollEventType::Shutdown, static_cast<EpollEventLocalID>(fd))) {
+      const int saved = errno;
+      close(fd);
+      errno = saved;
+      return -1;
+    }
+    return fd;
+  }
 
   bool group_has_ros2_entity() const
   {
@@ -88,23 +115,24 @@ public:
   explicit BlockingDedicatedAgnocastExecutor(int next_exec_timeout_ms)
   : SingleThreadedAgnocastExecutor(rclcpp::ExecutorOptions{}, next_exec_timeout_ms),
     timeout_ms_(next_exec_timeout_ms),
-    wake_fd_(eventfd(0, EFD_NONBLOCK | EFD_CLOEXEC))
+    wake_fd_(make_wake_fd(*epoll_manager_))
   {
-    if (
-      wake_fd_ == -1 ||
-      !epoll_manager_->add_event(
-        wake_fd_, EpollEventType::Shutdown, static_cast<EpollEventLocalID>(wake_fd_))) {
-      RCLCPP_ERROR(logger, "Failed to set up the wake eventfd: %s", strerror(errno));
-      close(agnocast_fd);
-      exit(EXIT_FAILURE);
+    if (wake_fd_ == -1) {
+      // Not fatal (review R4-4): only this child's idle wakeups come back.
+      RCLCPP_WARN(
+        logger, "Could not set up a wake eventfd (%s); this bridge thread wakes every %d ms",
+        strerror(errno), timeout_ms_);
+      return;
     }
     epoll_update_tracker_.set_wake_fd(wake_fd_);
   }
 
   ~BlockingDedicatedAgnocastExecutor() override
   {
-    epoll_update_tracker_.set_wake_fd(-1);
-    close(wake_fd_);
+    if (wake_fd_ != -1) {
+      epoll_update_tracker_.set_wake_fd(-1);
+      close(wake_fd_);
+    }
   }
 
   BlockingDedicatedAgnocastExecutor(const BlockingDedicatedAgnocastExecutor &) = delete;
@@ -122,6 +150,9 @@ public:
 
   void wake() const
   {
+    if (wake_fd_ == -1) {
+      return;
+    }
     const uint64_t one = 1;
     const ssize_t ret = write(wake_fd_, &one, sizeof(one));
     (void)ret;
@@ -145,7 +176,7 @@ public:
         prepare_epoll();
       }
 
-      const int timeout_ms = group_has_ros2_entity() ? timeout_ms_ : -1;
+      const int timeout_ms = (wake_fd_ == -1 || group_has_ros2_entity()) ? timeout_ms_ : -1;
       agnocast::AgnocastExecutable agnocast_executable;
       if (get_next_agnocast_executable(agnocast_executable, timeout_ms)) {
         execute_agnocast_executable(agnocast_executable);
