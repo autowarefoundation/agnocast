@@ -80,23 +80,14 @@ struct PublisherCountResult
 
 BridgeMode get_bridge_mode();
 std::string get_bridge_node_name(uint64_t self_ipc_ns_inode);
-rclcpp::QoS get_subscriber_qos(const std::string & topic_name, topic_local_id_t subscriber_id);
-rclcpp::QoS get_publisher_qos(const std::string & topic_name, topic_local_id_t publisher_id);
 // Rebuild a QoS profile from the fields a daemon cross-NS request carries. The
 // daemon has no local endpoint to query, so reliability / durability / depth are
 // reconstructed from the request rather than from the kernel.
 rclcpp::QoS daemon_request_qos(const BridgeMsgDaemonPubSubPayload & req);
 PublisherCountResult get_agnocast_publisher_count(const std::string & topic_name);
 SubscriberCountResult get_agnocast_subscriber_count(const std::string & topic_name);
-bool update_ros2_subscriber_num(const rclcpp::Node * node, const std::string & topic_name);
-bool update_ros2_publisher_num(const rclcpp::Node * node, const std::string & topic_name);
-bool has_external_ros2_publisher(const rclcpp::Node * node, const std::string & topic_name);
-bool has_external_ros2_subscriber(const rclcpp::Node * node, const std::string & topic_name);
 // The service names that ROS 2 nodes other than `node` serve, or call with `clients` (review R1-8).
 std::set<std::string> collect_external_ros2_service_names(rclcpp::Node * node, bool clients);
-#if RCLCPP_VERSION_MAJOR < 28
-std::set<std::string> collect_external_ros2_client_service_names(rclcpp::Node * node);
-#endif
 rclcpp::QoS get_service_qos(const std::string & service_name);
 bool is_agnocast_service_alive(const std::string & service_name, std::string & reason);
 std::pair<std::string, std::string> split_full_node_name(const std::string & fqn);
