@@ -37,7 +37,8 @@ inline void send_service_bridge_registration_by_type_name(
 
 // Wakes the bridge manager after an Agnocast publisher or subscription was made, so that it reads
 // the topic from the kernel module without waiting for its next poll. The name is for the startup
-// profile only.
+// profile only. Sent once, without retrying or logging a failure (review R5-7): a manager not bound
+// yet reads every topic at its first sync, and a full queue already holds a wake.
 inline void notify_bridge_of_pubsub(const std::string & topic_name)
 {
   if (get_bridge_mode() != BridgeMode::On) {
@@ -50,7 +51,8 @@ inline void notify_bridge_of_pubsub(const std::string & topic_name)
   const std::string uds_addr = create_uds_addr_for_bridge();
   const int64_t start_ns = bridge_profile_now_ns();
   int retries = 0;
-  const bool ok = send_bridge_uds_message(uds_addr, &msg, BRIDGE_WAKE_MSG_SIZE, logger, &retries);
+  const bool ok =
+    send_bridge_uds_message(uds_addr, &msg, BRIDGE_WAKE_MSG_SIZE, logger, &retries, 0, false);
   if (bridge_profile_enabled()) {
     bridge_profile_write(
       std::string(R"({"ev":"reg","kind":"pubsub","t_ns":)") + std::to_string(start_ns) +

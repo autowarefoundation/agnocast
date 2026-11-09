@@ -247,7 +247,7 @@ ServiceBridgeEntity BridgeLoader::create_r2a_service_bridge_generic(
 {
   const std::string request_type = service_type + "_Request";
 
-  // auto_add=false: ServiceBridgeItem::start_r2a_bridge adds these groups to the executor
+  // auto_add=false: the bridge manager (show_service) adds these groups to the executor
   // explicitly, after the entities are created. Do not drop the false here; with the default (true)
   // the node auto-registers them and that explicit add_callback_group would abort the process.
   if (!srv_cb_group) {

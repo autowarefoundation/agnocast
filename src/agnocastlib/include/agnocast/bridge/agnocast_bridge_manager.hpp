@@ -231,6 +231,8 @@ private:
   void sync_pub_writers(
     const GroupKey & key, ShownPart & part, const std::set<topic_local_id_t> & publisher_ids,
     std::chrono::steady_clock::time_point listed_at, uint64_t generation);
+  std::map<std::string, ShownPart>::iterator drop_shown_service(
+    std::map<std::string, ShownPart>::iterator it, bool & param_groups_stopped);
   void retire_dead_services();
   void retry_failed_services();
   void attach_param_groups();
@@ -269,6 +271,10 @@ private:
   std::string on_socket_request() const;
 
   void check_and_request_shutdown();
+
+  // See worker_loop(): whether this loop runs the services' maintenance (review R5-9).
+  bool service_sync_due_ = true;
+  std::chrono::steady_clock::time_point last_service_sync_{};
 };
 
 }  // namespace agnocast

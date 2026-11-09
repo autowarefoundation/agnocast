@@ -26,6 +26,7 @@
 #include <fstream>
 #include <iterator>
 #include <mutex>
+#include <optional>
 #include <set>
 #include <sstream>
 #include <stdexcept>
@@ -161,22 +162,50 @@ void BridgeManager::worker_loop()
     }
     step("dispatch");
 
+    // The services' maintenance (the A2R services against the ROS 2 graph, the shown services
+    // against the kmod) walks every service, so it runs at most once a second, or right after a
+    // service request; a burst of wakes at startup does not repeat it every loop (review R5-9).
+    {
+      constexpr auto kServiceSync = std::chrono::seconds(1);
+      const auto now = std::chrono::steady_clock::now();
+      const bool service_request = std::any_of(batch.begin(), batch.end(), [](const BridgeMsg & m) {
+        return m.type == BridgeMsgType::Service;
+      });
+      service_sync_due_ = service_request || now - last_service_sync_ >= kServiceSync;
+      if (service_sync_due_) {
+        last_service_sync_ = now;
+      }
+    }
+
     // Gate the creating steps and re-check between them: each can dlopen a plugin
     // and build DDS entities, so shutdown may arrive mid-sweep.
     const auto shutting_down = [this]() {
       return shutdown_requested_.load(std::memory_order_relaxed);
     };
 
+    // A step that throws (a ROS 2 graph query that rclcpp or rcl rejects, for instance) is logged
+    // and tried again on the next loop, rather than ending the worker and with it every bridge of
+    // the namespace (review R5-10).
+    const auto guarded = [this](const char * what, const auto & sync) {
+      try {
+        sync();
+      } catch (const std::exception & e) {
+        RCLCPP_ERROR_THROTTLE(logger_, *clock_, 10000, "Bridge %s step failed: %s", what, e.what());
+      }
+    };
+
     if (shutting_down()) {
       break;
     }
-    sync_a2r_services();
+    if (service_sync_due_) {
+      guarded("service", [this]() { sync_a2r_services(); });
+    }
     step("service");
 
     if (shutting_down()) {
       break;
     }
-    sync_shown_groups();
+    guarded("topic", [this]() { sync_shown_groups(); });
     step("show");
 
     check_and_request_shutdown();
@@ -717,12 +746,50 @@ bool BridgeManager::note_failure(RetryState & state, const std::string & error)
   return warn;
 }
 
+// The service's Agnocast servers other than the bridge's own (its A2R server), read from the kernel
+// module's endpoint list of the request topic, with the QoS of the first. The upstream
+// is_agnocast_service_alive() and get_service_qos() count the bridge's server too, so a real server
+// arriving while the A2R server is still attached would read as dead (review R5-11).
+namespace
+{
+std::optional<rclcpp::QoS> agnocast_service_server_qos(const std::string & service_name)
+{
+  bool ok = true;
+  const auto endpoints =
+    get_topic_endpoints(create_service_request_topic_name(service_name), get_ros_domain_id(), &ok);
+  if (!ok) {
+    return rclcpp::ServicesQoS();  // Could not ask; treat it as alive and keep what is shown.
+  }
+  for (const auto & ep : endpoints) {
+    if (!ep.is_publisher && !ep.is_bridge) {
+      return rclcpp::QoS(ep.qos_depth)
+        .durability(rclcpp::DurabilityPolicy::Volatile)
+        .reliability(
+          ep.qos_is_reliable ? rclcpp::ReliabilityPolicy::Reliable
+                             : rclcpp::ReliabilityPolicy::BestEffort);
+    }
+  }
+  return std::nullopt;
+}
+}  // namespace
+
 void BridgeManager::show_service(const BridgeMsgServicePayload & payload)
 {
   const std::string service_name = static_cast<const char *>(payload.service_name);
   const std::string service_type = static_cast<const char *>(payload.service_type);
-  if (shown_services_.count(service_name) > 0) {
-    return;
+  if (const auto shown = shown_services_.find(service_name); shown != shown_services_.end()) {
+    if (shown->second.type_name == service_type) {
+      return;
+    }
+    // The name came back with another type: its parts would relay with the old one (review R5-4).
+    RCLCPP_INFO(
+      logger_, "Service '%s' is now %s (was %s); showing it again", service_name.c_str(),
+      service_type.c_str(), shown->second.type_name.c_str());
+    bool param_groups_stopped = false;
+    drop_shown_service(shown, param_groups_stopped);
+    if (param_groups_stopped) {
+      attach_param_groups();
+    }
   }
 
   const int64_t start_ns = bridge_profile_enabled() ? bridge_profile_now_ns() : 0;
@@ -736,12 +803,9 @@ void BridgeManager::show_service(const BridgeMsgServicePayload & payload)
          static_cast<const char *>(payload.shadow_node_name)});
     }
     const int64_t name_node_ns = bridge_profile_enabled() ? bridge_profile_now_ns() : 0;
-    rclcpp::QoS qos = rclcpp::ServicesQoS();
-    try {
-      qos = get_service_qos(service_name);
-    } catch (const std::exception &) {
-      // The service may already be gone; it is then removed on the next sync.
-    }
+    // The service may already be gone; it is then removed on the next sync.
+    const rclcpp::QoS qos =
+      agnocast_service_server_qos(service_name).value_or(rclcpp::ServicesQoS());
     const int64_t qos_ns = bridge_profile_enabled() ? bridge_profile_now_ns() : 0;
     // Stage 2: the shown ROS 2 service relays through a bridge-internal Agnocast client, created
     // together with it. The service is the DDS-side part, the client's group the kmod-side one.
@@ -763,6 +827,7 @@ void BridgeManager::show_service(const BridgeMsgServicePayload & payload)
         : loader_->create_r2a_service_bridge(part.owner, service_name, service_type, qos);
     const int64_t created_ns = bridge_profile_enabled() ? bridge_profile_now_ns() : 0;
     part.server = entity.entity_handle;
+    part.type_name = service_type;
     part.group = entity.srv_cb_group;
     part.relay_group = entity.client_cb_group;
     if (!shared_param_service) {
@@ -814,8 +879,7 @@ void BridgeManager::retry_failed_services()
 {
   std::vector<BridgeMsgServicePayload> due;
   for (auto it = failed_services_.begin(); it != failed_services_.end();) {
-    std::string reason;
-    if (shown_services_.count(it->first) > 0 || !is_agnocast_service_alive(it->first, reason)) {
+    if (shown_services_.count(it->first) > 0 || !agnocast_service_server_qos(it->first)) {
       it = failed_services_.erase(it);
       continue;
     }
@@ -831,6 +895,10 @@ void BridgeManager::retry_failed_services()
 
 void BridgeManager::report_shown_parts(std::chrono::steady_clock::duration sync_time)
 {
+  // PoC statistics: only when asked for, as they read /proc and log at INFO (review R5-14).
+  if (show_stats_path_.empty() && !bridge_profile_enabled()) {
+    return;
+  }
   size_t writers = 0;
   size_t readers = 0;
   for (const auto & [key, part] : shown_groups_) {
@@ -906,7 +974,7 @@ void BridgeManager::attach_relay_group(const rclcpp::CallbackGroup::SharedPtr & 
   executor_->add_callback_group(group, container_node_->get_node_base_interface());
 }
 
-// Stops the group's thread before the parts in it are dropped, as the topic-level bridges do.
+// Stops the group's thread before the parts in it are dropped.
 void BridgeManager::detach_relay_group(const rclcpp::CallbackGroup::SharedPtr & group)
 {
   if (!group || group == param_client_group_) {
@@ -1106,27 +1174,34 @@ void BridgeManager::attach_param_groups()
   param_groups_attached_ = true;
 }
 
+// Drops one shown service's parts. The shared parameter groups are stopped (once, noted in
+// param_groups_stopped) and left for the caller to attach again after its drops.
+std::map<std::string, BridgeManager::ShownPart>::iterator BridgeManager::drop_shown_service(
+  std::map<std::string, ShownPart>::iterator it, bool & param_groups_stopped)
+{
+  const auto & part = it->second;
+  if (part.group && part.group == param_srv_group_) {
+    if (!param_groups_stopped) {
+      stop_param_groups();
+      param_groups_stopped = true;
+    }
+    return shown_services_.erase(it);
+  }
+  executor_->remove_callback_group(part.group);
+  executor_->stop_callback_group(part.group);
+  detach_relay_group(part.relay_group);
+  return shown_services_.erase(it);
+}
+
 void BridgeManager::retire_dead_services()
 {
   bool param_groups_stopped = false;
   for (auto it = shown_services_.begin(); it != shown_services_.end();) {
-    std::string reason;
-    if (is_agnocast_service_alive(it->first, reason)) {
+    if (agnocast_service_server_qos(it->first)) {
       ++it;
       continue;
     }
-    const auto & part = it->second;
-    if (part.group && part.group == param_srv_group_) {
-      // Stopped once for all the parts dropped in this sync, attached again below.
-      stop_param_groups();
-      param_groups_stopped = true;
-      it = shown_services_.erase(it);
-      continue;
-    }
-    executor_->remove_callback_group(part.group);
-    executor_->stop_callback_group(part.group);
-    detach_relay_group(part.relay_group);
-    it = shown_services_.erase(it);
+    it = drop_shown_service(it, param_groups_stopped);
   }
   if (param_groups_stopped) {
     attach_param_groups();
@@ -1138,8 +1213,9 @@ void BridgeManager::retire_dead_services()
 void BridgeManager::sync_shown_groups()
 {
   const auto start = std::chrono::steady_clock::now();
-  const uint32_t own_domain = static_cast<uint32_t>(
-    container_node_->get_node_base_interface()->get_context()->get_domain_id());
+  // The domain the kmod tags this process's topics with, read as get_ros_domain_id() reads it; rcl
+  // reads ROS_DOMAIN_ID its own way, and the two differ for spellings like "010" (review R5-1).
+  const uint32_t own_domain = get_ros_domain_id();
 
   std::set<GroupKey> seen;
   // A list or an endpoint query the kernel module failed to answer keeps what it would have
@@ -1213,10 +1289,19 @@ void BridgeManager::sync_shown_groups()
     }
 
     for (const auto & [key, type_name] : groups) {
-      seen.insert(key);
-      if (shown_groups_.count(key) > 0) {
+      if (const auto shown = shown_groups_.find(key); shown != shown_groups_.end()) {
+        if (shown->second.type_name != type_name) {
+          // The topic came back with another type (made again between two syncs): left unseen, its
+          // parts are dropped below and made again with the new type next sync (review R5-4).
+          RCLCPP_INFO(
+            logger_, "'%s' is now %s (was %s); showing it again", std::get<0>(key).c_str(),
+            type_name.c_str(), shown->second.type_name.c_str());
+          continue;
+        }
+        seen.insert(key);
         continue;
       }
+      seen.insert(key);
       const auto failed = failed_groups_.find(key);
       if (failed != failed_groups_.end() && !retry_due(failed->second)) {
         continue;
@@ -1356,7 +1441,16 @@ void BridgeManager::sync_shown_groups()
     const auto pending = relay_pending_topics_.find(topic_name);
     const bool pending_due = pending != relay_pending_topics_.end() && retry_due(pending->second);
     if (full_relay_sync || retrying || new_topics.count(topic_name) > 0 || pending_due) {
-      if (sync_group_relays(topic_name, keys)) {
+      // One topic whose ROS 2 side cannot be queried does not stop the others (review R5-10).
+      bool synced = false;
+      try {
+        synced = sync_group_relays(topic_name, keys);
+      } catch (const std::exception & e) {
+        RCLCPP_WARN_THROTTLE(
+          logger_, *clock_, 10000, "Failed to sync the relays of '%s': %s", topic_name.c_str(),
+          e.what());
+      }
+      if (synced) {
         relay_pending_topics_.erase(topic_name);
       } else {
         note_failure(relay_pending_topics_[topic_name], "kmod write");
@@ -1392,8 +1486,10 @@ void BridgeManager::sync_shown_groups()
     }
   }
 
-  retire_dead_services();
-  retry_failed_services();
+  if (service_sync_due_) {
+    retire_dead_services();
+    retry_failed_services();
+  }
 
   if (bridge_profile_enabled() && created > 0) {
     const auto to_us = [](std::chrono::steady_clock::duration d) {
@@ -1484,8 +1580,7 @@ bool BridgeManager::sync_group_relays(
   const std::string & topic_name, const std::vector<GroupKey> & keys)
 {
   bool written = true;
-  // The bridge's own endpoints are all on the container node, as for the topic-level bridges
-  // (update_ros2_subscriber_num() and the others, review R2-10).
+  // The bridge's own endpoints are all on the container node (review R2-10).
   const std::string self_name = container_node_->get_name();
   const std::string self_ns = container_node_->get_namespace();
   const auto is_external = [&self_name, &self_ns](const rclcpp::TopicEndpointInfo & info) {
@@ -1632,11 +1727,7 @@ bool BridgeManager::sync_group_relays(
           // R4-1).
           bool ok = true;
           uint64_t generation = 0;
-          get_topic_endpoints(
-            topic_name,
-            static_cast<uint32_t>(
-              container_node_->get_node_base_interface()->get_context()->get_domain_id()),
-            &ok, &generation);
+          get_topic_endpoints(topic_name, get_ros_domain_id(), &ok, &generation);
           if (ok) {
             std::lock_guard<std::mutex> lock(part.pub_writers->mtx);
             if (part.pub_writers->forget_other_generation(generation)) {

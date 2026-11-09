@@ -73,8 +73,7 @@ uint32_t get_ros_domain_id()
 
 // UDS-address suffix that scopes the per-IPC-namespace bridge listener by domain.
 // The kmod keys the bridge manager on the *parsed* domain, so this must use
-// get_ros_domain_id() and not the raw env string. Domain 0 takes no suffix,
-// matching the Python discovery agent (bridge_decider._bridge_uds_addr).
+// get_ros_domain_id() and not the raw env string. Domain 0 takes no suffix.
 static std::string bridge_domain_suffix()
 {
   const uint32_t domain_id = get_ros_domain_id();

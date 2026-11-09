@@ -64,10 +64,12 @@ inline int create_bridge_uds_listener(const std::string & addr)
 
 // Send `data`/`size` as a single datagram to `addr`.
 // Retries on ECONNREFUSED/EAGAIN/EWOULDBLOCK/ENOBUFS up to
-// BRIDGE_UDS_SEND_MAX_RETRIES * BRIDGE_UDS_SEND_RETRY_INTERVAL_US.
+// max_retries * BRIDGE_UDS_SEND_RETRY_INTERVAL_US. A failed send is logged at ERROR unless
+// log_failure is false.
 inline bool send_bridge_uds_message(
   const std::string & addr, const void * data, size_t size, const rclcpp::Logger & logger,
-  int * retries_out = nullptr)
+  int * retries_out = nullptr, int max_retries = BRIDGE_UDS_SEND_MAX_RETRIES,
+  bool log_failure = true)
 {
   int fd = socket(AF_UNIX, SOCK_DGRAM | SOCK_NONBLOCK | SOCK_CLOEXEC, 0);
   if (fd == -1) {
@@ -89,7 +91,7 @@ inline bool send_bridge_uds_message(
 
   ssize_t send_result = -1;
   int last_errno = 0;
-  for (int retry = 0; retry <= BRIDGE_UDS_SEND_MAX_RETRIES; ++retry) {
+  for (int retry = 0; retry <= max_retries; ++retry) {
     if (retries_out != nullptr) {
       *retries_out = retry;
     }
@@ -101,15 +103,17 @@ inline bool send_bridge_uds_message(
       last_errno != ENOBUFS) {
       break;
     }
-    if (retry < BRIDGE_UDS_SEND_MAX_RETRIES) {
+    if (retry < max_retries) {
       usleep(BRIDGE_UDS_SEND_RETRY_INTERVAL_US);
     }
   }
 
   if (send_result < 0) {
-    RCLCPP_ERROR(
-      logger, "bridge UDS sendto() failed for '%s': %s (errno: %d)", display_name.c_str(),
-      strerror(last_errno), last_errno);
+    if (log_failure) {
+      RCLCPP_ERROR(
+        logger, "bridge UDS sendto() failed for '%s': %s (errno: %d)", display_name.c_str(),
+        strerror(last_errno), last_errno);
+    }
     close(fd);
     return false;
   }
