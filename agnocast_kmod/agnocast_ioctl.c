@@ -129,6 +129,9 @@ static bool domain_delivery_allowed(
   return false;
 }
 
+// PoC: source of topic_struct::generation. Starts at 1, so 0 means "no such topic".
+static atomic64_t topic_generation_counter = ATOMIC64_INIT(0);
+
 static int add_topic(
   const char * topic_name, const struct ipc_namespace * ipc_ns, uint32_t domain_id,
   struct topic_wrapper ** wrapper)
@@ -178,6 +181,7 @@ static int add_topic(
     hash_init((*wrapper)->topic->sub_info_htable);
     (*wrapper)->topic->current_pubsub_id = 0;
     (*wrapper)->topic->current_entry_id = 0;
+    (*wrapper)->topic->generation = (uint64_t)atomic64_inc_return(&topic_generation_counter);
     (*wrapper)->topic->ros2_subscriber_num = 0;
     (*wrapper)->topic->ros2_publisher_num = 0;
     (*wrapper)->topic->wrapper_refcnt = 1;
@@ -2163,8 +2167,8 @@ int agnocast_ioctl_get_topic_publisher_info(
   return copy_topic_info_to_user(topic_info_args, topic_info_mem, num, "Publisher", topic_name);
 }
 
-// Takes global_htables_rwsem for write: the change reaches the notify lists, which only global write
-// may rebuild.
+// Takes global_htables_rwsem for write: the change reaches the notify lists, which only global
+// write may rebuild.
 int agnocast_ioctl_set_bridge_route(
   const char * topic_name, const struct ipc_namespace * ipc_ns,
   const struct ioctl_set_bridge_route_args * route_args)
@@ -2319,6 +2323,7 @@ int agnocast_ioctl_get_topic_endpoints(
   struct topic_endpoint_ret * endpoint_mem = NULL;
   uint32_t capacity = 0;
   uint32_t num;
+  uint64_t generation;
   int ret = 0;
 
   const uint32_t buffer_size = endpoints_args->endpoint_ret_buffer_size;
@@ -2330,6 +2335,7 @@ int agnocast_ioctl_get_topic_endpoints(
     down_read(&global_htables_rwsem);
     const struct topic_wrapper * wrapper = find_topic(topic_name, ipc_ns, domain_id);
     num = wrapper ? fill_topic_endpoints(wrapper, endpoint_mem, capacity) : 0;
+    generation = wrapper ? wrapper->topic->generation : 0;
     up_read(&global_htables_rwsem);
 
     if (num <= capacity || num > buffer_size) break;
@@ -2346,6 +2352,7 @@ int agnocast_ioctl_get_topic_endpoints(
     ret = -EFAULT;
   } else {
     endpoints_args->ret_endpoint_num = num;
+    endpoints_args->ret_topic_generation = generation;
   }
 
   kvfree(endpoint_mem);

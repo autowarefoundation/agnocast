@@ -909,7 +909,8 @@ std::vector<ListedTopic> list_agnocast_topics(bool * ok = nullptr)
 // Called only from the worker thread. The buffer is kept and grown on -ENOBUFS, so the usual few
 // endpoints per topic do not cost a buffer sized for the per-topic maximum.
 std::vector<topic_endpoint_ret> get_topic_endpoints(
-  const std::string & topic_name, uint32_t domain, bool * ok = nullptr)
+  const std::string & topic_name, uint32_t domain, bool * ok = nullptr,
+  uint64_t * generation = nullptr)
 {
   constexpr size_t MAX_ENDPOINT_NUM = MAX_PUBLISHER_NUM + MAX_SUBSCRIBER_NUM;
   static std::vector<topic_endpoint_ret> buffer(64);
@@ -923,6 +924,9 @@ std::vector<topic_endpoint_ret> get_topic_endpoints(
     args.endpoint_ret_buffer_size = static_cast<uint32_t>(buffer.size());
     args.domain_id = domain;
     if (ioctl(agnocast_fd, AGNOCAST_GET_TOPIC_ENDPOINTS_CMD, &args) == 0) {
+      if (generation != nullptr) {
+        *generation = args.ret_topic_generation;
+      }
       return {buffer.begin(), buffer.begin() + args.ret_endpoint_num};
     }
     if (errno != ENOBUFS || buffer.size() >= MAX_ENDPOINT_NUM) {
@@ -2091,9 +2095,10 @@ void BridgeManager::sync_shown_groups()
 
     const auto endpoints_listed_at = std::chrono::steady_clock::now();
     bool endpoints_ok = !test_fail("endpoints");
-    const auto endpoints = endpoints_ok
-                             ? get_topic_endpoints(topic.name, topic.domain_id, &endpoints_ok)
-                             : std::vector<topic_endpoint_ret>{};
+    uint64_t generation = 0;
+    const auto endpoints =
+      endpoints_ok ? get_topic_endpoints(topic.name, topic.domain_id, &endpoints_ok, &generation)
+                   : std::vector<topic_endpoint_ret>{};
     if (!endpoints_ok) {
       warn_list_failure("the endpoints of '" + topic.name + "'");
       keep_parts_of(&topic.name);
@@ -2228,7 +2233,7 @@ void BridgeManager::sync_shown_groups()
     for (const auto & [key, ids] : publisher_ids) {
       const auto it = shown_groups_.find(key);
       if (it != shown_groups_.end() && it->second.pub_writers) {
-        sync_pub_writers(key, it->second, ids, endpoints_listed_at);
+        sync_pub_writers(key, it->second, ids, endpoints_listed_at, generation);
       }
     }
   }
@@ -2334,13 +2339,22 @@ void BridgeManager::sync_shown_groups()
 // publisher that publishes once right after it starts is not lost.
 void BridgeManager::sync_pub_writers(
   const GroupKey & key, ShownPart & part, const std::set<topic_local_id_t> & publisher_ids,
-  std::chrono::steady_clock::time_point listed_at)
+  std::chrono::steady_clock::time_point listed_at, uint64_t generation)
 {
+  const auto & topic_name = std::get<0>(key);
+  auto & table = *part.pub_writers;
+  {
+    // The writers of a topic made again are for publishers that are gone (review R4-1).
+    std::lock_guard<std::mutex> lock(table.mtx);
+    if (table.forget_other_generation(generation)) {
+      RCLCPP_INFO(
+        logger_, "'%s' was made again; dropped the writers of its old publishers",
+        topic_name.c_str());
+    }
+  }
   if (!retry_due(part.pub_writer_retry)) {
     return;
   }
-  const auto & topic_name = std::get<0>(key);
-  auto & table = *part.pub_writers;
   std::vector<topic_local_id_t> missing;
   {
     std::lock_guard<std::mutex> lock(table.mtx);
@@ -2535,6 +2549,26 @@ bool BridgeManager::sync_group_relays(
         part.receiver = std::make_shared<agnocast::GenericSubscription>(
           container_node_.get(), topic_name, part.type_name, qos, relay, options,
           agnocast::SubscriptionRole::BridgeInternal);
+        if (part.pub_writers) {
+          // The receiver keeps the topic from being made again, so its generation is final now;
+          // the endpoint list may have been of an earlier one. Before the first receive (review
+          // R4-1).
+          bool ok = true;
+          uint64_t generation = 0;
+          get_topic_endpoints(
+            topic_name,
+            static_cast<uint32_t>(
+              container_node_->get_node_base_interface()->get_context()->get_domain_id()),
+            &ok, &generation);
+          if (ok) {
+            std::lock_guard<std::mutex> lock(part.pub_writers->mtx);
+            if (part.pub_writers->forget_other_generation(generation)) {
+              RCLCPP_INFO(
+                logger_, "'%s' was made again before its receiver; dropped the old writers",
+                topic_name.c_str());
+            }
+          }
+        }
         // Routed before the group reaches the executor, so the first receive is already routed.
         if (test_fail("route")) {
           throw std::runtime_error("injected route failure (AGNOCAST_BRIDGE_TEST_FAIL)");

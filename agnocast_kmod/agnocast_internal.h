@@ -198,6 +198,9 @@ struct topic_struct
   DECLARE_HASHTABLE(sub_info_htable, SUB_INFO_HASH_BITS);
   topic_local_id_t current_pubsub_id;
   int64_t current_entry_id;
+  // PoC: a number no earlier topic_struct had, set when it is made. A topic made again after all
+  // its endpoints left restarts its ids from 0, so the bridge tells the two apart by this.
+  uint64_t generation;
   // Set by the Bridge Manager under global_htables_rwsem READ only, so accessed with
   // READ_ONCE/WRITE_ONCE.
   uint32_t ros2_subscriber_num;

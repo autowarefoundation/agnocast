@@ -106,6 +106,25 @@ private:
     // endpoint list it compares with (review R3-2).
     std::map<topic_local_id_t, int64_t> last_entry;
     std::map<topic_local_id_t, std::chrono::steady_clock::time_point> made_at;
+    // The kmod's generation of the topic these belong to. A topic made again (all its endpoints
+    // left in between) restarts its publisher and entry ids from 0, so the maps are cleared
+    // (review R4-1).
+    uint64_t generation = 0;
+
+    // Called with mtx held. Generation 0 (the query did not say) changes nothing. Returns whether
+    // writers of an earlier generation were dropped.
+    bool forget_other_generation(uint64_t new_generation)
+    {
+      if (new_generation == 0 || generation == new_generation) {
+        return false;
+      }
+      const bool dropped = generation != 0 && !writers.empty();
+      writers.clear();
+      last_entry.clear();
+      made_at.clear();
+      generation = new_generation;
+      return dropped;
+    }
   };
 
   struct ShownPart
@@ -286,7 +305,7 @@ private:
     const std::set<std::string> & own);
   void sync_pub_writers(
     const GroupKey & key, ShownPart & part, const std::set<topic_local_id_t> & publisher_ids,
-    std::chrono::steady_clock::time_point listed_at);
+    std::chrono::steady_clock::time_point listed_at, uint64_t generation);
   void sync_demux_receiver(
     const std::string & topic_name, uint32_t external_subs, uint32_t sub_depth_max);
   void retire_demux_receivers(const std::set<std::string> & topics);

@@ -423,7 +423,12 @@ union ioctl_topic_endpoints_args {
     uint32_t endpoint_ret_buffer_size;
     uint32_t domain_id;
   };
-  uint32_t ret_endpoint_num;
+  struct
+  {
+    uint32_t ret_endpoint_num;
+    // PoC: the topic's generation (see the kernel module's topic_struct), or 0 if it has none.
+    uint64_t ret_topic_generation;
+  };
 };
 
 #define AGNOCAST_GET_TOPIC_ENDPOINTS_CMD _IOWR(0xA6, 34, union ioctl_topic_endpoints_args)
