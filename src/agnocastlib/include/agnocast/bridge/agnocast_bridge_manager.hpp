@@ -199,15 +199,6 @@ private:
   rclcpp::CallbackGroup::SharedPtr param_srv_group_;
   rclcpp::CallbackGroup::SharedPtr param_client_group_;
   bool param_groups_attached_ = false;
-  // AGNOCAST_BRIDGE_SHOW=wait: nothing until AGNOCAST_BRIDGE_WAIT_SEC (default 30) after start,
-  // then one pair per topic and direction from the endpoints there are, with the strongest QoS, and
-  // no change afterwards.
-  bool wait_mode_ = false;
-  std::chrono::steady_clock::time_point wait_until_;
-  bool wait_decided_ = false;
-  // (topic name, is A2R)
-  std::map<std::pair<std::string, bool>, ShownPart> wait_parts_;
-  std::map<std::pair<std::string, bool>, std::string> failed_wait_parts_;
 
   ExecModel exec_model_ = ExecModel::PerPart;
   std::string show_stats_path_;
@@ -250,7 +241,6 @@ private:
   // exist. A name not shown because of an Agnocast service is shown once that service goes away,
   // without a new request (review R1-3).
   std::map<std::string, std::string> a2r_client_types_;
-  std::map<std::pair<std::string, std::string>, std::weak_ptr<rclcpp::Node>> shadow_nodes_;
   // (namespace, name)
   std::map<std::pair<std::string, std::string>, std::weak_ptr<rcl_node_t>> name_nodes_;
   std::atomic<uint64_t> shown_reader_msg_count_ = 0;
@@ -287,8 +277,6 @@ private:
   void sync_pub_writers(
     const GroupKey & key, ShownPart & part, const std::set<topic_local_id_t> & publisher_ids,
     std::chrono::steady_clock::time_point listed_at, uint64_t generation);
-  void sync_wait_mode();
-  void decide_wait_bridges();
   void retire_dead_services();
   void retry_failed_services();
   void attach_param_groups();
@@ -303,7 +291,6 @@ private:
   void sync_a2r_services();
   void drop_part_group(rclcpp::CallbackGroup::SharedPtr & group);
   void drop_a2r_server(ShownA2RService & part);
-  std::shared_ptr<rclcpp::Node> find_or_create_shadow_node(const std::string & full_node_name);
   std::shared_ptr<rcl_node_t> find_or_create_name_node(
     const std::pair<std::string, std::string> & identity);
   rclcpp::CallbackGroup::SharedPtr create_shown_part_group(
