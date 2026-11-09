@@ -93,19 +93,23 @@ private:
     uint32_t failures = 0;
   };
 
-  // ROS 2 publishers by the Agnocast publisher whose messages they carry.
-  struct DemuxTable
+  // Transient-local A2R: the ROS 2 publishers by the Agnocast publisher whose messages they carry.
+  struct PublisherWriterTable
   {
+    struct Entry
+    {
+      std::shared_ptr<rclcpp::GenericPublisher> writer;
+      // The last kmod entry it published, so that a receiver made again does not publish what the
+      // writer's history already holds (review R3-3).
+      int64_t last_entry = -1;
+      // So that the sync does not drop a writer made after the endpoint list it compares with
+      // (review R3-2).
+      std::chrono::steady_clock::time_point made_at;
+    };
     std::mutex mtx;
-    std::map<topic_local_id_t, std::shared_ptr<rclcpp::GenericPublisher>> writers;
-    // Group mode, transient-local A2R (pub_writers), per writer: the last kmod entry it published,
-    // so that a receiver made again does not publish what the writer's history already holds
-    // (review R3-3); and when it was made, so that the sync does not drop a writer made after the
-    // endpoint list it compares with (review R3-2).
-    std::map<topic_local_id_t, int64_t> last_entry;
-    std::map<topic_local_id_t, std::chrono::steady_clock::time_point> made_at;
+    std::map<topic_local_id_t, Entry> entries;
     // The kmod's generation of the topic these belong to. A topic made again (all its endpoints
-    // left in between) restarts its publisher and entry ids from 0, so the maps are cleared
+    // left in between) restarts its publisher and entry ids from 0, so the entries are cleared
     // (review R4-1).
     uint64_t generation = 0;
 
@@ -116,10 +120,8 @@ private:
       if (new_generation == 0 || generation == new_generation) {
         return false;
       }
-      const bool dropped = generation != 0 && !writers.empty();
-      writers.clear();
-      last_entry.clear();
-      made_at.clear();
+      const bool dropped = generation != 0 && !entries.empty();
+      entries.clear();
       generation = new_generation;
       return dropped;
     }
@@ -153,7 +155,7 @@ private:
     // Group mode, A2R, transient local: one ROS 2 publisher per external Agnocast publisher instead
     // of writer, so that each keeps its own latest messages for a late ROS 2 subscriber, as with
     // ROS 2 (review R2-3). The receiver picks the writer by the publisher the kmod reports.
-    std::shared_ptr<DemuxTable> pub_writers;
+    std::shared_ptr<PublisherWriterTable> pub_writers;
     RetryState pub_writer_retry;
   };
 

@@ -1324,7 +1324,7 @@ void BridgeManager::report_shown_parts(std::chrono::steady_clock::duration sync_
   for (const auto & [key, part] : shown_groups_) {
     if (part.pub_writers) {
       std::lock_guard<std::mutex> lock(part.pub_writers->mtx);
-      writers += part.pub_writers->writers.size();
+      writers += part.pub_writers->entries.size();
     } else {
       (part.writer ? writers : readers)++;
     }
@@ -1722,7 +1722,7 @@ void BridgeManager::sync_shown_groups()
         const size_t dds_depth = std::max<uint32_t>(depth, 1);
         if (is_publisher && transient_local) {
           // The writers, one per publisher, are made just below with the publishers' ids.
-          part.pub_writers = std::make_shared<DemuxTable>();
+          part.pub_writers = std::make_shared<PublisherWriterTable>();
         } else if (is_publisher) {
           part.writer = create_generic_publisher_cached(
             container_node_, topic_name, type_name, a2r_writer_qos(key));
@@ -1919,15 +1919,14 @@ void BridgeManager::sync_pub_writers(
   std::vector<topic_local_id_t> missing;
   {
     std::lock_guard<std::mutex> lock(table.mtx);
-    auto & writers = table.writers;
-    for (auto it = writers.begin(); it != writers.end();) {
+    auto & entries = table.entries;
+    for (auto it = entries.begin(); it != entries.end();) {
       if (publisher_ids.count(it->first) > 0) {
         ++it;
         continue;
       }
       // A writer the receiver made after the list was taken is for a publisher the list missed.
-      const auto made = table.made_at.find(it->first);
-      if (made != table.made_at.end() && made->second > listed_at) {
+      if (it->second.made_at > listed_at) {
         if (test_pub_writers_delay_ms_ > 0) {
           RCLCPP_INFO(
             logger_, "Kept the writer of publisher %d on '%s', made after the endpoint list",
@@ -1936,12 +1935,10 @@ void BridgeManager::sync_pub_writers(
         ++it;
         continue;
       }
-      table.last_entry.erase(it->first);
-      table.made_at.erase(it->first);
-      it = writers.erase(it);
+      it = entries.erase(it);
     }
     for (const auto id : publisher_ids) {
-      if (writers.count(id) == 0) {
+      if (entries.count(id) == 0) {
         missing.push_back(id);
       }
     }
@@ -1961,9 +1958,8 @@ void BridgeManager::sync_pub_writers(
       return;
     }
     std::lock_guard<std::mutex> lock(table.mtx);
-    if (table.writers.try_emplace(id, std::move(made)).second) {
-      table.made_at[id] = std::chrono::steady_clock::now();
-    }
+    table.entries.try_emplace(
+      id, PublisherWriterTable::Entry{std::move(made), -1, std::chrono::steady_clock::now()});
   }
   part.pub_writer_retry = {};
 }
@@ -2064,12 +2060,24 @@ bool BridgeManager::sync_group_relays(
                    writer_qos = a2r_writer_qos(key)](const rclcpp::SerializedMessage & msg) {
             const topic_local_id_t publisher_id = agnocast::get_receiving_publisher_id();
             const int64_t entry_id = agnocast::get_receiving_entry_id();
+            // A receiver made again takes the latest messages from the kmod once more; the ones
+            // the writer already published are in its history. Called with the lock held.
+            const auto take = [entry_id](PublisherWriterTable::Entry & entry) {
+              if (entry_id >= 0 && entry_id <= entry.last_entry) {
+                return std::shared_ptr<rclcpp::GenericPublisher>{};
+              }
+              entry.last_entry = entry_id;
+              return entry.writer;
+            };
             std::shared_ptr<rclcpp::GenericPublisher> writer;
             {
               std::lock_guard<std::mutex> lock(table->mtx);
-              const auto it = table->writers.find(publisher_id);
-              if (it != table->writers.end()) {
-                writer = it->second;
+              const auto it = table->entries.find(publisher_id);
+              if (it != table->entries.end()) {
+                writer = take(it->second);
+                if (!writer) {
+                  return;
+                }
               }
             }
             if (!writer) {
@@ -2084,21 +2092,16 @@ bool BridgeManager::sync_group_relays(
                 return;
               }
               std::lock_guard<std::mutex> lock(table->mtx);
-              const auto [it, inserted] = table->writers.try_emplace(publisher_id, std::move(made));
-              if (inserted) {
-                table->made_at[publisher_id] = std::chrono::steady_clock::now();
-              }
-              writer = it->second;
-            }
-            {
-              // A receiver made again takes the latest messages from the kmod once more; the ones
-              // this writer already published are in its history.
-              std::lock_guard<std::mutex> lock(table->mtx);
-              auto & last = table->last_entry.try_emplace(publisher_id, -1).first->second;
-              if (entry_id >= 0 && entry_id <= last) {
+              auto & entry = table->entries
+                               .try_emplace(
+                                 publisher_id,
+                                 PublisherWriterTable::Entry{
+                                   std::move(made), -1, std::chrono::steady_clock::now()})
+                               .first->second;
+              writer = take(entry);
+              if (!writer) {
                 return;
               }
-              last = entry_id;
             }
             writer->publish(msg);
           };
