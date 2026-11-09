@@ -795,7 +795,9 @@ void BridgeManager::show_service(const BridgeMsgServicePayload & payload)
                   std::to_string(steps.copier_us) + R"(,"service_us":)" +
                   std::to_string(steps.service_us) + R"(,"attach_us":)" +
                   std::to_string((end_ns - created_ns) / 1000) + R"(,"param":)" +
-                  (shared_param_service ? "true" : "false") + R"(,"name":")" + service_name + "\"");
+                  (shared_param_service ? "true" : "false") + R"(,"plugin":)" +
+                  (!shared_param_service && steps.plugin ? "true" : "false") + R"(,"name":")" +
+                  service_name + "\"");
     }
   } catch (const std::exception & e) {
     auto & failed = failed_services_[service_name];

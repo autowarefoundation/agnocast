@@ -14,25 +14,13 @@
 namespace agnocast
 {
 
-// Startup profiling of the v2.4.1 path (worker thread only): the steps of the last pub/sub bridge.
-struct BridgeCreateProfile
-{
-  int64_t lookup_us = 0;
-  int64_t agno_us = 0;
-  int64_t ros_us = 0;
-  int64_t agno_init_us = 0;
-  int64_t agno_ts_cpp_us = 0;
-  int64_t agno_ts_intro_us = 0;
-  bool plugin = false;
-};
-BridgeCreateProfile & last_bridge_create_profile();
-
 // PoC startup profiling: the steps of the last generic R2A service bridge made on this process.
 struct ServiceCreateProfile
 {
   int64_t client_us = 0;   // the bridge-internal Agnocast client
   int64_t copier_us = 0;   // the request copier (typesupport)
   int64_t service_us = 0;  // the ROS 2 service
+  bool plugin = false;     // made by the plugin (the steps above are then not measured)
 };
 ServiceCreateProfile & last_service_create_profile();
 
@@ -42,19 +30,7 @@ public:
   explicit BridgeLoader(const rclcpp::Logger & logger);
   ~BridgeLoader();
 
-  PubsubBridgeResult create_r2a_pubsub_bridge(
-    rclcpp::Node::SharedPtr node, const std::string & topic_name, const std::string & message_type,
-    const rclcpp::QoS & qos);
-
-  PubsubBridgeResult create_a2r_pubsub_bridge(
-    rclcpp::Node::SharedPtr node, const std::string & topic_name, const std::string & message_type,
-    const rclcpp::QoS & qos);
-
   ServiceBridgeEntity create_r2a_service_bridge(
-    rclcpp::Node::SharedPtr node, const std::string & service_name,
-    const std::string & service_type, const rclcpp::QoS & qos);
-
-  ServiceBridgeEntity create_a2r_service_bridge(
     rclcpp::Node::SharedPtr node, const std::string & service_name,
     const std::string & service_type, const rclcpp::QoS & qos);
 
@@ -66,7 +42,7 @@ public:
     const rclcpp::CallbackGroup::SharedPtr & srv_cb_group,
     const rclcpp::CallbackGroup::SharedPtr & client_cb_group);
 
-  // Generic A2R service bridge in two steps, for show mode: the ROS 2 client first, which makes the
+  // Generic A2R service bridge in two steps: the ROS 2 client first, which makes the
   // Agnocast client visible in ROS 2, then the bridge-internal Agnocast service once the ROS 2
   // service exists. The returned handles own their entities.
   static std::shared_ptr<void> create_a2r_service_ros2_client(
@@ -76,7 +52,8 @@ public:
   static std::shared_ptr<void> create_a2r_service_agnocast_server(
     const rclcpp::Node::SharedPtr & node, const std::string & service_name,
     const std::string & service_type, const rclcpp::QoS & qos,
-    const std::shared_ptr<void> & ros_client, const rclcpp::CallbackGroup::SharedPtr & srv_cb_group);
+    const std::shared_ptr<void> & ros_client,
+    const rclcpp::CallbackGroup::SharedPtr & srv_cb_group);
 
 private:
   rclcpp::Logger logger_;
@@ -87,23 +64,11 @@ private:
   // Finding it walks every prefix of AMENT_PREFIX_PATH, all of them when no plugin is installed.
   std::optional<std::vector<std::string>> library_paths_;
 
-  static PubsubBridgeResult create_r2a_pubsub_bridge_generic(
-    const rclcpp::Node::SharedPtr & node, const std::string & topic_name,
-    const std::string & message_type, const rclcpp::QoS & qos);
-
-  static PubsubBridgeResult create_a2r_pubsub_bridge_generic(
-    const rclcpp::Node::SharedPtr & node, const std::string & topic_name,
-    const std::string & message_type, const rclcpp::QoS & qos);
-
   static ServiceBridgeEntity create_r2a_service_bridge_generic(
     const rclcpp::Node::SharedPtr & node, const std::string & service_name,
     const std::string & service_type, const rclcpp::QoS & qos,
     rclcpp::CallbackGroup::SharedPtr srv_cb_group = nullptr,
     rclcpp::CallbackGroup::SharedPtr client_cb_group = nullptr);
-
-  static ServiceBridgeEntity create_a2r_service_bridge_generic(
-    const rclcpp::Node::SharedPtr & node, const std::string & service_name,
-    const std::string & service_type, const rclcpp::QoS & qos);
 
   static std::string convert_type_to_snake_case(const std::string & message_type);
   static std::vector<std::string> generate_library_paths();

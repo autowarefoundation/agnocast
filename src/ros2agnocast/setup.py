@@ -15,10 +15,6 @@ setup(
         'ros2agnocast.templates': [
             '*.em',
         ],
-        'ros2agnocast.static_sources': [
-            '*.hpp',
-            '*.cpp',
-        ],
     },
     extras_require={'test': ['pytest']},
     entry_points={

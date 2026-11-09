@@ -70,12 +70,6 @@ std::function<bool(const ipc_shared_ptr<void> &, const std::shared_ptr<void> &)>
 
 }  // namespace
 
-BridgeCreateProfile & last_bridge_create_profile()
-{
-  static BridgeCreateProfile profile;
-  return profile;
-}
-
 ServiceCreateProfile & last_service_create_profile()
 {
   static ServiceCreateProfile profile;
@@ -104,50 +98,6 @@ BridgeLoader::~BridgeLoader()
   loaded_libraries_.clear();
 }
 
-PubsubBridgeResult BridgeLoader::create_r2a_pubsub_bridge(
-  rclcpp::Node::SharedPtr node, const std::string & topic_name, const std::string & message_type,
-  const rclcpp::QoS & qos)
-{
-  auto & prof = last_bridge_create_profile();
-  prof = BridgeCreateProfile{};
-  const int64_t lookup_start = bridge_profile_now_ns();
-  void * symbol = get_bridge_factory_symbol(message_type, "create_r2a_pubsub_bridge", false);
-  prof.lookup_us = elapsed_us(lookup_start);
-  prof.plugin = (symbol != nullptr);
-  if (symbol == nullptr) {
-    // Fall back to the generic bridge, which is independent of plugins.
-    RCLCPP_DEBUG(
-      logger_, "No plugin found for topic '%s' (type: %s). Using generic bridge.",
-      topic_name.c_str(), message_type.c_str());
-    return create_r2a_pubsub_bridge_generic(node, topic_name, message_type, qos);
-  }
-
-  auto factory = reinterpret_cast<R2APubsubBridgeFactory>(symbol);
-  return factory(std::move(node), topic_name, qos);
-}
-
-PubsubBridgeResult BridgeLoader::create_a2r_pubsub_bridge(
-  rclcpp::Node::SharedPtr node, const std::string & topic_name, const std::string & message_type,
-  const rclcpp::QoS & qos)
-{
-  auto & prof = last_bridge_create_profile();
-  prof = BridgeCreateProfile{};
-  const int64_t lookup_start = bridge_profile_now_ns();
-  void * symbol = get_bridge_factory_symbol(message_type, "create_a2r_pubsub_bridge", false);
-  prof.lookup_us = elapsed_us(lookup_start);
-  prof.plugin = (symbol != nullptr);
-  if (symbol == nullptr) {
-    // Fall back to the generic bridge, which is independent of plugins.
-    RCLCPP_DEBUG(
-      logger_, "No plugin found for topic '%s' (type: %s). Using generic bridge.",
-      topic_name.c_str(), message_type.c_str());
-    return create_a2r_pubsub_bridge_generic(node, topic_name, message_type, qos);
-  }
-
-  auto factory = reinterpret_cast<A2RPubsubBridgeFactory>(symbol);
-  return factory(std::move(node), topic_name, qos);
-}
-
 ServiceBridgeEntity BridgeLoader::create_r2a_service_bridge(
   rclcpp::Node::SharedPtr node, const std::string & service_name, const std::string & service_type,
   const rclcpp::QoS & qos)
@@ -161,24 +111,9 @@ ServiceBridgeEntity BridgeLoader::create_r2a_service_bridge(
     return create_r2a_service_bridge_generic(node, service_name, service_type, qos);
   }
 
+  last_service_create_profile() = ServiceCreateProfile{};
+  last_service_create_profile().plugin = true;
   auto factory = reinterpret_cast<R2AServiceBridgeFactory>(symbol);
-  return factory(std::move(node), service_name, qos);
-}
-
-ServiceBridgeEntity BridgeLoader::create_a2r_service_bridge(
-  rclcpp::Node::SharedPtr node, const std::string & service_name, const std::string & service_type,
-  const rclcpp::QoS & qos)
-{
-  void * symbol = get_bridge_factory_symbol(service_type, "create_a2r_service_bridge", true);
-  if (symbol == nullptr) {
-    // Fall back to the generic bridge, which is independent of plugins.
-    RCLCPP_DEBUG(
-      logger_, "No plugin found for service '%s' (type: %s). Using generic bridge.",
-      service_name.c_str(), service_type.c_str());
-    return create_a2r_service_bridge_generic(node, service_name, service_type, qos);
-  }
-
-  auto factory = reinterpret_cast<A2RServiceBridgeFactory>(symbol);
   return factory(std::move(node), service_name, qos);
 }
 
@@ -295,89 +230,6 @@ void * BridgeLoader::get_bridge_factory_symbol(
   return symbol;
 }
 
-PubsubBridgeResult BridgeLoader::create_r2a_pubsub_bridge_generic(
-  const rclcpp::Node::SharedPtr & node, const std::string & topic_name,
-  const std::string & message_type, const rclcpp::QoS & qos)
-{
-  auto & prof = last_bridge_create_profile();
-  last_endpoint_create_profile() = EndpointCreateProfile{};
-  const int64_t agno_start = bridge_profile_now_ns();
-  auto agno_pub = std::make_shared<agnocast::GenericPublisher>(
-    node.get(), topic_name, message_type,
-    rclcpp::QoS(agnocast::DEFAULT_QOS_DEPTH).transient_local(), agnocast::PublisherOptions{},
-    agnocast::PublisherRole::BridgeInternal);
-  prof.agno_us = elapsed_us(agno_start);
-  prof.agno_init_us = last_endpoint_create_profile().init_us;
-  prof.agno_ts_cpp_us = last_endpoint_create_profile().ts_cpp_us;
-  prof.agno_ts_intro_us = last_endpoint_create_profile().ts_introspection_us;
-  const int64_t ros_start = bridge_profile_now_ns();
-
-  // auto_add=false: the bridge manager adds this group to the executor explicitly, after the
-  // subscription is created, so it is never classified before its subscription exists. Do not drop
-  // the false here; with the default (true) the manager's explicit add_callback_group would abort.
-  auto cb_group = node->create_callback_group(rclcpp::CallbackGroupType::MutuallyExclusive, false);
-  rclcpp::SubscriptionOptions opts;
-  opts.ignore_local_publications = true;
-  opts.callback_group = cb_group;
-
-  // Compatibility note:
-  // - Humble expects the callback taking std::shared_ptr<SerializedMessage>.
-  // - Jazzy treats the callback as AnySubscriptionCallback, but if we receive the message as
-  //   std::shared_ptr<SerializedMessage>, rclcpp deep-copies the message.
-  // Keep the Humble/Jazzy split here for performance optimization.
-  auto sub = create_generic_subscription_cached(
-    node, topic_name, message_type, qos,
-#if RCLCPP_VERSION_MAJOR >= 28
-    [agno_pub](const rclcpp::SerializedMessage & serialized_msg) {
-      agno_pub->publish(serialized_msg);
-    },
-#else
-    [agno_pub](const std::shared_ptr<rclcpp::SerializedMessage> & serialized_msg) {
-      agno_pub->publish(*serialized_msg);
-    },
-#endif
-    opts);
-  prof.ros_us = elapsed_us(ros_start);
-
-  PubsubBridgeResult result;
-  result.entity_handle = sub;
-  result.callback_group = cb_group;
-  return result;
-}
-
-PubsubBridgeResult BridgeLoader::create_a2r_pubsub_bridge_generic(
-  const rclcpp::Node::SharedPtr & node, const std::string & topic_name,
-  const std::string & message_type, const rclcpp::QoS & qos)
-{
-  auto & prof = last_bridge_create_profile();
-  const int64_t ros_start = bridge_profile_now_ns();
-  auto ros_pub = create_generic_publisher_cached(
-    node, topic_name, message_type,
-    rclcpp::QoS(agnocast::DEFAULT_QOS_DEPTH).reliable().transient_local());
-  prof.ros_us = elapsed_us(ros_start);
-  last_endpoint_create_profile() = EndpointCreateProfile{};
-  const int64_t agno_start = bridge_profile_now_ns();
-
-  // auto_add=false: the bridge manager adds this group to the executor explicitly, after the
-  // subscription is created, so it is never classified before its subscription exists. Do not drop
-  // the false here; with the default (true) the manager's explicit add_callback_group would abort.
-  auto cb_group = node->create_callback_group(rclcpp::CallbackGroupType::MutuallyExclusive, false);
-  agnocast::SubscriptionOptions sub_opts;
-  sub_opts.ignore_local_publications = true;
-  sub_opts.callback_group = cb_group;
-
-  auto agno_sub = std::make_shared<agnocast::GenericSubscription>(
-    node.get(), topic_name, message_type, qos,
-    [ros_pub](const rclcpp::SerializedMessage & serialized_msg) {
-      ros_pub->publish(serialized_msg);
-    },
-    sub_opts, agnocast::SubscriptionRole::BridgeInternal);
-  prof.agno_us = elapsed_us(agno_start);
-  prof.agno_ts_cpp_us = last_endpoint_create_profile().ts_cpp_us;
-
-  return {agno_sub, cb_group};
-}
-
 ServiceBridgeEntity BridgeLoader::create_r2a_service_bridge_in_groups(
   const rclcpp::Node::SharedPtr & node, const std::string & service_name,
   const std::string & service_type, const rclcpp::QoS & qos,
@@ -456,23 +308,6 @@ ServiceBridgeEntity BridgeLoader::create_r2a_service_bridge_generic(
 
   return {ros_srv, srv_cb_group, client_cb_group};
   // NOLINTNEXTLINE(clang-analyzer-cplusplus.NewDeleteLeaks)
-}
-
-ServiceBridgeEntity BridgeLoader::create_a2r_service_bridge_generic(
-  const rclcpp::Node::SharedPtr & node, const std::string & service_name,
-  const std::string & service_type, const rclcpp::QoS & qos)
-{
-  // auto_add=false: the bridge manager adds these groups to the executor explicitly, after the
-  // agnocast entities below are created, so they are never classified before their agnocast
-  // subscriptions (created internally by the client/service) exist.
-  auto srv_cbg = node->create_callback_group(rclcpp::CallbackGroupType::MutuallyExclusive, false);
-  auto client_cbg =
-    node->create_callback_group(rclcpp::CallbackGroupType::MutuallyExclusive, false);
-  auto ros_client =
-    create_a2r_service_ros2_client(node, service_name, service_type, qos, client_cbg);
-  auto handle =
-    create_a2r_service_agnocast_server(node, service_name, service_type, qos, ros_client, srv_cbg);
-  return {handle, srv_cbg, client_cbg};
 }
 
 std::shared_ptr<void> BridgeLoader::create_a2r_service_ros2_client(
