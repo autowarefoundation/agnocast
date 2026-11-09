@@ -255,9 +255,7 @@ private:
   void sync_shown_parts();
   void sync_shown_groups();
   // Returns false when a write to the kernel module failed, to be tried again next sync.
-  bool sync_group_relays(
-    const std::string & topic_name, const std::vector<GroupKey> & keys,
-    const std::set<std::string> & own);
+  bool sync_group_relays(const std::string & topic_name, const std::vector<GroupKey> & keys);
   void sync_pub_writers(
     const GroupKey & key, ShownPart & part, const std::set<topic_local_id_t> & publisher_ids,
     std::chrono::steady_clock::time_point listed_at, uint64_t generation);
@@ -268,7 +266,6 @@ private:
   rclcpp::CallbackGroup::SharedPtr create_relay_group();
   void attach_relay_group(const rclcpp::CallbackGroup::SharedPtr & group);
   void detach_relay_group(const rclcpp::CallbackGroup::SharedPtr & group);
-  std::set<std::string> own_node_names() const;
   void show_service(const BridgeMsgServicePayload & payload);
   void show_a2r_client(const BridgeMsgServicePayload & payload);
   void show_a2r_client(const std::string & service_name, const std::string & service_type);

@@ -1379,11 +1379,6 @@ void BridgeManager::report_shown_parts(std::chrono::steady_clock::duration sync_
   }
 }
 
-std::set<std::string> BridgeManager::own_node_names() const
-{
-  return {container_node_->get_fully_qualified_name()};
-}
-
 // The kmod-side parts belong to the container node: they are not on the ROS 2 graph. One group,
 // and so one CIE thread, per receiver.
 rclcpp::CallbackGroup::SharedPtr BridgeManager::create_relay_group()
@@ -1408,32 +1403,6 @@ void BridgeManager::detach_relay_group(const rclcpp::CallbackGroup::SharedPtr & 
   executor_->remove_callback_group(group);
   executor_->stop_callback_group(group);
 }
-
-namespace
-{
-// Services served in ROS 2 by nodes other than the bridge's own node.
-std::set<std::string> collect_external_ros2_service_names(rclcpp::Node * node)
-{
-  std::set<std::string> service_names;
-  const std::string self_name = node->get_name();
-  const std::string self_ns = node->get_namespace();
-  for (const auto & full_name : node->get_node_names()) {
-    const auto [ns, name] = split_full_node_name(full_name);
-    if (name == self_name && ns == self_ns) {
-      continue;
-    }
-    // The node may have left the graph since get_node_names().
-    try {
-      for (const auto & entry : node->get_service_names_and_types_by_node(name, ns)) {
-        service_names.insert(entry.first);
-      }
-    } catch (const std::exception &) {
-      continue;
-    }
-  }
-  return service_names;
-}
-}  // namespace
 
 // Stops the group's own thread before the part in it is dropped (the parts here never share one).
 void BridgeManager::drop_part_group(rclcpp::CallbackGroup::SharedPtr & group)
@@ -1518,7 +1487,7 @@ void BridgeManager::sync_a2r_services()
   if (shown_a2r_services_.empty()) {
     return;
   }
-  const auto ros2_services = collect_external_ros2_service_names(container_node_.get());
+  const auto ros2_services = collect_external_ros2_service_names(container_node_.get(), false);
   for (auto it = shown_a2r_services_.begin(); it != shown_a2r_services_.end();) {
     const std::string & service_name = it->first;
     auto & part = it->second;
@@ -1856,7 +1825,6 @@ void BridgeManager::sync_shown_groups()
   if (full_relay_sync) {
     last_full_relay_sync_ = relay_start;
   }
-  const auto own = own_node_names();
   size_t relayed_topics = 0;
   std::set<std::string> shown_topics;
   // A failed part is synced again only when its retry is due: until then the sync would find
@@ -1876,7 +1844,7 @@ void BridgeManager::sync_shown_groups()
     const auto pending = relay_pending_topics_.find(topic_name);
     const bool pending_due = pending != relay_pending_topics_.end() && retry_due(pending->second);
     if (full_relay_sync || retrying || new_topics.count(topic_name) > 0 || pending_due) {
-      if (sync_group_relays(topic_name, keys, own)) {
+      if (sync_group_relays(topic_name, keys)) {
         relay_pending_topics_.erase(topic_name);
       } else {
         note_failure(relay_pending_topics_[topic_name], "kmod write");
@@ -2005,14 +1973,15 @@ void BridgeManager::sync_pub_writers(
 // subscriber, the sender the ROS 2 publishers' depths summed (one sender holds them all). Both
 // start from the group's QoS and are only ever raised.
 bool BridgeManager::sync_group_relays(
-  const std::string & topic_name, const std::vector<GroupKey> & keys,
-  const std::set<std::string> & own)
+  const std::string & topic_name, const std::vector<GroupKey> & keys)
 {
   bool written = true;
-  const auto is_external = [&own](const rclcpp::TopicEndpointInfo & info) {
-    std::string ns = info.node_namespace();
-    const std::string fqn = (ns == "/" ? "" : ns) + "/" + info.node_name();
-    return own.count(fqn) == 0;
+  // The bridge's own endpoints are all on the container node, as for the topic-level bridges
+  // (update_ros2_subscriber_num() and the others, review R2-10).
+  const std::string self_name = container_node_->get_name();
+  const std::string self_ns = container_node_->get_namespace();
+  const auto is_external = [&self_name, &self_ns](const rclcpp::TopicEndpointInfo & info) {
+    return info.node_name() != self_name || info.node_namespace() != self_ns;
   };
   uint32_t external_subs = 0;
   uint32_t sub_depth_max = 0;

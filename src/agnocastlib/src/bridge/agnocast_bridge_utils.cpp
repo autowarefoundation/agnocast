@@ -319,8 +319,7 @@ bool has_external_ros2_subscriber(const rclcpp::Node * node, const std::string &
     });
 }
 
-#if RCLCPP_VERSION_MAJOR < 28
-std::set<std::string> collect_external_ros2_client_service_names(rclcpp::Node * node)
+std::set<std::string> collect_external_ros2_service_names(rclcpp::Node * node, bool clients)
 {
   std::set<std::string> service_names;
   if (node == nullptr) {
@@ -334,15 +333,16 @@ std::set<std::string> collect_external_ros2_client_service_names(rclcpp::Node * 
   for (const auto & full_name : node->get_node_names()) {
     const auto [ns, name] = split_full_node_name(full_name);
 
-    // The container node holds the ROS 2 client of every A2R bridge, which is not demand for an
-    // R2A one.
+    // The container node holds the bridges' own ROS 2 clients and services, which are not demand.
     if (name == self_name && ns == self_ns) {
       continue;
     }
 
     // The node may have left the graph since get_node_names().
     try {
-      for (const auto & entry : graph->get_client_names_and_types_by_node(name, ns)) {
+      const auto entries = clients ? graph->get_client_names_and_types_by_node(name, ns)
+                                   : graph->get_service_names_and_types_by_node(name, ns);
+      for (const auto & entry : entries) {
         service_names.insert(entry.first);
       }
     } catch (const std::exception &) {
@@ -351,6 +351,12 @@ std::set<std::string> collect_external_ros2_client_service_names(rclcpp::Node * 
   }
 
   return service_names;
+}
+
+#if RCLCPP_VERSION_MAJOR < 28
+std::set<std::string> collect_external_ros2_client_service_names(rclcpp::Node * node)
+{
+  return collect_external_ros2_service_names(node, true);
 }
 #endif
 

@@ -92,6 +92,8 @@ bool update_ros2_subscriber_num(const rclcpp::Node * node, const std::string & t
 bool update_ros2_publisher_num(const rclcpp::Node * node, const std::string & topic_name);
 bool has_external_ros2_publisher(const rclcpp::Node * node, const std::string & topic_name);
 bool has_external_ros2_subscriber(const rclcpp::Node * node, const std::string & topic_name);
+// The service names that ROS 2 nodes other than `node` serve, or call with `clients` (review R1-8).
+std::set<std::string> collect_external_ros2_service_names(rclcpp::Node * node, bool clients);
 #if RCLCPP_VERSION_MAJOR < 28
 std::set<std::string> collect_external_ros2_client_service_names(rclcpp::Node * node);
 #endif
