@@ -6,7 +6,6 @@
 #include "agnocast/bridge/agnocast_bridge_ipc_event_loop.hpp"
 #include "agnocast/bridge/agnocast_bridge_loader.hpp"
 #include "agnocast/bridge/agnocast_bridge_msg.hpp"
-#include "agnocast/bridge/agnocast_service_bridge.hpp"
 
 #include <rclcpp/rclcpp.hpp>
 
@@ -37,20 +36,6 @@ public:
   void run();
 
 private:
-  using RequestMap = std::unordered_map<topic_local_id_t, BridgeMsgPubSubPayload>;
-
-  // A cross-NS bridge request from the per-NS daemon. Unlike an intra-NS request,
-  // there is no local endpoint to resolve the plugin / QoS from, so the type and
-  // QoS travel in the request itself. While unexpired, the bridge is created
-  // without a same-graph DDS counterpart (the peer NS's bridge creates it) and is
-  // shielded from demand-based teardown.
-  struct DaemonForcedRequest
-  {
-    std::string message_type;
-    rclcpp::QoS qos;
-    std::chrono::steady_clock::time_point forced_until;
-  };
-
   rclcpp::Logger logger_;
   // Steady clock for throttled logging. Owned here rather than taken from
   // container_node_, since throttled logging happens on the event loop thread.
@@ -70,18 +55,8 @@ private:
 
   std::atomic_bool shutdown_requested_ = false;
 
-  std::unordered_map<std::string, PubsubBridgeResult> active_pubsub_r2a_bridges_;
-  std::unordered_map<std::string, PubsubBridgeResult> active_pubsub_a2r_bridges_;
-  std::unordered_map<std::string, RequestMap> request_cache_;
-
-  // Daemon-forced cross-NS requests, keyed by topic, split by direction.
-  std::unordered_map<std::string, DaemonForcedRequest> daemon_forced_r2a_;
-  std::unordered_map<std::string, DaemonForcedRequest> daemon_forced_a2r_;
-
-  std::unordered_map<std::string, ServiceBridgeItem> active_service_bridges_;
-
-  // PoC: show every Agnocast endpoint on the ROS 2 graph up front, reading the endpoints from the
-  // kernel module, and carry the data through the shown parts (AGNOCAST_BRIDGE_SHOW=group).
+  // Every Agnocast endpoint is shown on the ROS 2 graph up front, read from the kernel module, and
+  // the shown parts carry the data.
 
   // A part that could not be made is tried again while its counterpart lives, after a wait that
   // doubles from 1 s up to 30 s (review R2-6). The WARN is logged on the first failure and whenever
@@ -141,25 +116,25 @@ private:
     std::shared_ptr<agnocast::GenericSubscription> receiver;  // I, routed from the publisher
     std::shared_ptr<agnocast::GenericPublisher> sender;       // T, routed to the subscriber
     rclcpp::CallbackGroup::SharedPtr relay_group;
-    // Group mode: the QoS last written to the kmod-side part, which follows the ROS 2 side.
+    // The QoS last written to the kmod-side part, which follows the ROS 2 side.
     uint32_t applied_depth = 0;
     bool applied_transient_local = false;
-    // Group mode, R2A: whether any external ROS 2 publisher has been seen, to count the senders
+    // R2A: whether any external ROS 2 publisher has been seen, to count the senders
     // that stand ready but never carry.
     bool ever_had_ros2_pub = false;
-    // Group mode, services: the empty node that shows the agnocast::Node's name, shared by its
+    // Services: the empty node that shows the agnocast::Node's name, shared by its
     // services.
     std::shared_ptr<rcl_node_t> name_node;
-    // Group mode, A2R: retries of the receiver, made while the topic has an external reader.
+    // A2R: retries of the receiver, made while the topic has an external reader.
     RetryState relay_retry;
-    // Group mode, A2R, transient local: one ROS 2 publisher per external Agnocast publisher instead
+    // A2R, transient local: one ROS 2 publisher per external Agnocast publisher instead
     // of writer, so that each keeps its own latest messages for a late ROS 2 subscriber, as with
     // ROS 2 (review R2-3). The receiver picks the writer by the publisher the kmod reports.
     std::shared_ptr<PublisherWriterTable> pub_writers;
     RetryState pub_writer_retry;
   };
 
-  // Group mode (AGNOCAST_BRIDGE_SHOW=group): one set of parts per topic and QoS of the Agnocast
+  // One set of parts per topic and QoS of the Agnocast
   // endpoints. (topic name, is_publisher, depth, transient local, reliable); a publisher has no
   // reliability, so it is always false for publisher groups.
   using GroupKey = std::tuple<std::string, bool, uint32_t, bool, bool>;
@@ -187,14 +162,10 @@ private:
   std::string last_list_error_;
   void warn_list_failure(const std::string & what);
 
-  bool show_enabled_ = false;
-  bool group_mode_ = false;
-  // AGNOCAST_BRIDGE_SHARE_PARAM_SERVICES=1, group mode: the parameter services' servers share one
-  // CIE thread and their clients another; the other services keep one thread per part.
-  bool share_param_services_ = false;
-  // share_param_services_: every parameter service's ROS 2 server goes in one group and its
-  // Agnocast client in another, kept for the manager's lifetime. They are attached only while they
-  // hold a part; dropping parts stops both groups' threads first and attaches them again after
+  // The parameter services' servers share one CIE thread and their clients another; the other
+  // services keep one thread per part. Every parameter service's ROS 2 server goes in one group and
+  // its Agnocast client in another, kept for the manager's lifetime. They are attached only while
+  // they hold a part; dropping parts stops both groups' threads first and attaches them again after
   // (review R1-1, R1-2).
   rclcpp::CallbackGroup::SharedPtr param_srv_group_;
   rclcpp::CallbackGroup::SharedPtr param_client_group_;
@@ -202,7 +173,7 @@ private:
 
   std::string show_stats_path_;
   std::map<GroupKey, ShownPart> shown_groups_;
-  // Group mode: the ROS 2 side of every topic is asked again only when the ROS 2 graph changed, and
+  // The ROS 2 side of every topic is asked again only when the ROS 2 graph changed, and
   // at least every kFullRelaySync; a topic whose parts were just made or wait for a retry is asked
   // every sync (review R2-8). Asking each topic's ROS 2 endpoints made most of a sync's time.
   rclcpp::Event::SharedPtr graph_event_;
@@ -221,7 +192,7 @@ private:
     RetryState retry;
   };
   std::map<std::string, FailedService> failed_services_;
-  // Show mode, A2R services (an Agnocast client, no Agnocast service): the ROS 2 client is shown as
+  // A2R services (an Agnocast client, no Agnocast service): the ROS 2 client is shown as
   // soon as the Agnocast client exists; the bridge-internal Agnocast service is added only while a
   // ROS 2 service exists, so the Agnocast client never sees a service nobody answers.
   struct ShownA2RService
@@ -254,7 +225,6 @@ private:
   int64_t profile_show_create_us_ = 0;
   void profile_event(const std::string & ev, const std::string & fields);
 
-  void sync_shown_parts();
   void sync_shown_groups();
   // Returns false when a write to the kernel module failed, to be tried again next sync.
   bool sync_group_relays(const std::string & topic_name, const std::vector<GroupKey> & keys);
@@ -298,25 +268,7 @@ private:
   void on_signal();
   std::string on_socket_request() const;
 
-  void register_daemon_pubsub_request(const BridgeMsgDaemonPubSubPayload & req);
-  void register_daemon_service_request(const BridgeMsgDaemonServicePayload & req);
-  bool is_daemon_forced(const std::string & topic_name, BridgeDirection direction) const;
-  void create_daemon_forced_bridges();
-  void activate_daemon_forced_bridge(
-    const std::string & topic_name, const std::string & message_type, const rclcpp::QoS & qos,
-    bool is_r2a);
-
-  void check_and_create_pubsub_bridges();
-  void check_and_remove_pubsub_bridges();
-  void check_and_update_service_bridges();
-  void check_and_remove_request_cache();
   void check_and_request_shutdown();
-
-  bool should_create_pubsub_bridge(const std::string & topic_name, BridgeDirection direction) const;
-  void create_pubsub_bridge_if_needed(
-    const std::string & topic_name, RequestMap & requests, const std::string & message_type,
-    BridgeDirection direction);
-  static void remove_invalid_requests(const std::string & topic_name, RequestMap & request_map);
 };
 
 }  // namespace agnocast

@@ -53,9 +53,6 @@ BridgeManager::BridgeManager()
   rclcpp::init(0, nullptr, init_options);
   profile_event("mgr", R"("phase":"rclcpp_init_done")");
 
-  const char * show_env = std::getenv("AGNOCAST_BRIDGE_SHOW");
-  const std::string show = show_env != nullptr ? show_env : "";
-  group_mode_ = (show == "group");
   if (const char * fail_env = std::getenv("AGNOCAST_BRIDGE_TEST_FAIL")) {
     std::stringstream entries(fail_env);
     std::string entry;
@@ -75,10 +72,6 @@ BridgeManager::BridgeManager()
   if (const char * delay_env = std::getenv("AGNOCAST_BRIDGE_TEST_PUB_WRITERS_DELAY_MS")) {
     test_pub_writers_delay_ms_ = std::atoi(delay_env);
   }
-  const char * share_param_env = std::getenv("AGNOCAST_BRIDGE_SHARE_PARAM_SERVICES");
-  share_param_services_ =
-    group_mode_ && share_param_env != nullptr && std::string(share_param_env) == "1";
-  show_enabled_ = group_mode_;
   const char * stats_env = std::getenv("AGNOCAST_BRIDGE_SHOW_STATS");
   if (stats_env != nullptr) {
     show_stats_path_ = stats_env;
@@ -132,8 +125,8 @@ void BridgeManager::run()
 void BridgeManager::worker_loop()
 {
   // Also the maintenance polling interval, not just a safety net for the CV: the
-  // sweep below must run periodically (bridge teardown, daemon lease expiry) even
-  // while no message arrives. Do not drop it in favour of a plain wait().
+  // sweep below must run periodically (the ROS 2 side and the kmod's endpoints change without a
+  // message) even while no message arrives. Do not drop it in favour of a plain wait().
   constexpr auto WORKER_TIMEOUT = std::chrono::milliseconds(1000);
 
   while (!shutdown_requested_) {
@@ -169,44 +162,23 @@ void BridgeManager::worker_loop()
     step("dispatch");
 
     // Gate the creating steps and re-check between them: each can dlopen a plugin
-    // and build DDS entities, so shutdown may arrive mid-sweep. The reclaiming
-    // steps are left ungated; letting them finish keeps the state consistent.
+    // and build DDS entities, so shutdown may arrive mid-sweep.
     const auto shutting_down = [this]() {
       return shutdown_requested_.load(std::memory_order_relaxed);
     };
 
-    // In show mode the shown parts carry the data, so the topic-level bridges are not created.
     if (shutting_down()) {
       break;
     }
-    if (!show_enabled_) {
-      check_and_create_pubsub_bridges();
-    }
-    step("create");
-
-    if (shutting_down()) {
-      break;
-    }
-    if (!show_enabled_) {
-      create_daemon_forced_bridges();
-    }
-
-    check_and_remove_pubsub_bridges();
-    step("remove");
-
-    if (shutting_down()) {
-      break;
-    }
-    check_and_update_service_bridges();
+    sync_a2r_services();
     step("service");
 
     if (shutting_down()) {
       break;
     }
-    sync_shown_parts();
+    sync_shown_groups();
     step("show");
 
-    check_and_remove_request_cache();
     check_and_request_shutdown();
     step("cache");
 
@@ -216,9 +188,7 @@ void BridgeManager::worker_loop()
                   std::to_string(profile_received_msgs_.load()) + R"(,"pending_max":)" +
                   std::to_string(profile_pending_max_.exchange(0)) + R"(,"total_us":)" +
                   std::to_string((bridge_profile_now_ns() - loop_start_ns) / 1000) + step_fields +
-                  R"(,"r2a":)" + std::to_string(active_pubsub_r2a_bridges_.size()) + R"(,"a2r":)" +
-                  std::to_string(active_pubsub_a2r_bridges_.size()) + R"(,"services":)" +
-                  std::to_string(active_service_bridges_.size()));
+                  R"(,"services":)" + std::to_string(shown_services_.size()));
     }
   }
 }
@@ -342,49 +312,23 @@ void BridgeManager::dispatch_bridge_message(const BridgeMsg & msg)
   switch (msg.type) {
     case BridgeMsgType::Service: {
       const auto & payload = msg.payload.service;
-      std::string service_name = static_cast<const char *>(payload.service_name);
-      ServiceBridgeItem sb_item;
-
-      auto it = active_service_bridges_.find(service_name);
-      if (it != active_service_bridges_.end()) {
-        sb_item = std::move(it->second);
-        active_service_bridges_.erase(it);
-      }
-
-      sb_item.handle_request(payload);
-      active_service_bridges_.emplace(service_name, std::move(sb_item));
-
-      if (show_enabled_ && payload.direction == BridgeDirection::ROS2_TO_AGNOCAST) {
+      if (payload.direction == BridgeDirection::ROS2_TO_AGNOCAST) {
         show_service(payload);
-      }
-      if (show_enabled_ && payload.direction == BridgeDirection::AGNOCAST_TO_ROS2) {
+      } else {
         show_a2r_client(payload);
       }
       break;
     }
-    case BridgeMsgType::PubSub: {
-      const auto & payload = msg.payload.pubsub;
-      std::string topic_name = static_cast<const char *>(payload.topic_name);
-      topic_local_id_t target_id = payload.target_id;
-      std::string message_type = static_cast<const char *>(payload.message_type);
-
-      if (show_enabled_) {
-        break;
-      }
-      request_cache_[topic_name][target_id] = payload;
-
-      create_pubsub_bridge_if_needed(
-        topic_name, request_cache_[topic_name], message_type, payload.direction);
+    case BridgeMsgType::PubSub:
+      // The topics are read from the kmod each sync; the request only wakes the worker, so that a
+      // new endpoint is shown without waiting for the timeout.
       break;
-    }
-    case BridgeMsgType::DaemonPubSub: {
-      register_daemon_pubsub_request(msg.payload.daemon_pubsub);
+    case BridgeMsgType::DaemonPubSub:
+    case BridgeMsgType::DaemonService:
+      // The discovery agent's requests for a bridge across IPC namespaces or ROS domains: the
+      // parts shown up front already meet the other side's bridge (or domain_bridge) on the ROS 2
+      // graph, so there is nothing to force.
       break;
-    }
-    case BridgeMsgType::DaemonService: {
-      register_daemon_service_request(msg.payload.daemon_service);
-      break;
-    }
     default: {
       // parse_and_enqueue() must reject every unknown type before enqueuing,
       // so reaching here means the two switches drifted out of sync.
@@ -394,109 +338,6 @@ void BridgeManager::dispatch_bridge_message(const BridgeMsg & msg)
         static_cast<uint32_t>(msg.type));
       break;
     }
-  }
-}
-
-void BridgeManager::register_daemon_pubsub_request(const BridgeMsgDaemonPubSubPayload & req)
-{
-  const std::string topic_name = static_cast<const char *>(req.topic_name);
-  const std::string message_type = static_cast<const char *>(req.type_name);
-
-  const auto forced_until = daemon_force_deadline(std::chrono::steady_clock::now());
-  auto & forced =
-    (req.direction == BridgeDirection::ROS2_TO_AGNOCAST) ? daemon_forced_r2a_ : daemon_forced_a2r_;
-  forced.insert_or_assign(
-    topic_name, DaemonForcedRequest{message_type, daemon_request_qos(req), forced_until});
-}
-
-void BridgeManager::register_daemon_service_request(const BridgeMsgDaemonServicePayload & req)
-{
-  const std::string service_name = static_cast<const char *>(req.service_name);
-
-  auto it = active_service_bridges_.find(service_name);
-  if (it == active_service_bridges_.end()) {
-    return;
-  }
-  it->second.handle_daemon_request();
-}
-
-bool BridgeManager::is_daemon_forced(
-  const std::string & topic_name, BridgeDirection direction) const
-{
-  const auto & forced =
-    (direction == BridgeDirection::ROS2_TO_AGNOCAST) ? daemon_forced_r2a_ : daemon_forced_a2r_;
-  const auto it = forced.find(topic_name);
-  return it != forced.end() &&
-         is_daemon_force_active(it->second.forced_until, std::chrono::steady_clock::now());
-}
-
-void BridgeManager::create_daemon_forced_bridges()
-{
-  for (const bool is_r2a : {true, false}) {
-    auto & forced = is_r2a ? daemon_forced_r2a_ : daemon_forced_a2r_;
-    for (auto it = forced.begin(); it != forced.end();) {
-      const std::string & topic_name = it->first;
-
-      // Lease expired: drop the force and let the normal on-demand lifecycle resume.
-      if (std::chrono::steady_clock::now() >= it->second.forced_until) {
-        it = forced.erase(it);
-        continue;
-      }
-
-      const bool already_active = is_r2a ? active_pubsub_r2a_bridges_.count(topic_name) > 0
-                                         : active_pubsub_a2r_bridges_.count(topic_name) > 0;
-      // The same-graph DDS counterpart check is skipped while forced, but a live
-      // local Agnocast endpoint is still required for the bridge to carry traffic.
-      const auto count = is_r2a ? get_agnocast_subscriber_count(topic_name).count
-                                : get_agnocast_publisher_count(topic_name).count;
-      if (!already_active && count > 0) {
-        activate_daemon_forced_bridge(topic_name, it->second.message_type, it->second.qos, is_r2a);
-      }
-      ++it;
-    }
-  }
-}
-
-void BridgeManager::activate_daemon_forced_bridge(
-  const std::string & topic_name, const std::string & message_type, const rclcpp::QoS & qos,
-  bool is_r2a)
-{
-  try {
-    PubsubBridgeResult result =
-      is_r2a ? loader_->create_r2a_pubsub_bridge(container_node_, topic_name, message_type, qos)
-             : loader_->create_a2r_pubsub_bridge(container_node_, topic_name, message_type, qos);
-    if (!result.entity_handle) {
-      return;
-    }
-    set_bridge_direction(result.callback_group, is_r2a);
-
-    if (is_r2a) {
-      if (!update_ros2_publisher_num(container_node_.get(), topic_name)) {
-        RCLCPP_ERROR(
-          logger_, "Failed to update ROS 2 publisher count for topic '%s'.", topic_name.c_str());
-      }
-      if (result.callback_group) {
-        executor_->add_callback_group(
-          result.callback_group, container_node_->get_node_base_interface());
-      }
-      active_pubsub_r2a_bridges_[topic_name] = result;
-    } else {
-      if (!update_ros2_subscriber_num(container_node_.get(), topic_name)) {
-        RCLCPP_ERROR(
-          logger_, "Failed to update ROS 2 subscriber count for topic '%s'.", topic_name.c_str());
-      }
-      if (result.callback_group) {
-        executor_->add_callback_group(
-          result.callback_group, container_node_->get_node_base_interface());
-      }
-      active_pubsub_a2r_bridges_[topic_name] = result;
-    }
-  } catch (const std::exception & e) {
-    RCLCPP_WARN(
-      logger_, "Failed to create daemon-forced bridge for '%s': %s", topic_name.c_str(), e.what());
-  } catch (...) {
-    RCLCPP_WARN(
-      logger_, "Unknown error creating daemon-forced bridge for '%s'", topic_name.c_str());
   }
 }
 
@@ -534,156 +375,6 @@ std::string BridgeManager::on_socket_request() const
          std::to_string(getpid()) + "}";
 }
 
-void BridgeManager::check_and_create_pubsub_bridges()
-{
-  for (auto cache_it = request_cache_.begin(); cache_it != request_cache_.end();) {
-    const auto & topic_name = cache_it->first;
-    auto & requests = cache_it->second;
-
-    if (requests.empty()) {
-      cache_it = request_cache_.erase(cache_it);
-      continue;
-    }
-
-    const std::string message_type =
-      static_cast<const char *>(requests.begin()->second.message_type);
-
-    create_pubsub_bridge_if_needed(
-      topic_name, requests, message_type, BridgeDirection::ROS2_TO_AGNOCAST);
-    create_pubsub_bridge_if_needed(
-      topic_name, requests, message_type, BridgeDirection::AGNOCAST_TO_ROS2);
-
-    if (requests.empty()) {
-      cache_it = request_cache_.erase(cache_it);
-    } else {
-      ++cache_it;
-    }
-  }
-}
-
-void BridgeManager::check_and_remove_pubsub_bridges()
-{
-  auto r2a_it = active_pubsub_r2a_bridges_.begin();
-  while (r2a_it != active_pubsub_r2a_bridges_.end()) {
-    const std::string & topic_name = r2a_it->first;
-    auto result = get_agnocast_subscriber_count(topic_name);
-    bool is_demanded_by_ros2 = has_external_ros2_publisher(container_node_.get(), topic_name);
-    if (result.count == -1) {
-      RCLCPP_ERROR(
-        logger_, "Failed to get subscriber count for topic '%s'. Requesting shutdown.",
-        topic_name.c_str());
-      if (ioctl(agnocast_fd, AGNOCAST_NOTIFY_BRIDGE_SHUTDOWN_CMD) < 0) {
-        RCLCPP_ERROR(logger_, "Failed to notify bridge shutdown: %s", strerror(errno));
-      }
-      request_shutdown();
-      return;
-    }
-
-    // A daemon-forced cross-NS bridge is kept alive without a same-graph DDS
-    // counterpart; only a vanished local Agnocast endpoint (count <= 0) removes it.
-    const bool keep_forced = is_daemon_forced(topic_name, BridgeDirection::ROS2_TO_AGNOCAST);
-    if (result.count <= 0 || (!is_demanded_by_ros2 && !keep_forced)) {
-      if (r2a_it->second.callback_group) {
-        // Mirror the add at creation. Remove before stop so the monitoring loop cannot re-spawn
-        // the group mid-teardown.
-        executor_->remove_callback_group(r2a_it->second.callback_group);
-        executor_->stop_callback_group(r2a_it->second.callback_group);
-      }
-      r2a_it = active_pubsub_r2a_bridges_.erase(r2a_it);
-    } else {
-      if (!update_ros2_publisher_num(container_node_.get(), topic_name)) {
-        RCLCPP_ERROR(
-          logger_, "Failed to update ROS 2 publisher count for topic '%s'.", topic_name.c_str());
-      }
-      ++r2a_it;
-    }
-  }
-
-  auto a2r_it = active_pubsub_a2r_bridges_.begin();
-  while (a2r_it != active_pubsub_a2r_bridges_.end()) {
-    const std::string & topic_name = a2r_it->first;
-    auto result = get_agnocast_publisher_count(topic_name);
-    bool is_demanded_by_ros2 = has_external_ros2_subscriber(container_node_.get(), topic_name);
-    if (result.count == -1) {
-      RCLCPP_ERROR(
-        logger_, "Failed to get publisher count for topic '%s'. Requesting shutdown.",
-        topic_name.c_str());
-      if (ioctl(agnocast_fd, AGNOCAST_NOTIFY_BRIDGE_SHUTDOWN_CMD) < 0) {
-        RCLCPP_ERROR(logger_, "Failed to notify bridge shutdown: %s", strerror(errno));
-      }
-      request_shutdown();
-      return;
-    }
-
-    const bool keep_forced = is_daemon_forced(topic_name, BridgeDirection::AGNOCAST_TO_ROS2);
-    if (result.count <= 0 || (!is_demanded_by_ros2 && !keep_forced)) {
-      if (a2r_it->second.callback_group) {
-        // Mirror the add at creation. Remove before stop so the monitoring loop cannot re-spawn
-        // the group mid-teardown.
-        executor_->remove_callback_group(a2r_it->second.callback_group);
-        executor_->stop_callback_group(a2r_it->second.callback_group);
-      }
-      a2r_it = active_pubsub_a2r_bridges_.erase(a2r_it);
-    } else {
-      if (!update_ros2_subscriber_num(container_node_.get(), topic_name)) {
-        RCLCPP_ERROR(
-          logger_, "Failed to update ROS 2 subscriber count for topic '%s'.", topic_name.c_str());
-      }
-      ++a2r_it;
-    }
-  }
-}
-
-void BridgeManager::check_and_update_service_bridges()
-{
-  ServiceBridgeDeps deps{container_node_, executor_, logger_, loader_};
-  deps.r2a_shown = show_enabled_;
-  deps.a2r_shown = show_enabled_;
-#if RCLCPP_VERSION_MAJOR < 28
-  const int64_t scan_start_ns = bridge_profile_enabled() ? bridge_profile_now_ns() : 0;
-  deps.ros2_client_service_names =
-    collect_external_ros2_client_service_names(container_node_.get());
-  if (bridge_profile_enabled()) {
-    profile_event(
-      "graph_scan",
-      R"("dur_us":)" + std::to_string((bridge_profile_now_ns() - scan_start_ns) / 1000) +
-        R"(,"client_services":)" + std::to_string(deps.ros2_client_service_names.size()));
-  }
-#endif
-
-  auto it = active_service_bridges_.begin();
-  while (it != active_service_bridges_.end()) {
-    it->second.check_and_update(deps);
-
-    if (it->second.state() != ServiceBridgeState::NONE) {
-      ++it;
-      continue;
-    }
-
-    it = active_service_bridges_.erase(it);
-  }
-
-  if (show_enabled_) {
-    sync_a2r_services();
-  }
-}
-
-void BridgeManager::check_and_remove_request_cache()
-{
-  for (auto cache_it = request_cache_.begin(); cache_it != request_cache_.end();) {
-    const auto & topic_name = cache_it->first;
-    auto & requests = cache_it->second;
-
-    remove_invalid_requests(topic_name, requests);
-
-    if (requests.empty()) {
-      cache_it = request_cache_.erase(cache_it);
-    } else {
-      ++cache_it;
-    }
-  }
-}
-
 void BridgeManager::check_and_request_shutdown()
 {
   struct ioctl_check_and_request_bridge_shutdown_args args = {};
@@ -694,161 +385,6 @@ void BridgeManager::check_and_request_shutdown()
 
   if (args.ret_should_shutdown) {
     request_shutdown();
-  }
-}
-
-bool BridgeManager::should_create_pubsub_bridge(
-  const std::string & topic_name, BridgeDirection direction) const
-{
-  if (direction == BridgeDirection::ROS2_TO_AGNOCAST) {
-    if (active_pubsub_r2a_bridges_.count(topic_name) > 0) {
-      return false;
-    }
-
-    const auto stats = get_agnocast_subscriber_count(topic_name);
-    if (stats.count <= 0) {
-      return false;
-    }
-
-    return has_external_ros2_publisher(container_node_.get(), topic_name);
-  }
-  if (active_pubsub_a2r_bridges_.count(topic_name) > 0) {
-    return false;
-  }
-
-  const auto stats = get_agnocast_publisher_count(topic_name);
-  if (stats.count <= 0) {
-    return false;
-  }
-
-  return has_external_ros2_subscriber(container_node_.get(), topic_name);
-}
-
-void BridgeManager::create_pubsub_bridge_if_needed(
-  const std::string & topic_name, RequestMap & requests, const std::string & message_type,
-  BridgeDirection direction)
-{
-  if (!should_create_pubsub_bridge(topic_name, direction)) {
-    return;
-  }
-
-  topic_local_id_t qos_source_id = -1;
-  for (const auto & [id, req] : requests) {
-    if (req.direction == direction) {
-      qos_source_id = id;
-      break;
-    }
-  }
-  if (qos_source_id == -1) {
-    return;
-  }
-
-  const int64_t create_start_ns = bridge_profile_enabled() ? bridge_profile_now_ns() : 0;
-  try {
-    const bool is_r2a = (direction == BridgeDirection::ROS2_TO_AGNOCAST);
-
-    // Startup profiling: the time of each step, so that the slow one shows.
-    int64_t step_ns = create_start_ns;
-    const auto step_us = [&step_ns]() {
-      const int64_t now = bridge_profile_now_ns();
-      const int64_t us = (now - step_ns) / 1000;
-      step_ns = now;
-      return us;
-    };
-    int64_t qos_us = 0;
-    int64_t create_us = 0;
-    int64_t count_us = 0;
-    int64_t add_us = 0;
-    PubsubBridgeResult result;
-    if (is_r2a) {
-      auto qos = get_subscriber_qos(topic_name, qos_source_id);
-      qos_us = step_us();
-      result = loader_->create_r2a_pubsub_bridge(container_node_, topic_name, message_type, qos);
-    } else {
-      auto qos = get_publisher_qos(topic_name, qos_source_id);
-      qos_us = step_us();
-      result = loader_->create_a2r_pubsub_bridge(container_node_, topic_name, message_type, qos);
-    }
-    create_us = step_us();
-
-    if (result.entity_handle) {
-      set_bridge_direction(result.callback_group, is_r2a);
-      if (is_r2a) {
-        if (!update_ros2_publisher_num(container_node_.get(), topic_name)) {
-          RCLCPP_ERROR(
-            logger_, "Failed to update ROS 2 publisher count for topic '%s'.", topic_name.c_str());
-        }
-        count_us = step_us();
-        if (result.callback_group) {
-          executor_->add_callback_group(
-            result.callback_group, container_node_->get_node_base_interface());
-        }
-        add_us = step_us();
-        active_pubsub_r2a_bridges_[topic_name] = result;
-      } else {
-        if (!update_ros2_subscriber_num(container_node_.get(), topic_name)) {
-          RCLCPP_ERROR(
-            logger_, "Failed to update ROS 2 subscriber count for topic '%s'.", topic_name.c_str());
-        }
-        count_us = step_us();
-        if (result.callback_group) {
-          executor_->add_callback_group(
-            result.callback_group, container_node_->get_node_base_interface());
-        }
-        add_us = step_us();
-        active_pubsub_a2r_bridges_[topic_name] = result;
-      }
-    }
-    if (bridge_profile_enabled()) {
-      profile_event(
-        "bridge",
-        std::string(R"("dir":")") + (is_r2a ? "r2a" : "a2r") + R"(","dur_us":)" +
-          std::to_string((bridge_profile_now_ns() - create_start_ns) / 1000) + R"(,"qos_us":)" +
-          std::to_string(qos_us) + R"(,"create_us":)" + std::to_string(create_us) +
-          R"(,"lookup_us":)" + std::to_string(last_bridge_create_profile().lookup_us) +
-          R"(,"agno_us":)" + std::to_string(last_bridge_create_profile().agno_us) +
-          R"(,"ros_us":)" + std::to_string(last_bridge_create_profile().ros_us) +
-          R"(,"agno_init_us":)" + std::to_string(last_bridge_create_profile().agno_init_us) +
-          R"(,"agno_ts_cpp_us":)" + std::to_string(last_bridge_create_profile().agno_ts_cpp_us) +
-          R"(,"agno_ts_intro_us":)" +
-          std::to_string(last_bridge_create_profile().agno_ts_intro_us) + R"(,"plugin":)" +
-          (last_bridge_create_profile().plugin ? "true" : "false") + R"(,"count_us":)" +
-          std::to_string(count_us) + R"(,"add_us":)" + std::to_string(add_us) + R"(,"name":")" +
-          topic_name + "\"");
-    }
-
-  } catch (const std::exception & e) {
-    RCLCPP_WARN(
-      logger_, "Failed to create bridge for '%s': %s. Removing invalid request ID %d.",
-      topic_name.c_str(), e.what(), qos_source_id);
-    requests.erase(qos_source_id);
-  } catch (...) {
-    RCLCPP_WARN(
-      logger_, "Unknown error creating bridge for '%s'. Removing invalid request ID %d.",
-      topic_name.c_str(), qos_source_id);
-    requests.erase(qos_source_id);
-  }
-}
-
-void BridgeManager::remove_invalid_requests(
-  const std::string & topic_name, RequestMap & request_map)
-{
-  for (auto req_it = request_map.begin(); req_it != request_map.end();) {
-    const auto target_id = req_it->first;
-    const auto & msg = req_it->second;
-
-    // Verify liveness by attempting to retrieve QoS.
-    // If the target no longer exists, an exception is thrown.
-    try {
-      if (msg.direction == BridgeDirection::ROS2_TO_AGNOCAST) {
-        get_subscriber_qos(topic_name, target_id);
-      } else {
-        get_publisher_qos(topic_name, target_id);
-      }
-      ++req_it;
-    } catch (...) {
-      req_it = request_map.erase(req_it);
-    }
   }
 }
 
@@ -950,7 +486,7 @@ long read_rss_kb()
   return resident * (sysconf(_SC_PAGESIZE) / 1024);
 }
 
-// Group mode: routes a bridge endpoint to the Agnocast endpoints of its group's QoS.
+// Routes a bridge endpoint to the Agnocast endpoints of its group's QoS.
 bool set_bridge_group_route(
   const std::string & topic_name, topic_local_id_t id, bool is_publisher, uint32_t depth,
   bool transient_local, bool reliable, bool paused, bool resume_from_next);
@@ -969,7 +505,7 @@ auto r2a_reader_callback(Relay relay)
 #endif
 }
 
-// Group mode, A2R: the QoS of the group's Agnocast publishers, which its ROS 2 writers copy.
+// A2R: the QoS of the group's Agnocast publishers, which its ROS 2 writers copy.
 rclcpp::QoS a2r_writer_qos(const std::tuple<std::string, bool, uint32_t, bool, bool> & key)
 {
   rclcpp::QoS qos{rclcpp::KeepLast(std::max<uint32_t>(std::get<2>(key), 1))};
@@ -1100,7 +636,7 @@ bool is_parameter_service(const std::string & service_name, const std::string & 
 }
 }  // namespace
 
-// Group mode: as v2.4.1's service bridges do, an endpoint-less node of the agnocast::Node's name
+// As v2.4.1's service bridges do, an endpoint-less node of the agnocast::Node's name
 // makes that node visible in the ROS 2 graph, for tools that look the node up before calling its
 // services (ros2 param).
 std::shared_ptr<rcl_node_t> BridgeManager::find_or_create_name_node(
@@ -1141,7 +677,6 @@ std::shared_ptr<rcl_node_t> BridgeManager::find_or_create_name_node(
     throw std::runtime_error("failed to create the name node: " + error);
   }
   name_nodes_[identity] = node;
-  register_shadow_rcl_node(identity, node);
   return node;
 }
 
@@ -1228,8 +763,7 @@ void BridgeManager::show_service(const BridgeMsgServicePayload & payload)
     // together with it. The service is the DDS-side part, the client's group the kmod-side one.
     // Parameter services share one server group and one client group (see param_srv_group_).
     // Each of the two has its own thread.
-    const bool shared_param_service =
-      share_param_services_ && is_parameter_service(service_name, service_type);
+    const bool shared_param_service = is_parameter_service(service_name, service_type);
     if (shared_param_service && !param_srv_group_) {
       param_srv_group_ =
         part.owner->create_callback_group(rclcpp::CallbackGroupType::MutuallyExclusive, false);
@@ -1307,14 +841,6 @@ void BridgeManager::retry_failed_services()
   for (const auto & payload : due) {
     show_service(payload);
   }
-}
-
-void BridgeManager::sync_shown_parts()
-{
-  if (!show_enabled_) {
-    return;
-  }
-  sync_shown_groups();
 }
 
 void BridgeManager::report_shown_parts(std::chrono::steady_clock::duration sync_time)
@@ -1621,7 +1147,7 @@ void BridgeManager::retire_dead_services()
   }
 }
 
-// Group mode: one set of parts per topic and QoS of the Agnocast endpoints, owned by the bridge
+// One set of parts per topic and QoS of the Agnocast endpoints, owned by the bridge
 // node. The DDS-side parts are created up front; the kmod-side ones follow the ROS 2 side.
 void BridgeManager::sync_shown_groups()
 {
