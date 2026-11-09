@@ -147,14 +147,20 @@ std::shared_ptr<rcpputils::SharedLibrary> get_typesupport_library_cached(
   static std::mutex mtx;
   static std::map<std::pair<std::string, std::string>, std::shared_ptr<rcpputils::SharedLibrary>>
     libraries;
-  const std::string package = type.substr(0, type.find('/'));
-  std::lock_guard<std::mutex> lock(mtx);
-  auto & library = libraries[{package, typesupport_identifier}];
-  if (!library) {
-    // Throws as rclcpp does for an unknown type; the entry stays empty and is tried again.
-    library = rclcpp::get_typesupport_library(type, typesupport_identifier);
+  const std::pair<std::string, std::string> key{
+    type.substr(0, type.find('/')), typesupport_identifier};
+  {
+    std::lock_guard<std::mutex> lock(mtx);
+    if (const auto it = libraries.find(key); it != libraries.end()) {
+      return it->second;
+    }
   }
-  return library;
+  // Looked up outside the lock, as it walks every AMENT_PREFIX_PATH prefix: other threads making
+  // endpoints of other packages need not wait (review R6-12). Two threads looking up the same
+  // package both load it; the first one stored is kept. Throws as rclcpp does for an unknown type.
+  auto library = rclcpp::get_typesupport_library(type, typesupport_identifier);
+  std::lock_guard<std::mutex> lock(mtx);
+  return libraries.try_emplace(key, std::move(library)).first->second;
 }
 
 }  // namespace agnocast

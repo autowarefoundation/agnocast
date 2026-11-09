@@ -456,7 +456,8 @@ union ioctl_topic_endpoints_args {
 
 #define AGNOCAST_GET_TOPIC_ENDPOINTS_CMD _IOWR(0xA6, 34, union ioctl_topic_endpoints_args)
 
-// Bridge only. Routes a bridge endpoint to one peer, and pauses or resumes a bridge subscriber.
+// Bridge only: the caller must have made the endpoint (-EPERM otherwise). Routes a bridge endpoint
+// to one peer, and pauses or resumes a bridge subscriber.
 // peer_id is the source publisher of a subscriber or the destination subscriber of a publisher, and
 // -1 removes the route. Resuming hands a transient-local subscriber the latest messages again and
 // a volatile one only what comes next, unless resume_from_next is set.
@@ -479,8 +480,9 @@ struct ioctl_set_bridge_route_args
 
 #define AGNOCAST_SET_BRIDGE_ROUTE_CMD _IOW(0xA6, 35, struct ioctl_set_bridge_route_args)
 
-// Bridge only. Changes a bridge endpoint's depth and durability in place, so that following the
-// ROS 2 side never needs the endpoint to be recreated.
+// Bridge only: the caller must have made the endpoint (-EPERM otherwise). Changes a bridge
+// endpoint's depth and durability in place, so that following the ROS 2 side never needs the
+// endpoint to be recreated.
 struct ioctl_set_bridge_qos_args
 {
   struct name_info topic_name;
@@ -517,11 +519,11 @@ int agnocast_ioctl_add_subscriber(
   union ioctl_add_subscriber_args * ioctl_ret);
 
 int agnocast_ioctl_set_bridge_route(
-  const char * topic_name, const struct ipc_namespace * ipc_ns,
+  const char * topic_name, const struct ipc_namespace * ipc_ns, const pid_t caller_pid,
   const struct ioctl_set_bridge_route_args * route_args);
 
 int agnocast_ioctl_set_bridge_qos(
-  const char * topic_name, const struct ipc_namespace * ipc_ns,
+  const char * topic_name, const struct ipc_namespace * ipc_ns, const pid_t caller_pid,
   const struct ioctl_set_bridge_qos_args * qos_args);
 
 int agnocast_ioctl_get_topic_endpoints(

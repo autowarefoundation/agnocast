@@ -22,13 +22,12 @@ constexpr const char * NAMESAKE_SERVICE = "/agnocast_collect_test/namesake_servi
 
 // Graph updates are asynchronous. Other nodes may share the ROS domain, so the tests below only
 // ever assert on the service names they own.
-std::set<std::string> collect_until_visible(
-  rclcpp::Node * container, const std::string & service, bool clients)
+std::set<std::string> collect_until_visible(rclcpp::Node * container, const std::string & service)
 {
   const auto deadline = std::chrono::steady_clock::now() + 10s;
 
   while (true) {
-    auto names = agnocast::collect_external_ros2_service_names(container, clients);
+    auto names = agnocast::collect_external_ros2_service_names(container);
     if (names.count(service) > 0 || std::chrono::steady_clock::now() >= deadline) {
       return names;
     }
@@ -57,38 +56,12 @@ protected:
   rclcpp::Node::SharedPtr peer_;
 };
 
-TEST_F(CollectExternalRos2ServiceNamesTest, skips_a_client_held_by_the_given_node)
-{
-  // The peer's client is the synchronization point: once it shows up, discovery has run, so the
-  // container's own client being absent is a real exclusion rather than a not-yet-discovered one.
-  auto peer_client = peer_->create_client<rcl_interfaces::srv::GetParameters>(PEER_SERVICE);
-  auto own_client = container_->create_client<rcl_interfaces::srv::GetParameters>(OWN_SERVICE);
-
-  const auto names = collect_until_visible(container_.get(), PEER_SERVICE, true);
-
-  ASSERT_EQ(names.count(PEER_SERVICE), 1U);
-  EXPECT_EQ(names.count(OWN_SERVICE), 0U);
-}
-
-TEST_F(
-  CollectExternalRos2ServiceNamesTest, reports_a_client_held_by_a_namesake_in_another_namespace)
-{
-  auto namesake = std::make_shared<rclcpp::Node>(
-    "agnocast_collect_test_container", "/agnocast_collect_test_other");
-  auto namesake_client =
-    namesake->create_client<rcl_interfaces::srv::GetParameters>(NAMESAKE_SERVICE);
-
-  EXPECT_EQ(
-    collect_until_visible(container_.get(), NAMESAKE_SERVICE, true).count(NAMESAKE_SERVICE), 1U);
-}
-
 TEST_F(CollectExternalRos2ServiceNamesTest, returns_empty_for_a_null_node)
 {
-  EXPECT_TRUE(agnocast::collect_external_ros2_service_names(nullptr, true).empty());
-  EXPECT_TRUE(agnocast::collect_external_ros2_service_names(nullptr, false).empty());
+  EXPECT_TRUE(agnocast::collect_external_ros2_service_names(nullptr).empty());
 }
 
-// The same for the servers, which the A2R services are shown against (review R1-8).
+// The A2R services are shown against the ROS 2 servers (review R1-8).
 void answer(
   const std::shared_ptr<rcl_interfaces::srv::GetParameters::Request>,
   std::shared_ptr<rcl_interfaces::srv::GetParameters::Response>)
@@ -102,7 +75,7 @@ TEST_F(CollectExternalRos2ServiceNamesTest, skips_a_service_served_by_the_given_
   auto own_service =
     container_->create_service<rcl_interfaces::srv::GetParameters>(OWN_SERVICE, answer);
 
-  const auto names = collect_until_visible(container_.get(), PEER_SERVICE, false);
+  const auto names = collect_until_visible(container_.get(), PEER_SERVICE);
 
   ASSERT_EQ(names.count(PEER_SERVICE), 1U);
   EXPECT_EQ(names.count(OWN_SERVICE), 0U);
@@ -116,8 +89,7 @@ TEST_F(
   auto namesake_service =
     namesake->create_service<rcl_interfaces::srv::GetParameters>(NAMESAKE_SERVICE, answer);
 
-  EXPECT_EQ(
-    collect_until_visible(container_.get(), NAMESAKE_SERVICE, false).count(NAMESAKE_SERVICE), 1U);
+  EXPECT_EQ(collect_until_visible(container_.get(), NAMESAKE_SERVICE).count(NAMESAKE_SERVICE), 1U);
 }
 
 }  // namespace

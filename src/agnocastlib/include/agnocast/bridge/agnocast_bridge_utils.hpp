@@ -46,24 +46,20 @@ void bridge_profile_write(const std::string & json_line);
 
 struct SubscriberCountResult
 {
-  int count;          // -1 on error
-  bool bridge_exist;  // true if A2R bridge exists
+  int count;  // -1 on error
 };
 
 struct PublisherCountResult
 {
-  int count;          // -1 on error
-  bool bridge_exist;  // true if R2A bridge exists
+  int count;  // -1 on error
 };
 
 BridgeMode get_bridge_mode();
 std::string get_bridge_node_name(uint64_t self_ipc_ns_inode);
 PublisherCountResult get_agnocast_publisher_count(const std::string & topic_name);
 SubscriberCountResult get_agnocast_subscriber_count(const std::string & topic_name);
-// The service names that ROS 2 nodes other than `node` serve, or call with `clients` (review R1-8).
-std::set<std::string> collect_external_ros2_service_names(rclcpp::Node * node, bool clients);
-rclcpp::QoS get_service_qos(const std::string & service_name);
-bool is_agnocast_service_alive(const std::string & service_name, std::string & reason);
+// The service names that ROS 2 nodes other than `node` serve (review R1-8).
+std::set<std::string> collect_external_ros2_service_names(rclcpp::Node * node);
 std::pair<std::string, std::string> split_full_node_name(const std::string & fqn);
 
 void register_service_bridge(

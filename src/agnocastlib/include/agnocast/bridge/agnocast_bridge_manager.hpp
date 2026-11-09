@@ -239,19 +239,17 @@ private:
   void stop_param_groups();
   rclcpp::CallbackGroup::SharedPtr create_relay_group();
   void attach_relay_group(const rclcpp::CallbackGroup::SharedPtr & group);
-  void detach_relay_group(const rclcpp::CallbackGroup::SharedPtr & group);
+  void stop_group(const rclcpp::CallbackGroup::SharedPtr & group);
   void show_service(const BridgeMsgServicePayload & payload);
   void show_a2r_client(const BridgeMsgServicePayload & payload);
   void show_a2r_client(const std::string & service_name, const std::string & service_type);
   void sync_a2r_services();
-  void drop_part_group(rclcpp::CallbackGroup::SharedPtr & group);
   void drop_a2r_server(ShownA2RService & part);
   std::shared_ptr<rcl_node_t> find_or_create_name_node(
     const std::pair<std::string, std::string> & identity);
   rclcpp::CallbackGroup::SharedPtr create_shown_part_group(
     const std::shared_ptr<rclcpp::Node> & owner);
   void attach_shown_part_group(const ShownPart & part);
-  void detach_shown_part_group(const ShownPart & part);
   void report_shown_parts(std::chrono::steady_clock::duration sync_time);
 
   void start_ros_execution();

@@ -616,14 +616,6 @@ void BridgeManager::attach_shown_part_group(const ShownPart & part)
   }
 }
 
-void BridgeManager::detach_shown_part_group(const ShownPart & part)
-{
-  if (part.group) {
-    executor_->remove_callback_group(part.group);
-    executor_->stop_callback_group(part.group);
-  }
-}
-
 namespace
 {
 // The six services every node starts for its parameters, told apart by both name and type.
@@ -747,9 +739,9 @@ bool BridgeManager::note_failure(RetryState & state, const std::string & error)
 }
 
 // The service's Agnocast servers other than the bridge's own (its A2R server), read from the kernel
-// module's endpoint list of the request topic, with the QoS of the first. The upstream
-// is_agnocast_service_alive() and get_service_qos() count the bridge's server too, so a real server
-// arriving while the A2R server is still attached would read as dead (review R5-11).
+// module's endpoint list of the request topic, with the QoS of the first. Counting the bridge's
+// server too, a real server arriving while the A2R server is still attached would read as dead
+// (review R5-11).
 namespace
 {
 std::optional<rclcpp::QoS> agnocast_service_server_qos(const std::string & service_name)
@@ -793,6 +785,9 @@ void BridgeManager::show_service(const BridgeMsgServicePayload & payload)
   }
 
   const int64_t start_ns = bridge_profile_enabled() ? bridge_profile_now_ns() : 0;
+  // The groups added to the executor so far, taken off again if a later step throws (review R6-15).
+  rclcpp::CallbackGroup::SharedPtr added_group;
+  rclcpp::CallbackGroup::SharedPtr added_relay_group;
   try {
     inject_test_failure("service");
     ShownPart part;
@@ -833,10 +828,16 @@ void BridgeManager::show_service(const BridgeMsgServicePayload & payload)
     if (!shared_param_service) {
       set_bridge_direction(part.group, true);
       executor_->add_callback_group(part.group, part.owner->get_node_base_interface());
+      added_group = part.group;
       set_bridge_direction(part.relay_group, true);
+      inject_test_failure("service_relay_group");
       executor_->add_callback_group(part.relay_group, part.owner->get_node_base_interface());
+      added_relay_group = part.relay_group;
     }
     shown_services_.emplace(service_name, std::move(part));
+    // From here the groups are the shown part's, dropped with it.
+    added_group.reset();
+    added_relay_group.reset();
     if (shared_param_service) {
       // Attached once a part exists, so after it is in shown_services_ (review R1-2, R3-1): CIE
       // picks the executor kind from the contents.
@@ -865,6 +866,8 @@ void BridgeManager::show_service(const BridgeMsgServicePayload & payload)
                   service_name + "\"");
     }
   } catch (const std::exception & e) {
+    stop_group(added_relay_group);
+    stop_group(added_group);
     auto & failed = failed_services_[service_name];
     failed.payload = payload;
     if (note_failure(failed.retry, e.what())) {
@@ -974,25 +977,17 @@ void BridgeManager::attach_relay_group(const rclcpp::CallbackGroup::SharedPtr & 
   executor_->add_callback_group(group, container_node_->get_node_base_interface());
 }
 
-// Stops the group's thread before the parts in it are dropped.
-void BridgeManager::detach_relay_group(const rclcpp::CallbackGroup::SharedPtr & group)
+// Takes a part's group off the executor and stops its thread, before the parts in it are dropped.
+// The shared parameter groups are left alone: stop_param_groups() stops them for all their parts.
+// The one place that does this, as CIE exits the process for a group it does not have (review
+// R6-14).
+void BridgeManager::stop_group(const rclcpp::CallbackGroup::SharedPtr & group)
 {
-  if (!group || group == param_client_group_) {
+  if (!group || group == param_srv_group_ || group == param_client_group_) {
     return;
   }
   executor_->remove_callback_group(group);
   executor_->stop_callback_group(group);
-}
-
-// Stops the group's own thread before the part in it is dropped (the parts here never share one).
-void BridgeManager::drop_part_group(rclcpp::CallbackGroup::SharedPtr & group)
-{
-  if (!group) {
-    return;
-  }
-  executor_->remove_callback_group(group);
-  executor_->stop_callback_group(group);
-  group.reset();
 }
 
 void BridgeManager::show_a2r_client(const BridgeMsgServicePayload & payload)
@@ -1067,7 +1062,7 @@ void BridgeManager::sync_a2r_services()
   if (shown_a2r_services_.empty()) {
     return;
   }
-  const auto ros2_services = collect_external_ros2_service_names(container_node_.get(), false);
+  const auto ros2_services = collect_external_ros2_service_names(container_node_.get());
   for (auto it = shown_a2r_services_.begin(); it != shown_a2r_services_.end();) {
     const std::string & service_name = it->first;
     auto & part = it->second;
@@ -1082,8 +1077,8 @@ void BridgeManager::sync_a2r_services()
       RCLCPP_INFO(
         logger_, "A2R shown: dropping '%s' (Agnocast clients %d, Agnocast services %d)",
         service_name.c_str(), clients.count, servers.count);
-      drop_part_group(part.server_group);  // The Agnocast service holds the ROS 2 client.
-      drop_part_group(part.client_group);
+      stop_group(part.server_group);  // The Agnocast service holds the ROS 2 client.
+      stop_group(part.client_group);
       drop_a2r_server(part);
       part.ros_client.reset();
       it = shown_a2r_services_.erase(it);
@@ -1117,7 +1112,8 @@ void BridgeManager::sync_a2r_services()
     }
     if (!ros2_service && part.server) {
       RCLCPP_INFO(logger_, "A2R shown: ROS 2 service of '%s' gone", service_name.c_str());
-      drop_part_group(part.server_group);
+      stop_group(part.server_group);
+      part.server_group.reset();
       drop_a2r_server(part);
     }
     ++it;
@@ -1187,9 +1183,8 @@ std::map<std::string, BridgeManager::ShownPart>::iterator BridgeManager::drop_sh
     }
     return shown_services_.erase(it);
   }
-  executor_->remove_callback_group(part.group);
-  executor_->stop_callback_group(part.group);
-  detach_relay_group(part.relay_group);
+  stop_group(part.group);
+  stop_group(part.relay_group);
   return shown_services_.erase(it);
 }
 
@@ -1395,6 +1390,10 @@ void BridgeManager::sync_shown_groups()
       std::this_thread::sleep_for(std::chrono::milliseconds(test_pub_writers_delay_ms_));
     }
     for (const auto & [key, ids] : publisher_ids) {
+      // A group left out of `seen` (its type changed) is dropped below (review R6-7).
+      if (seen.count(key) == 0) {
+        continue;
+      }
       const auto it = shown_groups_.find(key);
       if (it != shown_groups_.end() && it->second.pub_writers) {
         sync_pub_writers(key, it->second, ids, endpoints_listed_at, generation);
@@ -1408,8 +1407,8 @@ void BridgeManager::sync_shown_groups()
       continue;
     }
     auto & part = it->second;
-    detach_relay_group(part.relay_group);
-    detach_shown_part_group(part);
+    stop_group(part.relay_group);
+    stop_group(part.group);
     it = shown_groups_.erase(it);
   }
 
@@ -1436,7 +1435,8 @@ void BridgeManager::sync_shown_groups()
     bool retrying = false;
     for (; it != shown_groups_.end() && std::get<0>(it->first) == topic_name; ++it) {
       keys.push_back(it->first);
-      retrying |= due(it->second.relay_retry) || due(it->second.pub_writer_retry);
+      // The writers' retry is sync_pub_writers()'s, run every sync (review R6-11).
+      retrying |= due(it->second.relay_retry);
     }
     const auto pending = relay_pending_topics_.find(topic_name);
     const bool pending_due = pending != relay_pending_topics_.end() && retry_due(pending->second);
@@ -1521,9 +1521,9 @@ void BridgeManager::sync_pub_writers(
         topic_name.c_str());
     }
   }
-  if (!retry_due(part.pub_writer_retry)) {
-    return;
-  }
+  // The wait between retries holds back only the making of writers: the writers of gone publishers
+  // are dropped every sync (review R6-4).
+  const bool make_due = retry_due(part.pub_writer_retry);
   std::vector<topic_local_id_t> missing;
   {
     std::lock_guard<std::mutex> lock(table.mtx);
@@ -1546,10 +1546,13 @@ void BridgeManager::sync_pub_writers(
       it = entries.erase(it);
     }
     for (const auto id : publisher_ids) {
-      if (entries.count(id) == 0) {
+      if (make_due && entries.count(id) == 0) {
         missing.push_back(id);
       }
     }
+  }
+  if (!make_due) {
+    return;
   }
   // Made outside the lock, which the relays take (review R3-4); one a relay made meanwhile stays.
   for (const auto id : missing) {
@@ -1775,7 +1778,7 @@ bool BridgeManager::sync_group_relays(
     // and made again when one comes: the new one takes the latest messages, so a transient-local
     // reader that comes later also gets what was published meanwhile.
     if (external_subs == 0) {
-      detach_relay_group(part.relay_group);
+      stop_group(part.relay_group);
       part.relay_group.reset();
       part.receiver.reset();
       profile_event("relay", R"("state":"dropped","name":")" + topic_name + "\"");

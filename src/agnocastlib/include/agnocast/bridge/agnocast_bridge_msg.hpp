@@ -9,7 +9,6 @@ namespace agnocast
 {
 
 inline constexpr size_t SERVICE_NAME_BUFFER_SIZE = 256;
-inline constexpr size_t MESSAGE_TYPE_BUFFER_SIZE = 256;
 inline constexpr size_t SERVICE_TYPE_BUFFER_SIZE = 256;
 
 enum class BridgeDirection : uint32_t { ROS2_TO_AGNOCAST = 0, AGNOCAST_TO_ROS2 = 1 };

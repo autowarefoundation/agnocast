@@ -10,6 +10,7 @@
 #include <sys/eventfd.h>
 #include <unistd.h>
 
+#include <atomic>
 #include <cstdlib>
 #include <cstring>
 #include <mutex>
@@ -32,6 +33,9 @@ class BlockingDedicatedAgnocastExecutor : public SingleThreadedAgnocastExecutor
   // -1 when it could not be made: then this child wakes every timeout_ms_, as the base class does.
   const int wake_fd_;
   rclcpp::CallbackGroup::SharedPtr group_;
+  // Set by request_stop(). spin() sets `spinning` on entry, so a cancel() that lands after the
+  // thread is spawned but before spin() starts would be undone; this flag is not (review R6-1).
+  std::atomic<bool> stop_requested_{false};
 
   static int make_wake_fd(const EpollManager & epoll_manager)
   {
@@ -107,6 +111,13 @@ public:
     dedicate_to_callback_group(group, node);
   }
 
+  void request_stop()
+  {
+    stop_requested_.store(true);
+    cancel();
+    wake();
+  }
+
   void wake() const
   {
     if (wake_fd_ == -1) {
@@ -130,7 +141,7 @@ public:
 
     RCPPUTILS_SCOPE_EXIT(this->spinning.store(false););
 
-    while (rclcpp::ok(this->context_) && spinning.load()) {
+    while (rclcpp::ok(this->context_) && spinning.load() && !stop_requested_.load()) {
       if (epoll_update_tracker_.take_update_request()) {
         prepare_epoll();
       }
@@ -152,10 +163,11 @@ public:
 // rclcpp::Executor::cancel() is not virtual, so a blocking child is woken here.
 void cancel_child(const std::shared_ptr<rclcpp::Executor> & executor)
 {
-  executor->cancel();
   if (auto blocking = std::dynamic_pointer_cast<BlockingDedicatedAgnocastExecutor>(executor)) {
-    blocking->wake();
+    blocking->request_stop();
+    return;
   }
+  executor->cancel();
 }
 
 // AGNOCAST_BRIDGE_TEST_NO_IDLE_BLOCK=1 gives the bridge the timed child back, for comparison.

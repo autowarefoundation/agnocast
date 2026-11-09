@@ -28,8 +28,6 @@ namespace agnocast
 
 {
 
-static constexpr size_t DEFAULT_QOS_DEPTH = 10;
-
 inline void send_service_bridge_registration_by_type_name(
   const std::string & service_type_name, const std::string & service_name,
   BridgeDirection direction,

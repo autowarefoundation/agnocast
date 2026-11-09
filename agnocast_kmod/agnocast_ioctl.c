@@ -457,13 +457,14 @@ static int insert_subscriber_info(
       new_id, subscriber_pid, node_name, wrapper->key, __func__);
   }
 
-  // Check if the topic has any volatile publishers.
-  if (qos_is_transient_local) {
+  // Check if the topic has any volatile publishers. The bridge's parts are left out: they are
+  // routed by QoS, so a transient-local one never meets a volatile one.
+  if (qos_is_transient_local && !is_bridge) {
     struct publisher_info * pub_info;
     int bkt_pub_info;
     hash_for_each(wrapper->topic->pub_info_htable, bkt_pub_info, pub_info, node)
     {
-      if (!pub_info->qos_is_transient_local) {
+      if (!pub_info->qos_is_transient_local && !pub_info->is_bridge) {
         dev_warn(
           agnocast_device,
           "Incompatible QoS is set for the topic (topic_name=%s): subscriber is transient local "
@@ -578,13 +579,13 @@ static int insert_publisher_info(
       new_id, publisher_pid, node_name, wrapper->key, __func__);
   }
 
-  // Check if the topic has any transient local subscribers.
-  if (!qos_is_transient_local) {
+  // Check if the topic has any transient local subscribers (the bridge's parts left out, as above).
+  if (!qos_is_transient_local && !is_bridge) {
     struct subscriber_info * sub_info;
     int bkt_sub_info;
     hash_for_each(wrapper->topic->sub_info_htable, bkt_sub_info, sub_info, node)
     {
-      if (sub_info->qos_is_transient_local) {
+      if (sub_info->qos_is_transient_local && !sub_info->is_bridge) {
         dev_warn(
           agnocast_device,
           "Incompatible QoS is set for the topic (topic_name=%s): publisher is volatile "
@@ -2166,7 +2167,7 @@ int agnocast_ioctl_get_topic_publisher_info(
 // Takes global_htables_rwsem for write: the change reaches the notify lists, which only global
 // write may rebuild.
 int agnocast_ioctl_set_bridge_route(
-  const char * topic_name, const struct ipc_namespace * ipc_ns,
+  const char * topic_name, const struct ipc_namespace * ipc_ns, const pid_t caller_pid,
   const struct ioctl_set_bridge_route_args * route_args)
 {
   int ret = 0;
@@ -2185,6 +2186,10 @@ int agnocast_ioctl_set_bridge_route(
       ret = -EINVAL;
       goto unlock;
     }
+    if (pub_info->pid != caller_pid) {
+      ret = -EPERM;
+      goto unlock;
+    }
     pub_info->destination_subscriber_id = route_args->peer_id;
     pub_info->route_by_qos = route_args->by_qos;
     pub_info->route_qos_is_transient_local = route_args->qos_is_transient_local;
@@ -2195,6 +2200,10 @@ int agnocast_ioctl_set_bridge_route(
     struct subscriber_info * sub_info = find_subscriber_info(wrapper, route_args->id);
     if (!sub_info || !sub_info->is_bridge) {
       ret = -EINVAL;
+      goto unlock;
+    }
+    if (sub_info->pid != caller_pid) {
+      ret = -EPERM;
       goto unlock;
     }
     const bool resuming = sub_info->paused && !route_args->paused;
@@ -2221,7 +2230,7 @@ unlock:
 // Takes global_htables_rwsem for write, as a route change does. A publisher whose depth shrinks
 // releases the excess on its next publish, as any publisher over its depth does.
 int agnocast_ioctl_set_bridge_qos(
-  const char * topic_name, const struct ipc_namespace * ipc_ns,
+  const char * topic_name, const struct ipc_namespace * ipc_ns, const pid_t caller_pid,
   const struct ioctl_set_bridge_qos_args * qos_args)
 {
   int ret = 0;
@@ -2242,12 +2251,20 @@ int agnocast_ioctl_set_bridge_qos(
       ret = -EINVAL;
       goto unlock;
     }
+    if (pub_info->pid != caller_pid) {
+      ret = -EPERM;
+      goto unlock;
+    }
     pub_info->qos_depth = qos_args->qos_depth;
     pub_info->qos_is_transient_local = qos_args->qos_is_transient_local;
   } else {
     struct subscriber_info * sub_info = find_subscriber_info(wrapper, qos_args->id);
     if (!sub_info || !sub_info->is_bridge) {
       ret = -EINVAL;
+      goto unlock;
+    }
+    if (sub_info->pid != caller_pid) {
+      ret = -EPERM;
       goto unlock;
     }
     sub_info->qos_depth = qos_args->qos_depth;
@@ -3697,7 +3714,7 @@ static long set_bridge_route_cmd(struct ioctl_set_bridge_route_args __user * arg
   long ret = copy_name_from_user(topic_name_buf, sizeof(topic_name_buf), &route_args.topic_name);
   if (ret) return ret;
 
-  return agnocast_ioctl_set_bridge_route(topic_name_buf, ipc_ns, &route_args);
+  return agnocast_ioctl_set_bridge_route(topic_name_buf, ipc_ns, current->tgid, &route_args);
 }
 
 static long set_bridge_qos_cmd(struct ioctl_set_bridge_qos_args __user * arg)
@@ -3711,7 +3728,7 @@ static long set_bridge_qos_cmd(struct ioctl_set_bridge_qos_args __user * arg)
   long ret = copy_name_from_user(topic_name_buf, sizeof(topic_name_buf), &qos_args.topic_name);
   if (ret) return ret;
 
-  return agnocast_ioctl_set_bridge_qos(topic_name_buf, ipc_ns, &qos_args);
+  return agnocast_ioctl_set_bridge_qos(topic_name_buf, ipc_ns, current->tgid, &qos_args);
 }
 
 static long get_topic_endpoints_cmd(union ioctl_topic_endpoints_args __user * arg)

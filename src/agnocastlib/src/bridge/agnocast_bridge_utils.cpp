@@ -163,13 +163,13 @@ SubscriberCountResult get_agnocast_subscriber_count(const std::string & topic_na
   args.topic_name = {topic_name.c_str(), topic_name.size()};
   if (ioctl(agnocast_fd, AGNOCAST_GET_SUBSCRIBER_NUM_CMD, &args) < 0) {
     RCLCPP_ERROR(logger, "AGNOCAST_GET_SUBSCRIBER_NUM_CMD failed: %s", strerror(errno));
-    return {-1, false};
+    return {-1};
   }
 
   const int total_subs =
     static_cast<int>(args.ret_other_process_subscriber_num + args.ret_same_process_subscriber_num);
 
-  return {total_subs, args.ret_a2r_bridge_exist};
+  return {total_subs};
 }
 
 PublisherCountResult get_agnocast_publisher_count(const std::string & topic_name)
@@ -178,15 +178,15 @@ PublisherCountResult get_agnocast_publisher_count(const std::string & topic_name
   args.topic_name = {topic_name.c_str(), topic_name.size()};
   if (ioctl(agnocast_fd, AGNOCAST_GET_PUBLISHER_NUM_CMD, &args) < 0) {
     RCLCPP_ERROR(logger, "AGNOCAST_GET_PUBLISHER_NUM_CMD failed: %s", strerror(errno));
-    return {-1, false};
+    return {-1};
   }
 
   const int total_pubs = static_cast<int>(args.ret_publisher_num);
 
-  return {total_pubs, args.ret_r2a_bridge_exist};
+  return {total_pubs};
 }
 
-std::set<std::string> collect_external_ros2_service_names(rclcpp::Node * node, bool clients)
+std::set<std::string> collect_external_ros2_service_names(rclcpp::Node * node)
 {
   std::set<std::string> service_names;
   if (node == nullptr) {
@@ -207,8 +207,7 @@ std::set<std::string> collect_external_ros2_service_names(rclcpp::Node * node, b
 
     // The node may have left the graph since get_node_names().
     try {
-      const auto entries = clients ? graph->get_client_names_and_types_by_node(name, ns)
-                                   : graph->get_service_names_and_types_by_node(name, ns);
+      const auto entries = graph->get_service_names_and_types_by_node(name, ns);
       for (const auto & entry : entries) {
         service_names.insert(entry.first);
       }
@@ -218,57 +217,6 @@ std::set<std::string> collect_external_ros2_service_names(rclcpp::Node * node, b
   }
 
   return service_names;
-}
-
-rclcpp::QoS get_service_qos(const std::string & service_name)
-{
-  const std::string request_topic_name = create_service_request_topic_name(service_name);
-
-  auto topic_info_buffer = std::make_unique<std::array<topic_info_ret, 1>>();
-  ioctl_topic_info_args topic_info_args = {};
-  topic_info_args.topic_name = {request_topic_name.c_str(), request_topic_name.size()};
-  topic_info_args.topic_info_ret_buffer_addr =
-    reinterpret_cast<uint64_t>(topic_info_buffer->data());
-  topic_info_args.topic_info_ret_buffer_size = 1;
-  topic_info_args.domain_id = get_ros_domain_id();
-
-  if (ioctl(agnocast_fd, AGNOCAST_GET_TOPIC_SUBSCRIBER_INFO_CMD, &topic_info_args) < 0) {
-    if (errno == ENOBUFS) {
-      throw std::runtime_error("Multiple target agnocast services found");
-    }
-    throw std::runtime_error(
-      "Failed to fetch target service information from agnocast kernel module");
-  }
-
-  if (topic_info_args.ret_topic_info_ret_num <= 0) {
-    throw std::runtime_error("No target agnocast service found");
-  }
-
-  const topic_info_ret & info = (*topic_info_buffer)[0];
-
-  // We know the durability policy is set to Volatile because this is a service.
-  rclcpp::QoS qos = rclcpp::QoS(info.qos_depth)
-                      .durability(rclcpp::DurabilityPolicy::Volatile)
-                      .reliability(
-                        info.qos_is_reliable ? rclcpp::ReliabilityPolicy::Reliable
-                                             : rclcpp::ReliabilityPolicy::BestEffort);
-  return qos;
-}
-
-bool is_agnocast_service_alive(const std::string & service_name, std::string & reason)
-{
-  // TODO(bdm-k): Add a dedicated service-liveness ioctl so we can validate target service state
-  // directly without using get_service_qos() as a probe.
-  try {
-    (void)get_service_qos(service_name);
-    return true;
-  } catch (const std::exception & e) {
-    reason = e.what();
-    return false;
-  } catch (...) {
-    reason = "Unknown error";
-    return false;
-  }
 }
 
 std::pair<std::string, std::string> split_full_node_name(const std::string & fqn)
