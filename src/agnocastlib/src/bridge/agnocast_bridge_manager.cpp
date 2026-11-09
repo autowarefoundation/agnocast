@@ -763,6 +763,12 @@ std::optional<rclcpp::QoS> agnocast_service_server_qos(const std::string & servi
   }
   return std::nullopt;
 }
+// Whether the service has an Agnocast server other than the bridge's own: the kernel module counts
+// the bridge's subscribers apart. A failed ask reads as alive, keeping what is shown (review R7-14).
+bool agnocast_service_alive(const std::string & service_name)
+{
+  return get_agnocast_subscriber_count(create_service_request_topic_name(service_name)) != 0;
+}
 }  // namespace
 
 void BridgeManager::show_service(const BridgeMsgServicePayload & payload)
@@ -788,9 +794,11 @@ void BridgeManager::show_service(const BridgeMsgServicePayload & payload)
   // The groups added to the executor so far, taken off again if a later step throws (review R6-15).
   rclcpp::CallbackGroup::SharedPtr added_group;
   rclcpp::CallbackGroup::SharedPtr added_relay_group;
+  // Outside the try, so that on a throw its groups are stopped (in the catch) before its entities
+  // are dropped (review R7-4).
+  ShownPart part;
   try {
     inject_test_failure("service");
-    ShownPart part;
     part.owner = container_node_;
     if (payload.create_shadow_node) {
       part.name_node = find_or_create_name_node(
@@ -882,7 +890,7 @@ void BridgeManager::retry_failed_services()
 {
   std::vector<BridgeMsgServicePayload> due;
   for (auto it = failed_services_.begin(); it != failed_services_.end();) {
-    if (shown_services_.count(it->first) > 0 || !agnocast_service_server_qos(it->first)) {
+    if (shown_services_.count(it->first) > 0 || !agnocast_service_alive(it->first)) {
       it = failed_services_.erase(it);
       continue;
     }
@@ -1001,8 +1009,16 @@ void BridgeManager::show_a2r_client(const BridgeMsgServicePayload & payload)
 void BridgeManager::show_a2r_client(
   const std::string & service_name, const std::string & service_type)
 {
-  if (shown_a2r_services_.count(service_name) > 0) {
-    return;
+  if (const auto shown = shown_a2r_services_.find(service_name);
+      shown != shown_a2r_services_.end()) {
+    if (shown->second.type == service_type) {
+      return;
+    }
+    // The name came back with another type: its parts would relay with the old one (review R7-3).
+    RCLCPP_INFO(
+      logger_, "A2R service '%s' is now %s (was %s); showing it again", service_name.c_str(),
+      service_type.c_str(), shown->second.type.c_str());
+    drop_shown_a2r_service(shown);
   }
   const auto failed = failed_a2r_clients_.find(service_name);
   if (failed != failed_a2r_clients_.end() && !retry_due(failed->second)) {
@@ -1011,7 +1027,7 @@ void BridgeManager::show_a2r_client(
   // With an Agnocast service the name is served inside Agnocast (and shown to ROS 2 as R2A).
   const auto servers =
     get_agnocast_subscriber_count(create_service_request_topic_name(service_name));
-  if (servers.count != 0) {
+  if (servers != 0) {
     return;
   }
   try {
@@ -1049,12 +1065,12 @@ void BridgeManager::sync_a2r_services()
     }
     const std::string request_topic = create_service_request_topic_name(it->first);
     const auto clients = get_agnocast_publisher_count(request_topic);
-    if (clients.count == 0) {
+    if (clients == 0) {
       failed_a2r_clients_.erase(it->first);
       it = a2r_client_types_.erase(it);
       continue;
     }
-    if (clients.count > 0) {
+    if (clients > 0) {
       show_a2r_client(it->first, it->second);  // Checks the Agnocast services itself.
     }
     ++it;
@@ -1069,19 +1085,15 @@ void BridgeManager::sync_a2r_services()
     const std::string request_topic = create_service_request_topic_name(service_name);
     const auto clients = get_agnocast_publisher_count(request_topic);
     const auto servers = get_agnocast_subscriber_count(request_topic);
-    if (clients.count < 0 || servers.count < 0) {
+    if (clients < 0 || servers < 0) {
       ++it;  // Could not ask the kmod; keep the part as it is until the next tick.
       continue;
     }
-    if (clients.count == 0 || servers.count > 0) {
+    if (clients == 0 || servers > 0) {
       RCLCPP_INFO(
         logger_, "A2R shown: dropping '%s' (Agnocast clients %d, Agnocast services %d)",
-        service_name.c_str(), clients.count, servers.count);
-      stop_group(part.server_group);  // The Agnocast service holds the ROS 2 client.
-      stop_group(part.client_group);
-      drop_a2r_server(part);
-      part.ros_client.reset();
-      it = shown_a2r_services_.erase(it);
+        service_name.c_str(), clients, servers);
+      it = drop_shown_a2r_service(it);
       continue;
     }
     const bool ros2_service = ros2_services.count(service_name) > 0;
@@ -1118,6 +1130,17 @@ void BridgeManager::sync_a2r_services()
     }
     ++it;
   }
+}
+
+std::map<std::string, BridgeManager::ShownA2RService>::iterator
+BridgeManager::drop_shown_a2r_service(std::map<std::string, ShownA2RService>::iterator it)
+{
+  auto & part = it->second;
+  stop_group(part.server_group);  // The Agnocast service holds the ROS 2 client.
+  stop_group(part.client_group);
+  drop_a2r_server(part);
+  part.ros_client.reset();
+  return shown_a2r_services_.erase(it);
 }
 
 // A request the ROS 2 client still waits a response for holds the Agnocast service through its
@@ -1192,7 +1215,7 @@ void BridgeManager::retire_dead_services()
 {
   bool param_groups_stopped = false;
   for (auto it = shown_services_.begin(); it != shown_services_.end();) {
-    if (agnocast_service_server_qos(it->first)) {
+    if (agnocast_service_alive(it->first)) {
       ++it;
       continue;
     }
@@ -1304,9 +1327,12 @@ void BridgeManager::sync_shown_groups()
 
       const auto & [topic_name, is_publisher, depth, transient_local, reliable] = key;
       const int64_t part_start_ns = bridge_profile_enabled() ? bridge_profile_now_ns() : 0;
+      // Outside the try, as in show_service(): on a throw after the group is attached, its thread
+      // is stopped before the part is dropped (review R7-4).
+      ShownPart part;
+      rclcpp::CallbackGroup::SharedPtr attached_group;
       try {
         inject_test_failure("group");
-        ShownPart part;
         part.owner = container_node_;
         part.type_name = type_name;
         part.qos_depth = depth;
@@ -1358,8 +1384,10 @@ void BridgeManager::sync_shown_groups()
             }),
             options);
           attach_shown_part_group(part);
+          attached_group = part.group;
         }
         shown_groups_.emplace(key, std::move(part));
+        attached_group.reset();  // From here the group is the shown part's, dropped with it.
         new_topics.insert(topic_name);
         created++;
         if (failed != failed_groups_.end()) {
@@ -1377,6 +1405,7 @@ void BridgeManager::sync_shown_groups()
                       R"(,"name":")" + topic_name + R"(","type":")" + type_name + "\"");
         }
       } catch (const std::exception & e) {
+        stop_group(attached_group);
         if (note_failure(failed_groups_[key], e.what())) {
           RCLCPP_WARN(
             logger_, "Failed to show the %s group of '%s' (type '%s', depth %u): %s",

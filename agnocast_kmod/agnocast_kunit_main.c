@@ -5,6 +5,7 @@
 #include "agnocast_kunit/agnocast_kunit_add_process.h"
 #include "agnocast_kunit/agnocast_kunit_add_publisher.h"
 #include "agnocast_kunit/agnocast_kunit_add_subscriber.h"
+#include "agnocast_kunit/agnocast_kunit_bridge_route.h"
 #include "agnocast_kunit/agnocast_kunit_bridge_shutdown.h"
 #include "agnocast_kunit/agnocast_kunit_check_and_request_bridge_shutdown.h"
 #include "agnocast_kunit/agnocast_kunit_discovery_agent.h"
@@ -59,6 +60,7 @@ struct kunit_case agnocast_test_cases[] = {
   TEST_CASES_ADD_BRIDGE,
   TEST_CASES_REMOVE_BRIDGE,
   TEST_CASES_DOMAIN_BRIDGE,
+  TEST_CASES_BRIDGE_ROUTE,
   TEST_CASES_ADD_DOMAIN_BRIDGE_PREFIX,
   TEST_CASES_SET_ROS2_SUBSCRIBER_NUM,
   TEST_CASES_SET_ROS2_PUBLISHER_NUM,

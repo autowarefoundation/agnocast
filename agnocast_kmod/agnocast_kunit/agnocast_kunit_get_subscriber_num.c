@@ -171,23 +171,16 @@ void test_case_get_subscriber_num_include_ros2(struct kunit * test)
   KUNIT_EXPECT_EQ(test, subscriber_num_args.ret_ros2_subscriber_num, 3);
 }
 
-void test_case_get_subscriber_num_bridge_exist(struct kunit * test)
+void test_case_get_subscriber_num_bridge_counted_apart(struct kunit * test)
 {
   char * topic_name = "/kunit_test_topic";
   setup_one_subscriber(test, topic_name);
-
-  union ioctl_get_subscriber_num_args subscriber_num_args;
-  int ret1 = agnocast_ioctl_get_subscriber_num(
-    topic_name, current->nsproxy->ipc_ns, current->tgid, &subscriber_num_args);
-  KUNIT_EXPECT_EQ(test, ret1, 0);
-  KUNIT_EXPECT_FALSE(test, subscriber_num_args.ret_a2r_bridge_exist);
-
   setup_one_subscriber_with_bridge(test, topic_name);
 
-  int ret3 = agnocast_ioctl_get_subscriber_num(
+  union ioctl_get_subscriber_num_args subscriber_num_args;
+  int ret = agnocast_ioctl_get_subscriber_num(
     topic_name, current->nsproxy->ipc_ns, current->tgid, &subscriber_num_args);
-  KUNIT_EXPECT_EQ(test, ret3, 0);
-  KUNIT_EXPECT_TRUE(test, subscriber_num_args.ret_a2r_bridge_exist);
+  KUNIT_EXPECT_EQ(test, ret, 0);
   KUNIT_EXPECT_EQ(test, subscriber_num_args.ret_other_process_subscriber_num, 1);
   KUNIT_EXPECT_EQ(test, subscriber_num_args.ret_bridge_subscriber_num, 1);
 }
@@ -317,5 +310,4 @@ void test_case_get_subscriber_num_same_domain_bridge_still_counted(struct kunit 
   KUNIT_EXPECT_EQ(test, subscriber_num_args.ret_other_process_subscriber_num, 0);
   KUNIT_EXPECT_EQ(test, subscriber_num_args.ret_bridge_subscriber_num, 1);
   KUNIT_EXPECT_EQ(test, subscriber_num_args.ret_other_domain_subscriber_num, 1);
-  KUNIT_EXPECT_TRUE(test, subscriber_num_args.ret_a2r_bridge_exist);
 }

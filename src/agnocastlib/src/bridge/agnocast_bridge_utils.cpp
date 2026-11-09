@@ -157,33 +157,33 @@ std::string get_bridge_node_name(const uint64_t self_ipc_ns_inode)
   return node_name;
 }
 
-SubscriberCountResult get_agnocast_subscriber_count(const std::string & topic_name)
+int get_agnocast_subscriber_count(const std::string & topic_name)
 {
   union ioctl_get_subscriber_num_args args = {};
   args.topic_name = {topic_name.c_str(), topic_name.size()};
   if (ioctl(agnocast_fd, AGNOCAST_GET_SUBSCRIBER_NUM_CMD, &args) < 0) {
     RCLCPP_ERROR(logger, "AGNOCAST_GET_SUBSCRIBER_NUM_CMD failed: %s", strerror(errno));
-    return {-1};
+    return -1;
   }
 
   const int total_subs =
     static_cast<int>(args.ret_other_process_subscriber_num + args.ret_same_process_subscriber_num);
 
-  return {total_subs};
+  return total_subs;
 }
 
-PublisherCountResult get_agnocast_publisher_count(const std::string & topic_name)
+int get_agnocast_publisher_count(const std::string & topic_name)
 {
   union ioctl_get_publisher_num_args args = {};
   args.topic_name = {topic_name.c_str(), topic_name.size()};
   if (ioctl(agnocast_fd, AGNOCAST_GET_PUBLISHER_NUM_CMD, &args) < 0) {
     RCLCPP_ERROR(logger, "AGNOCAST_GET_PUBLISHER_NUM_CMD failed: %s", strerror(errno));
-    return {-1};
+    return -1;
   }
 
   const int total_pubs = static_cast<int>(args.ret_publisher_num);
 
-  return {total_pubs};
+  return total_pubs;
 }
 
 std::set<std::string> collect_external_ros2_service_names(rclcpp::Node * node)

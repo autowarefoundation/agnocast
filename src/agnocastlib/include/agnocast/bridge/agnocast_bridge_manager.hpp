@@ -245,6 +245,8 @@ private:
   void show_a2r_client(const std::string & service_name, const std::string & service_type);
   void sync_a2r_services();
   void drop_a2r_server(ShownA2RService & part);
+  std::map<std::string, ShownA2RService>::iterator drop_shown_a2r_service(
+    std::map<std::string, ShownA2RService>::iterator it);
   std::shared_ptr<rcl_node_t> find_or_create_name_node(
     const std::pair<std::string, std::string> & identity);
   rclcpp::CallbackGroup::SharedPtr create_shown_part_group(

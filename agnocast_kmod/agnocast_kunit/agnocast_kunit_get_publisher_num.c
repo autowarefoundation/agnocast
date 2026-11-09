@@ -111,23 +111,17 @@ void test_case_get_publisher_num_no_publisher(struct kunit * test)
   KUNIT_EXPECT_EQ(test, publisher_num_args.ret_publisher_num, 0);
 }
 
-void test_case_get_publisher_num_bridge_exist(struct kunit * test)
+void test_case_get_publisher_num_bridge_not_counted(struct kunit * test)
 {
   char * topic_name = "/kunit_test_topic";
   setup_one_publisher(test, topic_name);
-
-  union ioctl_get_publisher_num_args publisher_num_args;
-  int ret1 =
-    agnocast_ioctl_get_publisher_num(topic_name, current->nsproxy->ipc_ns, &publisher_num_args);
-  KUNIT_EXPECT_EQ(test, ret1, 0);
-  KUNIT_EXPECT_FALSE(test, publisher_num_args.ret_r2a_bridge_exist);
-
   setup_one_publisher_with_bridge(test, topic_name);
 
-  int ret3 =
+  union ioctl_get_publisher_num_args publisher_num_args;
+  int ret =
     agnocast_ioctl_get_publisher_num(topic_name, current->nsproxy->ipc_ns, &publisher_num_args);
-  KUNIT_EXPECT_EQ(test, ret3, 0);
-  KUNIT_EXPECT_TRUE(test, publisher_num_args.ret_r2a_bridge_exist);
+  KUNIT_EXPECT_EQ(test, ret, 0);
+  KUNIT_EXPECT_EQ(test, publisher_num_args.ret_publisher_num, 1);
 }
 
 void test_case_get_publisher_num_ros2_publisher_num(struct kunit * test)
@@ -144,21 +138,4 @@ void test_case_get_publisher_num_ros2_publisher_num(struct kunit * test)
   KUNIT_EXPECT_EQ(test, ret2, 0);
   KUNIT_EXPECT_EQ(test, publisher_num_args.ret_publisher_num, 1);
   KUNIT_EXPECT_EQ(test, publisher_num_args.ret_ros2_publisher_num, 3);
-}
-
-void test_case_get_publisher_num_a2r_bridge_exist(struct kunit * test)
-{
-  char * topic_name = "/kunit_test_topic";
-
-  // Add a subscriber with is_bridge=true to simulate A2R bridge subscriber
-  subscriber_pid++;
-  agnocast_kunit_setup_one_subscriber(
-    test, topic_name, node_name, subscriber_pid, qos_depth, qos_is_transient_local, qos_is_reliable,
-    is_take_sub, ignore_local_publications, true, -1, 0);
-
-  union ioctl_get_publisher_num_args publisher_num_args;
-  int ret3 =
-    agnocast_ioctl_get_publisher_num(topic_name, current->nsproxy->ipc_ns, &publisher_num_args);
-  KUNIT_EXPECT_EQ(test, ret3, 0);
-  KUNIT_EXPECT_TRUE(test, publisher_num_args.ret_a2r_bridge_exist);
 }

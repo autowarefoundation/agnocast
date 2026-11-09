@@ -8,7 +8,7 @@
     KUNIT_CASE(test_case_get_subscriber_num_with_exit),                                           \
     KUNIT_CASE(test_case_get_subscriber_num_no_subscriber),                                       \
     KUNIT_CASE(test_case_get_subscriber_num_include_ros2),                                        \
-    KUNIT_CASE(test_case_get_subscriber_num_bridge_exist),                                        \
+    KUNIT_CASE(test_case_get_subscriber_num_bridge_counted_apart),                                \
     KUNIT_CASE(test_case_get_subscriber_num_intra_process),                                       \
     KUNIT_CASE(test_case_get_subscriber_num_other_domain),                                        \
     KUNIT_CASE(test_case_get_subscriber_num_other_domain_reversed_pair),                          \
@@ -22,7 +22,7 @@ void test_case_get_subscriber_num_different_topic(struct kunit * test);
 void test_case_get_subscriber_num_with_exit(struct kunit * test);
 void test_case_get_subscriber_num_no_subscriber(struct kunit * test);
 void test_case_get_subscriber_num_include_ros2(struct kunit * test);
-void test_case_get_subscriber_num_bridge_exist(struct kunit * test);
+void test_case_get_subscriber_num_bridge_counted_apart(struct kunit * test);
 void test_case_get_subscriber_num_intra_process(struct kunit * test);
 void test_case_get_subscriber_num_other_domain(struct kunit * test);
 void test_case_get_subscriber_num_other_domain_reversed_pair(struct kunit * test);

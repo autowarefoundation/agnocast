@@ -3,6 +3,11 @@
 #include "agnocast/agnocast_public_api.hpp"
 #include "rclcpp/rclcpp.hpp"
 
+#include <atomic>
+#include <memory>
+#include <thread>
+#include <vector>
+
 namespace agnocast
 {
 
@@ -32,7 +37,8 @@ class CallbackIsolatedAgnocastExecutor : public rclcpp::Executor
     std::owner_less<rclcpp::CallbackGroup::WeakPtr>>
     weak_groups_to_nodes_ RCPPUTILS_TSA_GUARDED_BY(mutex_);
 
-  // Mutex to protect child_callback_groups_, weak_child_executors_, and child_threads_
+  // Mutex to protect child_callback_groups_, weak_child_executors_, child_threads_ and
+  // child_exited_
   mutable std::mutex child_resources_mutex_;
 
   // Callback groups corresponding to each child executor, used by stop_callback_group()
@@ -45,6 +51,11 @@ class CallbackIsolatedAgnocastExecutor : public rclcpp::Executor
 
   // Child threads created during spin()
   std::vector<std::thread> child_threads_ RCPPUTILS_TSA_GUARDED_BY(child_resources_mutex_);
+
+  // Set by each child thread when it leaves, so that a stop cancels until then: a cancel() that
+  // lands before the child enters spin() is undone by spin() setting its `spinning` flag.
+  std::vector<std::shared_ptr<std::atomic<bool>>> child_exited_
+    RCPPUTILS_TSA_GUARDED_BY(child_resources_mutex_);
 
   std::vector<rclcpp::CallbackGroup::WeakPtr> get_manually_added_callback_groups_internal() const
     RCPPUTILS_TSA_REQUIRES(mutex_);

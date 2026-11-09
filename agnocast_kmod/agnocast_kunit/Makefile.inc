@@ -15,6 +15,7 @@ KUNIT_TEST_OBJS := \
   agnocast_kunit_get_subscriber_num.o \
   agnocast_kunit_get_subscriber_qos.o \
   agnocast_kunit_add_bridge.o \
+  agnocast_kunit_bridge_route.o \
   agnocast_kunit_remove_bridge.o \
   agnocast_kunit_domain_bridge.o \
   agnocast_kunit_add_domain_bridge_prefix.o \

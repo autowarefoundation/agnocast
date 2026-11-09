@@ -44,8 +44,21 @@ class GenerateBridgePluginsVerb(VerbExtension):
             action='store_true',
             help='Generate for all available service types (via ros2 interface list)'
         )
+        # Topics need no plugin any more. Still accepted, so that existing scripts keep working.
+        parser.add_argument(
+            '--message-types',
+            nargs='+',
+            metavar='TYPE',
+            help='Ignored: topics are bridged without plugins'
+        )
 
     def main(self, *, args):
+        if args.message_types:
+            print('Warning: --message-types is ignored; topics are bridged without plugins.',
+                  file=sys.stderr)
+            if not args.all and not args.service_types:
+                print('Nothing to generate: no service types given.')
+                return 0
         if not args.all and not args.service_types:
             print('Error: At least one of --service-types or --all is required.', file=sys.stderr)
             return 1

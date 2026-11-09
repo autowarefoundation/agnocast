@@ -1512,8 +1512,6 @@ int agnocast_ioctl_get_subscriber_num(
   ioctl_ret->ret_same_process_subscriber_num = 0;
   ioctl_ret->ret_ros2_subscriber_num = 0;
   ioctl_ret->ret_other_domain_subscriber_num = 0;
-  ioctl_ret->ret_a2r_bridge_exist = false;
-  ioctl_ret->ret_r2a_bridge_exist = false;
   ioctl_ret->ret_bridge_subscriber_num = 0;
 
   down_read(&global_htables_rwsem);
@@ -1551,7 +1549,6 @@ int agnocast_ioctl_get_subscriber_num(
     // publisher), and none of them is a subscriber a publisher should see. On a service request
     // topic, though, a bridge subscriber is an A2R service that answers, which a client counts.
     if (sub_info->is_bridge) {
-      ioctl_ret->ret_a2r_bridge_exist = true;
       bridge_count++;
       continue;
     }
@@ -1559,16 +1556,6 @@ int agnocast_ioctl_get_subscriber_num(
       intra_count++;
     } else {
       inter_count++;
-    }
-  }
-
-  struct publisher_info * pub_info;
-  int bkt_pub;
-  hash_for_each(wrapper->topic->pub_info_htable, bkt_pub, pub_info, node)
-  {
-    if (pub_info->is_bridge) {
-      ioctl_ret->ret_r2a_bridge_exist = true;
-      break;
     }
   }
 
@@ -1625,8 +1612,6 @@ int agnocast_ioctl_get_publisher_num(
 {
   ioctl_ret->ret_publisher_num = 0;
   ioctl_ret->ret_ros2_publisher_num = 0;
-  ioctl_ret->ret_r2a_bridge_exist = false;
-  ioctl_ret->ret_a2r_bridge_exist = false;
 
   down_read(&global_htables_rwsem);
 
@@ -1653,22 +1638,11 @@ int agnocast_ioctl_get_publisher_num(
     }
     // Bridge publishers are not counted, for the same reason as in get_subscriber_num.
     if (pub_info->is_bridge) {
-      ioctl_ret->ret_r2a_bridge_exist = true;
       continue;
     }
     publisher_num++;
   }
   ioctl_ret->ret_publisher_num = publisher_num;
-
-  struct subscriber_info * sub_info;
-  int bkt_sub;
-  hash_for_each(wrapper->topic->sub_info_htable, bkt_sub, sub_info, node)
-  {
-    if (sub_info->is_bridge) {
-      ioctl_ret->ret_a2r_bridge_exist = true;
-      break;
-    }
-  }
 
   up_read(&global_htables_rwsem);
 

@@ -183,10 +183,7 @@ union ioctl_get_subscriber_num_args {
     // Subscribers in the domain a bridge rule pairs this one with, counted only where the rule
     // delivers this way round. Disjoint from the own-domain counts above.
     uint32_t ret_other_domain_subscriber_num;
-    bool ret_a2r_bridge_exist;
-    bool ret_r2a_bridge_exist;
-    // Bridge subscribers in the own domain, left out of the counts above. Placed last so the
-    // union keeps its size and the ioctl its number.
+    // Bridge subscribers in the own domain, left out of the counts above.
     uint32_t ret_bridge_subscriber_num;
   };
 };
@@ -197,8 +194,6 @@ union ioctl_get_publisher_num_args {
   {
     uint32_t ret_publisher_num;
     uint32_t ret_ros2_publisher_num;
-    bool ret_r2a_bridge_exist;
-    bool ret_a2r_bridge_exist;
   };
 };
 

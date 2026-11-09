@@ -1,0 +1,245 @@
+// SPDX-License-Identifier: GPL-2.0-only OR BSD-2-Clause
+#include "agnocast_kunit_bridge_route.h"
+
+#include "../agnocast.h"
+#include "agnocast_kunit_helpers.h"
+
+#include <kunit/test.h>
+
+// PoC: the bridge's route and QoS ioctls (SET_BRIDGE_ROUTE, SET_BRIDGE_QOS) and the endpoint list
+// (GET_TOPIC_ENDPOINTS), review R7-9.
+
+static char * TOPIC_NAME = "/kunit_test_topic";
+static char * NODE_NAME = "/kunit_test_node";
+
+// Small buffer size for KUnit tests to avoid exceeding kernel stack frame limits.
+#define KUNIT_PUB_SHM_BUF_SIZE 4
+
+static topic_local_id_t setup_publisher(
+  struct kunit * test, const pid_t pid, const uint32_t qos_depth, const bool transient_local,
+  const bool is_bridge, uint64_t * addr)
+{
+  *addr = agnocast_kunit_setup_process(test, pid, 0);
+  return agnocast_kunit_setup_publisher(
+    test, TOPIC_NAME, NODE_NAME, pid, qos_depth, transient_local, is_bridge);
+}
+
+static topic_local_id_t setup_subscriber(
+  struct kunit * test, const pid_t pid, const uint32_t qos_depth, const bool transient_local,
+  const bool is_bridge)
+{
+  return agnocast_kunit_setup_one_subscriber(
+    test, TOPIC_NAME, NODE_NAME, pid, qos_depth, transient_local, true, false, false, is_bridge, -1,
+    0);
+}
+
+static struct ioctl_set_bridge_route_args subscriber_route(const topic_local_id_t id)
+{
+  struct ioctl_set_bridge_route_args args = {0};
+  args.id = id;
+  args.peer_id = -1;
+  args.is_publisher = false;
+  return args;
+}
+
+static int64_t publish(
+  struct kunit * test, const topic_local_id_t publisher_id, const uint64_t addr)
+{
+  union ioctl_publish_msg_args publish_ret;
+  KUNIT_ASSERT_EQ(
+    test,
+    agnocast_ioctl_publish_msg(
+      TOPIC_NAME, current->nsproxy->ipc_ns, publisher_id, addr, &publish_ret),
+    0);
+  return publish_ret.ret_entry_id;
+}
+
+static uint16_t receive(
+  struct kunit * test, const topic_local_id_t subscriber_id, union ioctl_receive_msg_args * ret)
+{
+  struct publisher_shm_info pub_shm_infos[KUNIT_PUB_SHM_BUF_SIZE] = {0};
+  KUNIT_EXPECT_EQ(
+    test,
+    agnocast_ioctl_receive_msg(
+      TOPIC_NAME, current->nsproxy->ipc_ns, subscriber_id, pub_shm_infos, KUNIT_PUB_SHM_BUF_SIZE,
+      ret),
+    0);
+  return ret->ret_entry_num;
+}
+
+void test_case_bridge_route_rejects_a_non_bridge_endpoint(struct kunit * test)
+{
+  const pid_t pid = 2000;
+  const topic_local_id_t sub = setup_subscriber(test, pid, 1, false, false);
+  struct ioctl_set_bridge_route_args args = subscriber_route(sub);
+
+  KUNIT_EXPECT_EQ(
+    test, agnocast_ioctl_set_bridge_route(TOPIC_NAME, current->nsproxy->ipc_ns, pid, &args),
+    -EINVAL);
+}
+
+void test_case_bridge_route_only_from_the_endpoint_owner(struct kunit * test)
+{
+  const pid_t owner = 2000;
+  const topic_local_id_t sub = setup_subscriber(test, owner, 1, false, true);
+  uint64_t addr;
+  const topic_local_id_t pub = setup_publisher(test, 1000, 1, false, true, &addr);
+  struct ioctl_set_bridge_route_args sub_args = subscriber_route(sub);
+  struct ioctl_set_bridge_route_args pub_args = {0};
+  pub_args.id = pub;
+  pub_args.peer_id = -1;
+  pub_args.is_publisher = true;
+
+  KUNIT_EXPECT_EQ(
+    test, agnocast_ioctl_set_bridge_route(TOPIC_NAME, current->nsproxy->ipc_ns, 3000, &sub_args),
+    -EPERM);
+  KUNIT_EXPECT_EQ(
+    test, agnocast_ioctl_set_bridge_route(TOPIC_NAME, current->nsproxy->ipc_ns, 3000, &pub_args),
+    -EPERM);
+  KUNIT_EXPECT_EQ(
+    test, agnocast_ioctl_set_bridge_route(TOPIC_NAME, current->nsproxy->ipc_ns, owner, &sub_args),
+    0);
+  KUNIT_EXPECT_EQ(
+    test, agnocast_ioctl_set_bridge_route(TOPIC_NAME, current->nsproxy->ipc_ns, 1000, &pub_args),
+    0);
+}
+
+void test_case_bridge_qos_only_from_the_endpoint_owner(struct kunit * test)
+{
+  const pid_t owner = 2000;
+  const topic_local_id_t sub = setup_subscriber(test, owner, 1, false, true);
+  struct ioctl_set_bridge_qos_args args = {0};
+  args.id = sub;
+  args.is_publisher = false;
+  args.qos_depth = 7;
+  args.qos_is_transient_local = true;
+
+  KUNIT_EXPECT_EQ(
+    test, agnocast_ioctl_set_bridge_qos(TOPIC_NAME, current->nsproxy->ipc_ns, 3000, &args), -EPERM);
+  KUNIT_EXPECT_EQ(
+    test, agnocast_ioctl_set_bridge_qos(TOPIC_NAME, current->nsproxy->ipc_ns, owner, &args), 0);
+
+  struct ioctl_get_subscriber_qos_args qos = {0};
+  KUNIT_ASSERT_EQ(
+    test, agnocast_ioctl_get_subscriber_qos(TOPIC_NAME, current->nsproxy->ipc_ns, sub, &qos), 0);
+  KUNIT_EXPECT_EQ(test, qos.ret_depth, (uint32_t)7);
+  KUNIT_EXPECT_TRUE(test, qos.ret_is_transient_local);
+}
+
+void test_case_bridge_qos_rejects_zero_depth(struct kunit * test)
+{
+  const pid_t owner = 2000;
+  const topic_local_id_t sub = setup_subscriber(test, owner, 1, false, true);
+  struct ioctl_set_bridge_qos_args args = {0};
+  args.id = sub;
+  args.is_publisher = false;
+  args.qos_depth = 0;
+
+  KUNIT_EXPECT_EQ(
+    test, agnocast_ioctl_set_bridge_qos(TOPIC_NAME, current->nsproxy->ipc_ns, owner, &args),
+    -EINVAL);
+}
+
+// A bridge subscriber routed to a QoS group takes only from the non-bridge publishers of that QoS.
+void test_case_bridge_route_by_qos_takes_only_its_group(struct kunit * test)
+{
+  uint64_t addr_a;
+  uint64_t addr_b;
+  uint64_t addr_bridge;
+  const topic_local_id_t pub_a = setup_publisher(test, 1000, 1, false, false, &addr_a);
+  const topic_local_id_t pub_b = setup_publisher(test, 1001, 5, false, false, &addr_b);
+  const topic_local_id_t pub_bridge = setup_publisher(test, 1002, 1, false, true, &addr_bridge);
+  const pid_t owner = 2000;
+  const topic_local_id_t sub = setup_subscriber(test, owner, 10, false, true);
+  struct ioctl_set_bridge_route_args args = subscriber_route(sub);
+  args.by_qos = true;
+  args.qos_depth = 1;
+  args.qos_is_transient_local = false;
+  KUNIT_ASSERT_EQ(
+    test, agnocast_ioctl_set_bridge_route(TOPIC_NAME, current->nsproxy->ipc_ns, owner, &args), 0);
+
+  const int64_t entry_a = publish(test, pub_a, addr_a);
+  publish(test, pub_b, addr_b);
+  publish(test, pub_bridge, addr_bridge);
+
+  union ioctl_receive_msg_args ret;
+  KUNIT_EXPECT_EQ(test, receive(test, sub, &ret), 1);
+  KUNIT_EXPECT_EQ(test, ret.ret_entry_ids[0], entry_a);
+  KUNIT_EXPECT_EQ(test, ret.ret_publisher_ids[0], pub_a);
+}
+
+// A paused bridge subscriber receives nothing. Resumed volatile, it takes only what comes next.
+void test_case_bridge_route_pause_and_resume_volatile(struct kunit * test)
+{
+  uint64_t addr;
+  const topic_local_id_t pub = setup_publisher(test, 1000, 10, false, false, &addr);
+  const pid_t owner = 2000;
+  const topic_local_id_t sub = setup_subscriber(test, owner, 10, false, true);
+  struct ioctl_set_bridge_route_args args = subscriber_route(sub);
+  args.paused = true;
+  KUNIT_ASSERT_EQ(
+    test, agnocast_ioctl_set_bridge_route(TOPIC_NAME, current->nsproxy->ipc_ns, owner, &args), 0);
+
+  publish(test, pub, addr);
+  union ioctl_receive_msg_args ret;
+  KUNIT_EXPECT_EQ(test, receive(test, sub, &ret), 0);
+
+  args.paused = false;
+  KUNIT_ASSERT_EQ(
+    test, agnocast_ioctl_set_bridge_route(TOPIC_NAME, current->nsproxy->ipc_ns, owner, &args), 0);
+  KUNIT_EXPECT_EQ(test, receive(test, sub, &ret), 0);
+
+  const int64_t next = publish(test, pub, addr + 1);
+  KUNIT_EXPECT_EQ(test, receive(test, sub, &ret), 1);
+  KUNIT_EXPECT_EQ(test, ret.ret_entry_ids[0], next);
+}
+
+// Resumed transient local, a bridge subscriber takes the latest messages again.
+void test_case_bridge_route_resume_transient_local_takes_the_latest_again(struct kunit * test)
+{
+  uint64_t addr;
+  const topic_local_id_t pub = setup_publisher(test, 1000, 1, true, false, &addr);
+  const pid_t owner = 2000;
+  const topic_local_id_t sub = setup_subscriber(test, owner, 1, true, true);
+  const int64_t entry = publish(test, pub, addr);
+  union ioctl_receive_msg_args ret;
+  KUNIT_ASSERT_EQ(test, receive(test, sub, &ret), 1);
+
+  struct ioctl_set_bridge_route_args args = subscriber_route(sub);
+  args.paused = true;
+  KUNIT_ASSERT_EQ(
+    test, agnocast_ioctl_set_bridge_route(TOPIC_NAME, current->nsproxy->ipc_ns, owner, &args), 0);
+  args.paused = false;
+  KUNIT_ASSERT_EQ(
+    test, agnocast_ioctl_set_bridge_route(TOPIC_NAME, current->nsproxy->ipc_ns, owner, &args), 0);
+
+  KUNIT_EXPECT_EQ(test, receive(test, sub, &ret), 1);
+  KUNIT_EXPECT_EQ(test, ret.ret_entry_ids[0], entry);
+}
+
+void test_case_topic_endpoints_of_a_missing_topic(struct kunit * test)
+{
+  union ioctl_topic_endpoints_args args = {0};
+  args.endpoint_ret_buffer_size = 16;
+  args.domain_id = 0;
+
+  KUNIT_EXPECT_EQ(
+    test, agnocast_ioctl_get_topic_endpoints("/nonexistent_topic", current->nsproxy->ipc_ns, &args),
+    0);
+  KUNIT_EXPECT_EQ(test, args.ret_endpoint_num, (uint32_t)0);
+  KUNIT_EXPECT_EQ(test, args.ret_topic_generation, (uint64_t)0);
+}
+
+void test_case_topic_endpoints_buffer_too_small(struct kunit * test)
+{
+  setup_subscriber(test, 2000, 1, false, false);
+  uint64_t addr;
+  setup_publisher(test, 1000, 1, false, false, &addr);
+  union ioctl_topic_endpoints_args args = {0};
+  args.endpoint_ret_buffer_size = 1;
+  args.domain_id = 0;
+
+  KUNIT_EXPECT_EQ(
+    test, agnocast_ioctl_get_topic_endpoints(TOPIC_NAME, current->nsproxy->ipc_ns, &args),
+    -ENOBUFS);
+}
