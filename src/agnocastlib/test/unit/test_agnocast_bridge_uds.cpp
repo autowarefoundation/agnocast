@@ -197,10 +197,10 @@ TEST(BridgeUdsSendTest, InvalidAddressFailsFast)
 }
 
 // Moved from test_daemon_bridge_uds.cpp when the discovery agent stopped sending bridge requests.
-// Applications pack a BridgeMsg with one of these payloads and send it to the bridge manager.
+// Applications send the bridge manager a payload-less Wake or a BridgeMsg with a service payload.
 TEST(BridgeMsgTest, TypeNumeric)
 {
-  EXPECT_EQ(static_cast<uint32_t>(agnocast::BridgeMsgType::PubSub), 0u);
+  EXPECT_EQ(static_cast<uint32_t>(agnocast::BridgeMsgType::Wake), 0u);
   EXPECT_EQ(static_cast<uint32_t>(agnocast::BridgeMsgType::Service), 1u);
 }
 
@@ -208,9 +208,7 @@ TEST(BridgeMsgTest, WireLayout)
 {
   EXPECT_EQ(offsetof(agnocast::BridgeMsg, type), 0u);
   EXPECT_EQ(offsetof(agnocast::BridgeMsg, payload), 4u);
-  EXPECT_EQ(
-    agnocast::bridge_msg_wire_size<agnocast::BridgeMsgPubSubPayload>(),
-    4u + sizeof(agnocast::BridgeMsgPubSubPayload));
+  EXPECT_EQ(agnocast::BRIDGE_WAKE_MSG_SIZE, 4u);
   EXPECT_EQ(
     agnocast::bridge_msg_wire_size<agnocast::BridgeMsgServicePayload>(),
     4u + sizeof(agnocast::BridgeMsgServicePayload));

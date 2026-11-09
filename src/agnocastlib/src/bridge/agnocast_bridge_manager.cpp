@@ -264,8 +264,8 @@ void BridgeManager::parse_and_enqueue(const void * data, std::size_t size)
         return;
       }
       break;
-    case BridgeMsgType::PubSub:
-      if (!validate_variant_size(bridge_msg_wire_size<BridgeMsgPubSubPayload>())) {
+    case BridgeMsgType::Wake:
+      if (!validate_variant_size(BRIDGE_WAKE_MSG_SIZE)) {
         return;
       }
       break;
@@ -309,8 +309,8 @@ void BridgeManager::dispatch_bridge_message(const BridgeMsg & msg)
       }
       break;
     }
-    case BridgeMsgType::PubSub:
-      // The topics are read from the kmod each sync; the request only wakes the worker, so that a
+    case BridgeMsgType::Wake:
+      // The topics are read from the kmod each sync; the message only wakes the worker, so that a
       // new endpoint is shown without waiting for the timeout.
       break;
     default: {

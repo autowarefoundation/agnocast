@@ -162,8 +162,7 @@ void PublisherBase::init_base(
 
   if (role == PublisherRole::Default) {
     if (!type_name.empty()) {
-      register_pubsub_bridge_by_type_name(
-        topic_name_, id_, type_name, BridgeDirection::AGNOCAST_TO_ROS2);
+      notify_bridge_of_pubsub(topic_name_);
     } else {
       RCLCPP_ERROR(
         logger,

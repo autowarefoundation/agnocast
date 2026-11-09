@@ -91,8 +91,7 @@ void SubscriptionBase::initialize(
 
   if (role == SubscriptionRole::Default) {
     if (!type_name.empty()) {
-      register_pubsub_bridge_by_type_name(
-        topic_name_, id_, type_name, BridgeDirection::ROS2_TO_AGNOCAST);
+      notify_bridge_of_pubsub(topic_name_);
     } else {
       RCLCPP_ERROR(
         logger,

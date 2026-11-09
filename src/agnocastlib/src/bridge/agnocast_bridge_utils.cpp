@@ -340,36 +340,6 @@ BridgeRegistrationMsgBuilder & BridgeRegistrationMsgBuilder::set_direction(
   return *this;
 }
 
-BridgeRegistrationMsgBuilder & BridgeRegistrationMsgBuilder::set_is_service(bool is_service)
-{
-  is_service_ = is_service;
-  return *this;
-}
-
-BridgeRegistrationMsgBuilder & BridgeRegistrationMsgBuilder::set_message_type(
-  const char * message_type)
-{
-  checked_snprintf(
-    "message_type", static_cast<char *>(pubsub_.message_type), MESSAGE_TYPE_BUFFER_SIZE, "%s",
-    message_type);
-  return *this;
-}
-
-BridgeRegistrationMsgBuilder & BridgeRegistrationMsgBuilder::set_topic_name(const char * topic_name)
-{
-  checked_snprintf(
-    "topic_name", static_cast<char *>(pubsub_.topic_name), TOPIC_NAME_BUFFER_SIZE, "%s",
-    topic_name);
-  return *this;
-}
-
-BridgeRegistrationMsgBuilder & BridgeRegistrationMsgBuilder::set_pubsub_target_id(
-  topic_local_id_t target_id)
-{
-  pubsub_.target_id = target_id;
-  return *this;
-}
-
 BridgeRegistrationMsgBuilder & BridgeRegistrationMsgBuilder::set_service_type(
   const char * service_type)
 {
@@ -411,15 +381,9 @@ BridgeRegistrationMsgBuilder & BridgeRegistrationMsgBuilder::set_shadow_node_ide
 std::pair<BridgeMsg, std::string> BridgeRegistrationMsgBuilder::build_message()
 {
   BridgeMsg msg{};
-  if (is_service_) {
-    msg.type = BridgeMsgType::Service;
-    service_.direction = direction_;
-    msg.payload.service = service_;
-  } else {
-    msg.type = BridgeMsgType::PubSub;
-    pubsub_.direction = direction_;
-    msg.payload.pubsub = pubsub_;
-  }
+  msg.type = BridgeMsgType::Service;
+  service_.direction = direction_;
+  msg.payload.service = service_;
   return {msg, failed_ ? std::move(reason_) : std::string{}};
 }
 

@@ -78,10 +78,8 @@ void register_service_bridge(
 /// set of setters to build a valid message.
 class BridgeRegistrationMsgBuilder
 {
-  BridgeMsgPubSubPayload pubsub_{};
   BridgeMsgServicePayload service_{};
   BridgeDirection direction_{BridgeDirection::ROS2_TO_AGNOCAST};
-  bool is_service_{false};
   bool failed_;
   std::string reason_;
 
@@ -93,10 +91,6 @@ public:
   BridgeRegistrationMsgBuilder();
 
   BridgeRegistrationMsgBuilder & set_direction(BridgeDirection direction);
-  BridgeRegistrationMsgBuilder & set_is_service(bool is_service);
-  BridgeRegistrationMsgBuilder & set_message_type(const char * message_type);
-  BridgeRegistrationMsgBuilder & set_topic_name(const char * topic_name);
-  BridgeRegistrationMsgBuilder & set_pubsub_target_id(topic_local_id_t target_id);
   BridgeRegistrationMsgBuilder & set_service_type(const char * service_type);
   BridgeRegistrationMsgBuilder & set_service_name(const char * service_name);
   BridgeRegistrationMsgBuilder & set_shadow_node_identity(
