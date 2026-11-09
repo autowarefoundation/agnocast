@@ -82,7 +82,6 @@ private:
 
   // PoC: show every Agnocast endpoint on the ROS 2 graph up front, reading the endpoints from the
   // kernel module, and carry the data through the shown parts (AGNOCAST_BRIDGE_SHOW=group).
-  enum class ExecModel { PerPart, Grouped, PerTopic };
 
   // A part that could not be made is tried again while its counterpart lives, after a wait that
   // doubles from 1 s up to 30 s (review R2-6). The WARN is logged on the first failure and whenever
@@ -140,7 +139,6 @@ private:
     std::shared_ptr<agnocast::GenericSubscription> receiver;  // I, routed from the publisher
     std::shared_ptr<agnocast::GenericPublisher> sender;       // T, routed to the subscriber
     rclcpp::CallbackGroup::SharedPtr relay_group;
-    bool relay_paused = false;
     // Group mode: the QoS last written to the kmod-side part, which follows the ROS 2 side.
     uint32_t applied_depth = 0;
     bool applied_transient_local = false;
@@ -200,7 +198,6 @@ private:
   rclcpp::CallbackGroup::SharedPtr param_client_group_;
   bool param_groups_attached_ = false;
 
-  ExecModel exec_model_ = ExecModel::PerPart;
   std::string show_stats_path_;
   std::map<GroupKey, ShownPart> shown_groups_;
   // Group mode: the ROS 2 side of every topic is asked again only when the ROS 2 graph changed, and
@@ -245,19 +242,6 @@ private:
   std::map<std::pair<std::string, std::string>, std::weak_ptr<rcl_node_t>> name_nodes_;
   std::atomic<uint64_t> shown_reader_msg_count_ = 0;
   std::atomic<uint64_t> shown_server_request_count_ = 0;
-  // Grouped: a group belongs to its node, so each owner gets one group, shared by all its parts and
-  // run, together with every other owner's group, by one CIE thread.
-  struct OwnerGroup
-  {
-    rclcpp::CallbackGroup::SharedPtr group;
-    size_t part_num = 0;
-  };
-  std::map<const rclcpp::Node *, OwnerGroup> owner_groups_;
-  // Grouped, kmod side: every receiver is in this one group of the container node, run by one CIE
-  // thread. A receiver leaving it is paused first and dropped on the next sync, so that a receive
-  // already queued on that thread finds it paused rather than gone (review high-3).
-  rclcpp::CallbackGroup::SharedPtr relay_shared_group_;
-  std::vector<std::shared_ptr<agnocast::GenericSubscription>> retiring_receivers_;
   size_t last_logged_part_num_ = 0;
   size_t last_logged_idle_senders_ = 0;
   int last_logged_thread_num_ = -1;
@@ -281,7 +265,7 @@ private:
   void retry_failed_services();
   void attach_param_groups();
   void stop_param_groups();
-  rclcpp::CallbackGroup::SharedPtr create_relay_group(const std::string & topic_name = {});
+  rclcpp::CallbackGroup::SharedPtr create_relay_group();
   void attach_relay_group(const rclcpp::CallbackGroup::SharedPtr & group);
   void detach_relay_group(const rclcpp::CallbackGroup::SharedPtr & group);
   std::set<std::string> own_node_names() const;
@@ -294,7 +278,7 @@ private:
   std::shared_ptr<rcl_node_t> find_or_create_name_node(
     const std::pair<std::string, std::string> & identity);
   rclcpp::CallbackGroup::SharedPtr create_shown_part_group(
-    const std::shared_ptr<rclcpp::Node> & owner, const std::string & topic_name = {});
+    const std::shared_ptr<rclcpp::Node> & owner);
   void attach_shown_part_group(const ShownPart & part);
   void detach_shown_part_group(const ShownPart & part);
   void report_shown_parts(std::chrono::steady_clock::duration sync_time);

@@ -79,12 +79,6 @@ BridgeManager::BridgeManager()
   share_param_services_ =
     group_mode_ && share_param_env != nullptr && std::string(share_param_env) == "1";
   show_enabled_ = group_mode_;
-  const char * model_env = std::getenv("AGNOCAST_BRIDGE_EXEC_MODEL");
-  if (model_env != nullptr && std::string(model_env) == "grouped") {
-    exec_model_ = ExecModel::Grouped;
-  } else if (model_env != nullptr && std::string(model_env) == "per_topic") {
-    exec_model_ = ExecModel::PerTopic;
-  }
   const char * stats_env = std::getenv("AGNOCAST_BRIDGE_SHOW_STATS");
   if (stats_env != nullptr) {
     show_stats_path_ = stats_env;
@@ -1056,27 +1050,10 @@ void BridgeManager::profile_event(const std::string & ev, const std::string & fi
     "}");
 }
 
-// PerPart: one group, and so one CIE thread, per part.
-// Grouped: the owner's one group, which every owner's group shares a CIE thread with.
-// PerTopic: one group per part, sharing a CIE thread with the topic's other R2A parts.
+// One group, and so one CIE thread, per part.
 rclcpp::CallbackGroup::SharedPtr BridgeManager::create_shown_part_group(
-  const std::shared_ptr<rclcpp::Node> & owner, const std::string & topic_name)
+  const std::shared_ptr<rclcpp::Node> & owner)
 {
-  if (exec_model_ == ExecModel::PerTopic && !topic_name.empty()) {
-    auto group = owner->create_callback_group(rclcpp::CallbackGroupType::MutuallyExclusive, false);
-    set_shared_executor_key(group, "agnocast_bridge_topic:" + topic_name + "@R2A");
-    return group;
-  }
-  if (exec_model_ == ExecModel::Grouped) {
-    auto & owner_group = owner_groups_[owner.get()];
-    if (!owner_group.group) {
-      owner_group.group =
-        owner->create_callback_group(rclcpp::CallbackGroupType::MutuallyExclusive, false);
-      set_shared_executor_key(owner_group.group, "agnocast_bridge_dds_default");
-    }
-    return owner_group.group;
-  }
-
   auto group = owner->create_callback_group(rclcpp::CallbackGroupType::MutuallyExclusive, false);
   set_bridge_direction(group, true);
   return group;
@@ -1085,37 +1062,15 @@ rclcpp::CallbackGroup::SharedPtr BridgeManager::create_shown_part_group(
 // Called once the part's entity exists: CIE decides the executor kind from the group's contents.
 void BridgeManager::attach_shown_part_group(const ShownPart & part)
 {
-  if (!part.group) {
-    return;
+  if (part.group) {
+    executor_->add_callback_group(part.group, part.owner->get_node_base_interface());
   }
-  if (exec_model_ == ExecModel::Grouped) {
-    auto & owner_group = owner_groups_[part.owner.get()];
-    if (owner_group.part_num++ > 0) {
-      return;
-    }
-  }
-  executor_->add_callback_group(part.group, part.owner->get_node_base_interface());
 }
 
 void BridgeManager::detach_shown_part_group(const ShownPart & part)
 {
-  if (!part.group) {
-    return;
-  }
-  if (exec_model_ == ExecModel::Grouped) {
-    auto it = owner_groups_.find(part.owner.get());
-    if (it == owner_groups_.end() || --it->second.part_num > 0) {
-      return;
-    }
+  if (part.group) {
     executor_->remove_callback_group(part.group);
-    executor_->detach_shared_callback_group(part.group);
-    owner_groups_.erase(it);
-    return;
-  }
-  executor_->remove_callback_group(part.group);
-  if (get_shared_executor_key(part.group)) {
-    executor_->detach_shared_callback_group(part.group);
-  } else {
     executor_->stop_callback_group(part.group);
   }
 }
@@ -1272,10 +1227,9 @@ void BridgeManager::show_service(const BridgeMsgServicePayload & payload)
     // Stage 2: the shown ROS 2 service relays through a bridge-internal Agnocast client, created
     // together with it. The service is the DDS-side part, the client's group the kmod-side one.
     // Parameter services share one server group and one client group (see param_srv_group_).
-    // They are not shared-key groups, which could not be removed: removing a group from a shared
-    // executor leaves its guard condition in the wait set (rclcpp Humble). Each has its own thread.
-    const bool shared_param_service = share_param_services_ && exec_model_ != ExecModel::Grouped &&
-                                      is_parameter_service(service_name, service_type);
+    // Each of the two has its own thread.
+    const bool shared_param_service =
+      share_param_services_ && is_parameter_service(service_name, service_type);
     if (shared_param_service && !param_srv_group_) {
       param_srv_group_ =
         part.owner->create_callback_group(rclcpp::CallbackGroupType::MutuallyExclusive, false);
@@ -1294,17 +1248,9 @@ void BridgeManager::show_service(const BridgeMsgServicePayload & payload)
     part.group = entity.srv_cb_group;
     part.relay_group = entity.client_cb_group;
     if (!shared_param_service) {
-      if (exec_model_ == ExecModel::Grouped) {
-        set_shared_executor_key(part.group, "agnocast_bridge_dds_default");
-      } else {
-        set_bridge_direction(part.group, true);
-      }
+      set_bridge_direction(part.group, true);
       executor_->add_callback_group(part.group, part.owner->get_node_base_interface());
-      if (exec_model_ == ExecModel::Grouped) {
-        set_shared_executor_key(part.relay_group, "agnocast_bridge_agnocast_default", true);
-      } else {
-        set_bridge_direction(part.relay_group, true);
-      }
+      set_bridge_direction(part.relay_group, true);
       executor_->add_callback_group(part.relay_group, part.owner->get_node_base_interface());
     }
     shown_services_.emplace(service_name, std::move(part));
@@ -1420,11 +1366,7 @@ void BridgeManager::report_shown_parts(std::chrono::steady_clock::duration sync_
     "\"failed\":%zu,\"threads\":%d,\"fds\":%d,\"rss_kb\":%ld,\"sync_ms\":%lld,"
     "\"reader_msgs\":%llu,\"server_reqs\":%llu,\"r2a_senders\":%zu,"
     "\"r2a_idle_senders\":%zu,\"name_nodes\":%zu}",
-    static_cast<long long>(now_ns),
-    exec_model_ == ExecModel::PerPart   ? "per_part"
-    : exec_model_ == ExecModel::Grouped ? "grouped"
-                                        : "per_topic",
-    "group", writers, readers, shown_services_.size(),
+    static_cast<long long>(now_ns), "per_part", "group", writers, readers, shown_services_.size(),
     failed_groups_.size() + failed_services_.size() + failed_a2r_clients_.size(), thread_num,
     count_dir_entries("/proc/self/fd"), read_rss_kb(), static_cast<long long>(sync_ms),
     static_cast<unsigned long long>(shown_reader_msg_count_.load(std::memory_order_relaxed)),
@@ -1442,27 +1384,10 @@ std::set<std::string> BridgeManager::own_node_names() const
   return {container_node_->get_fully_qualified_name()};
 }
 
-// The kmod-side parts belong to the container node: they are not on the ROS 2 graph.
-// PerPart: one group (one CIE thread) per receiver. Grouped: the one shared group.
-// PerTopic: one group per receiver, sharing a CIE thread with the topic's other A2R receivers.
-rclcpp::CallbackGroup::SharedPtr BridgeManager::create_relay_group(const std::string & topic_name)
+// The kmod-side parts belong to the container node: they are not on the ROS 2 graph. One group,
+// and so one CIE thread, per receiver.
+rclcpp::CallbackGroup::SharedPtr BridgeManager::create_relay_group()
 {
-  if (exec_model_ == ExecModel::PerTopic && !topic_name.empty()) {
-    auto group =
-      container_node_->create_callback_group(rclcpp::CallbackGroupType::MutuallyExclusive, false);
-    set_shared_executor_key(group, "agnocast_bridge_topic:" + topic_name + "@A2R", true);
-    return group;
-  }
-  if (exec_model_ == ExecModel::Grouped) {
-    if (!relay_shared_group_) {
-      relay_shared_group_ =
-        container_node_->create_callback_group(rclcpp::CallbackGroupType::MutuallyExclusive, false);
-      set_shared_executor_key(relay_shared_group_, "agnocast_bridge_agnocast_default", true);
-      executor_->add_callback_group(
-        relay_shared_group_, container_node_->get_node_base_interface());
-    }
-    return relay_shared_group_;
-  }
   auto group =
     container_node_->create_callback_group(rclcpp::CallbackGroupType::MutuallyExclusive, false);
   set_bridge_direction(group, false);
@@ -1471,24 +1396,17 @@ rclcpp::CallbackGroup::SharedPtr BridgeManager::create_relay_group(const std::st
 
 void BridgeManager::attach_relay_group(const rclcpp::CallbackGroup::SharedPtr & group)
 {
-  if (group == relay_shared_group_) {
-    return;  // Attached once, when created.
-  }
   executor_->add_callback_group(group, container_node_->get_node_base_interface());
 }
 
 // Stops the group's thread before the parts in it are dropped, as the topic-level bridges do.
 void BridgeManager::detach_relay_group(const rclcpp::CallbackGroup::SharedPtr & group)
 {
-  if (!group || group == relay_shared_group_ || group == param_client_group_) {
+  if (!group || group == param_client_group_) {
     return;
   }
   executor_->remove_callback_group(group);
-  if (get_shared_executor_key(group)) {
-    executor_->detach_shared_callback_group(group);
-  } else {
-    executor_->stop_callback_group(group);
-  }
+  executor_->stop_callback_group(group);
 }
 
 namespace
@@ -1725,11 +1643,7 @@ void BridgeManager::retire_dead_services()
       continue;
     }
     executor_->remove_callback_group(part.group);
-    if (get_shared_executor_key(part.group)) {
-      executor_->detach_shared_callback_group(part.group);
-    } else {
-      executor_->stop_callback_group(part.group);
-    }
+    executor_->stop_callback_group(part.group);
     detach_relay_group(part.relay_group);
     it = shown_services_.erase(it);
   }
@@ -1743,7 +1657,6 @@ void BridgeManager::retire_dead_services()
 void BridgeManager::sync_shown_groups()
 {
   const auto start = std::chrono::steady_clock::now();
-  retiring_receivers_.clear();
   const uint32_t own_domain = static_cast<uint32_t>(
     container_node_->get_node_base_interface()->get_context()->get_domain_id());
 
@@ -1872,7 +1785,7 @@ void BridgeManager::sync_shown_groups()
           part.applied_depth = static_cast<uint32_t>(dds_depth);
           part.applied_transient_local = transient_local;
 
-          part.group = create_shown_part_group(container_node_, topic_name);
+          part.group = create_shown_part_group(container_node_);
           rclcpp::SubscriptionOptions options;
           options.callback_group = part.group;
           options.ignore_local_publications = true;
@@ -1928,13 +1841,7 @@ void BridgeManager::sync_shown_groups()
       ++it;
       continue;
     }
-    const auto & [topic_name, is_publisher, depth, transient_local, reliable] = it->first;
     auto & part = it->second;
-    if (part.receiver && part.relay_group == relay_shared_group_) {
-      set_bridge_group_route(
-        topic_name, part.receiver->get_id(), false, depth, transient_local, reliable, true, true);
-      retiring_receivers_.push_back(part.receiver);
-    }
     detach_relay_group(part.relay_group);
     detach_shown_part_group(part);
     it = shown_groups_.erase(it);
@@ -2159,9 +2066,8 @@ bool BridgeManager::sync_group_relays(
       continue;
     }
 
-    // A2R: the receiver exists only while the topic has an external reader (on a shared executor it
-    // is paused instead). A transient-local group's receiver takes the latest messages when it
-    // starts; a paused one resumes from the next message, so as not to replay them again.
+    // A2R: the receiver exists only while the topic has an external reader. A transient-local
+    // group's receiver takes the latest messages when it starts.
     const uint32_t want_depth = sub_depth_max > 0 ? sub_depth_max : group_depth;
     if (!part.receiver) {
       if (external_subs == 0) {
@@ -2178,7 +2084,7 @@ bool BridgeManager::sync_group_relays(
         if (transient_local) {
           qos.transient_local();
         }
-        part.relay_group = create_relay_group(topic_name);
+        part.relay_group = create_relay_group();
         agnocast::SubscriptionOptions options;
         options.callback_group = part.relay_group;
         options.ignore_local_publications = true;
@@ -2263,7 +2169,6 @@ bool BridgeManager::sync_group_relays(
         route_new_bridge_endpoint(
           topic_name, part.receiver->get_id(), false, depth, transient_local, reliable);
         attach_relay_group(part.relay_group);
-        part.relay_paused = false;
         part.applied_depth = want_depth;
         part.applied_transient_local = transient_local;
         if (part.relay_retry.failures > 0) {
@@ -2294,30 +2199,14 @@ bool BridgeManager::sync_group_relays(
     // A receiver on its own executor is dropped, thread first, once the last external reader goes,
     // and made again when one comes: the new one takes the latest messages, so a transient-local
     // reader that comes later also gets what was published meanwhile.
-    if (
-      external_subs == 0 && part.relay_group != relay_shared_group_ &&
-      !get_shared_executor_key(part.relay_group)) {
+    if (external_subs == 0) {
       detach_relay_group(part.relay_group);
       part.relay_group.reset();
       part.receiver.reset();
-      part.relay_paused = false;
       profile_event("relay", R"("state":"dropped","name":")" + topic_name + "\"");
       continue;
     }
 
-    const bool want_paused = (external_subs == 0);
-    if (want_paused != part.relay_paused) {
-      if (set_bridge_group_route(
-            topic_name, part.receiver->get_id(), false, depth, transient_local, reliable,
-            want_paused, true)) {
-        part.relay_paused = want_paused;
-        profile_event(
-          "relay", std::string(R"("state":")") + (want_paused ? "paused" : "resumed") +
-                     R"(","name":")" + topic_name + "\"");
-      } else {
-        written = false;
-      }
-    }
     if (want_depth > part.applied_depth) {
       if (set_bridge_qos(
             topic_name, part.receiver->get_id(), false, want_depth, part.applied_transient_local)) {
