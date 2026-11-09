@@ -84,7 +84,6 @@ union ioctl_add_subscriber_args {
     bool is_take_sub;
     bool ignore_local_publications;
     bool is_bridge;
-    bool is_rclcpp_node;
     int32_t eventfd;  // eventfd created by userspace, passed to the kernel for publish notification
   };
   struct
@@ -102,7 +101,6 @@ union ioctl_add_publisher_args {
     uint32_t qos_depth;
     bool qos_is_transient_local;
     bool is_bridge;
-    bool is_rclcpp_node;
   };
   struct
   {
@@ -435,7 +433,6 @@ struct topic_endpoint_ret
   bool qos_is_transient_local;
   bool qos_is_reliable;
   bool is_bridge;
-  bool is_rclcpp_node;
   uint32_t qos_depth;
   char node_name[NODE_NAME_BUFFER_SIZE];
   char type_name[TYPE_NAME_BUFFER_SIZE];
@@ -514,10 +511,10 @@ void agnocast_exit_device(void);
 
 int agnocast_ioctl_add_subscriber(
   const char * topic_name, const struct ipc_namespace * ipc_ns, const char * node_name,
-  const char * type_name, const bool is_rclcpp_node, const pid_t subscriber_pid,
-  const uint32_t qos_depth, const bool qos_is_transient_local, const bool qos_is_reliable,
-  const bool is_take_sub, const bool ignore_local_publications, const bool is_bridge,
-  const int32_t eventfd, union ioctl_add_subscriber_args * ioctl_ret);
+  const char * type_name, const pid_t subscriber_pid, const uint32_t qos_depth,
+  const bool qos_is_transient_local, const bool qos_is_reliable, const bool is_take_sub,
+  const bool ignore_local_publications, const bool is_bridge, const int32_t eventfd,
+  union ioctl_add_subscriber_args * ioctl_ret);
 
 int agnocast_ioctl_set_bridge_route(
   const char * topic_name, const struct ipc_namespace * ipc_ns,
@@ -533,8 +530,8 @@ int agnocast_ioctl_get_topic_endpoints(
 
 int agnocast_ioctl_add_publisher(
   const char * topic_name, const struct ipc_namespace * ipc_ns, const char * node_name,
-  const char * type_name, const bool is_rclcpp_node, const pid_t publisher_pid,
-  const uint32_t qos_depth, const bool qos_is_transient_local, const bool is_bridge,
+  const char * type_name, const pid_t publisher_pid, const uint32_t qos_depth,
+  const bool qos_is_transient_local, const bool is_bridge,
   union ioctl_add_publisher_args * ioctl_ret);
 
 int agnocast_ioctl_release_message_entry_reference(

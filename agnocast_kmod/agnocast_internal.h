@@ -105,8 +105,6 @@ struct publisher_info
   pid_t pid;
   char * node_name;
   char * type_name;
-  // The owner is an rclcpp::Node, which already has a ROS 2 graph presence of its own.
-  bool is_rclcpp_node;
   uint32_t qos_depth;
   bool qos_is_transient_local;
   uint32_t entries_num;
@@ -150,8 +148,6 @@ struct subscriber_info
   int64_t latest_received_entry_id;
   char * node_name;
   char * type_name;
-  // The owner is an rclcpp::Node, which already has a ROS 2 graph presence of its own.
-  bool is_rclcpp_node;
   bool is_take_sub;
   bool ignore_local_publications;
   bool need_mmap_update;

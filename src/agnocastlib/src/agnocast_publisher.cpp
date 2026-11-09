@@ -53,7 +53,7 @@ void decrement_borrowed_publisher_num()
 
 topic_local_id_t initialize_publisher(
   const std::string & topic_name, const std::string & node_name, const rclcpp::QoS & qos,
-  const bool is_bridge, const std::string & type_name, const bool is_rclcpp_node)
+  const bool is_bridge, const std::string & type_name)
 {
   validate_ld_preload();
 
@@ -71,7 +71,6 @@ topic_local_id_t initialize_publisher(
   pub_args.qos_depth = qos.depth();
   pub_args.qos_is_transient_local = qos.durability() == rclcpp::DurabilityPolicy::TransientLocal;
   pub_args.is_bridge = is_bridge;
-  pub_args.is_rclcpp_node = is_rclcpp_node;
   if (ioctl(agnocast_fd, AGNOCAST_ADD_PUBLISHER_CMD, &pub_args) < 0) {
     RCLCPP_ERROR(logger, "AGNOCAST_ADD_PUBLISHER_CMD failed: %s", strerror(errno));
     close(agnocast_fd);
@@ -155,9 +154,7 @@ void PublisherBase::init_base(
 
   const bool is_bridge = (role == PublisherRole::BridgeInternal);
   const std::string node_name = node->get_fully_qualified_name();
-  constexpr bool is_rclcpp_node = std::is_same_v<NodeT, rclcpp::Node>;
-  id_ =
-    initialize_publisher(topic_name_, node_name, actual_qos_, is_bridge, type_name, is_rclcpp_node);
+  id_ = initialize_publisher(topic_name_, node_name, actual_qos_, is_bridge, type_name);
   generate_gid();
 
   if (role == PublisherRole::Default) {

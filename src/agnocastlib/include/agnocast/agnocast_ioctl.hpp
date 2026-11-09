@@ -105,7 +105,6 @@ union ioctl_add_subscriber_args {
     bool is_take_sub;
     bool ignore_local_publications;
     bool is_bridge;
-    bool is_rclcpp_node;
     int32_t eventfd;
   };
   struct
@@ -126,7 +125,6 @@ union ioctl_add_publisher_args {
     uint32_t qos_depth;
     bool qos_is_transient_local;
     bool is_bridge;
-    bool is_rclcpp_node;
   };
   struct
   {
@@ -409,7 +407,6 @@ struct topic_endpoint_ret
   bool qos_is_transient_local;
   bool qos_is_reliable;
   bool is_bridge;
-  bool is_rclcpp_node;
   uint32_t qos_depth;
   char node_name[NODE_NAME_BUFFER_SIZE];
   char type_name[TYPE_NAME_BUFFER_SIZE];

@@ -358,10 +358,9 @@ void agnocast_unlink_subscriber_info(
 
 static int insert_subscriber_info(
   struct topic_wrapper * wrapper, const char * node_name, const char * type_name,
-  const bool is_rclcpp_node, const pid_t subscriber_pid, const uint32_t qos_depth,
-  const bool qos_is_transient_local, const bool qos_is_reliable, const bool is_take_sub,
-  bool ignore_local_publications, const bool is_bridge, struct eventfd_ctx * notify_ctx,
-  struct subscriber_info ** new_info)
+  const pid_t subscriber_pid, const uint32_t qos_depth, const bool qos_is_transient_local,
+  const bool qos_is_reliable, const bool is_take_sub, bool ignore_local_publications,
+  const bool is_bridge, struct eventfd_ctx * notify_ctx, struct subscriber_info ** new_info)
 {
   // rebuild_notify_list() skips take subs by testing notify_ctx alone, so the two must agree.
   WARN_ON_ONCE(is_take_sub != (notify_ctx == NULL));
@@ -434,7 +433,6 @@ static int insert_subscriber_info(
   }
   (*new_info)->node_name = node_name_copy;
   (*new_info)->type_name = type_name_copy;
-  (*new_info)->is_rclcpp_node = is_rclcpp_node;
   (*new_info)->is_take_sub = is_take_sub;
   (*new_info)->ignore_local_publications = ignore_local_publications;
   (*new_info)->need_mmap_update = true;
@@ -496,8 +494,8 @@ static struct publisher_info * find_publisher_info(
 
 static int insert_publisher_info(
   struct topic_wrapper * wrapper, const char * node_name, const char * type_name,
-  const bool is_rclcpp_node, const pid_t publisher_pid, const uint32_t qos_depth,
-  const bool qos_is_transient_local, const bool is_bridge, struct publisher_info ** new_info)
+  const pid_t publisher_pid, const uint32_t qos_depth, const bool qos_is_transient_local,
+  const bool is_bridge, struct publisher_info ** new_info)
 {
   int count = agnocast_get_size_pub_info_htable(wrapper);
   if (count == MAX_PUBLISHER_NUM) {
@@ -546,7 +544,6 @@ static int insert_publisher_info(
   (*new_info)->pid = publisher_pid;
   (*new_info)->node_name = node_name_copy;
   (*new_info)->type_name = type_name_copy;
-  (*new_info)->is_rclcpp_node = is_rclcpp_node;
   (*new_info)->qos_depth = qos_depth;
   (*new_info)->qos_is_transient_local = qos_is_transient_local;
   (*new_info)->entries_num = 0;
@@ -973,10 +970,10 @@ unlock:
 
 int agnocast_ioctl_add_subscriber(
   const char * topic_name, const struct ipc_namespace * ipc_ns, const char * node_name,
-  const char * type_name, const bool is_rclcpp_node, const pid_t subscriber_pid,
-  const uint32_t qos_depth, const bool qos_is_transient_local, const bool qos_is_reliable,
-  const bool is_take_sub, const bool ignore_local_publications, const bool is_bridge,
-  const int32_t eventfd, union ioctl_add_subscriber_args * ioctl_ret)
+  const char * type_name, const pid_t subscriber_pid, const uint32_t qos_depth,
+  const bool qos_is_transient_local, const bool qos_is_reliable, const bool is_take_sub,
+  const bool ignore_local_publications, const bool is_bridge, const int32_t eventfd,
+  union ioctl_add_subscriber_args * ioctl_ret)
 {
   int ret;
   struct eventfd_ctx * notify_ctx = NULL;
@@ -999,9 +996,8 @@ int agnocast_ioctl_add_subscriber(
 
   struct subscriber_info * sub_info;
   ret = insert_subscriber_info(
-    wrapper, node_name, type_name, is_rclcpp_node, subscriber_pid, qos_depth,
-    qos_is_transient_local, qos_is_reliable, is_take_sub, ignore_local_publications, is_bridge,
-    notify_ctx, &sub_info);
+    wrapper, node_name, type_name, subscriber_pid, qos_depth, qos_is_transient_local,
+    qos_is_reliable, is_take_sub, ignore_local_publications, is_bridge, notify_ctx, &sub_info);
   if (ret < 0) {
     goto unlock;
   }
@@ -1018,8 +1014,8 @@ unlock:
 
 int agnocast_ioctl_add_publisher(
   const char * topic_name, const struct ipc_namespace * ipc_ns, const char * node_name,
-  const char * type_name, const bool is_rclcpp_node, const pid_t publisher_pid,
-  const uint32_t qos_depth, const bool qos_is_transient_local, const bool is_bridge,
+  const char * type_name, const pid_t publisher_pid, const uint32_t qos_depth,
+  const bool qos_is_transient_local, const bool is_bridge,
   union ioctl_add_publisher_args * ioctl_ret)
 {
   int ret;
@@ -1034,8 +1030,8 @@ int agnocast_ioctl_add_publisher(
 
   struct publisher_info * pub_info;
   ret = insert_publisher_info(
-    wrapper, node_name, type_name, is_rclcpp_node, publisher_pid, qos_depth, qos_is_transient_local,
-    is_bridge, &pub_info);
+    wrapper, node_name, type_name, publisher_pid, qos_depth, qos_is_transient_local, is_bridge,
+    &pub_info);
   if (ret < 0) {
     goto unlock;
   }
@@ -2283,7 +2279,6 @@ static uint32_t fill_topic_endpoints(
       ep->qos_is_transient_local = pub_info->qos_is_transient_local;
       ep->qos_is_reliable = true;
       ep->is_bridge = pub_info->is_bridge;
-      ep->is_rclcpp_node = pub_info->is_rclcpp_node;
       strscpy(ep->node_name, pub_info->node_name, NODE_NAME_BUFFER_SIZE);
       strscpy(ep->type_name, pub_info->type_name, TYPE_NAME_BUFFER_SIZE);
     }
@@ -2304,7 +2299,6 @@ static uint32_t fill_topic_endpoints(
       ep->qos_is_transient_local = sub_info->qos_is_transient_local;
       ep->qos_is_reliable = sub_info->qos_is_reliable;
       ep->is_bridge = sub_info->is_bridge;
-      ep->is_rclcpp_node = sub_info->is_rclcpp_node;
       strscpy(ep->node_name, sub_info->node_name, NODE_NAME_BUFFER_SIZE);
       strscpy(ep->type_name, sub_info->type_name, TYPE_NAME_BUFFER_SIZE);
     }
@@ -3258,10 +3252,9 @@ static long add_subscriber_cmd(union ioctl_add_subscriber_args __user * arg)
   if (ret) return ret;
 
   ret = agnocast_ioctl_add_subscriber(
-    topic_name_buf, ipc_ns, node_name_buf, type_name_buf, sub_args.is_rclcpp_node, pid,
-    sub_args.qos_depth, sub_args.qos_is_transient_local, sub_args.qos_is_reliable,
-    sub_args.is_take_sub, sub_args.ignore_local_publications, sub_args.is_bridge, sub_args.eventfd,
-    &sub_args);
+    topic_name_buf, ipc_ns, node_name_buf, type_name_buf, pid, sub_args.qos_depth,
+    sub_args.qos_is_transient_local, sub_args.qos_is_reliable, sub_args.is_take_sub,
+    sub_args.ignore_local_publications, sub_args.is_bridge, sub_args.eventfd, &sub_args);
   if (ret == 0) {
     if (copy_to_user(arg, &sub_args, sizeof(sub_args))) return -EFAULT;
   }
@@ -3290,8 +3283,8 @@ static long add_publisher_cmd(union ioctl_add_publisher_args __user * arg)
   if (ret) return ret;
 
   ret = agnocast_ioctl_add_publisher(
-    topic_name_buf, ipc_ns, node_name_buf, type_name_buf, pub_args.is_rclcpp_node, pid,
-    pub_args.qos_depth, pub_args.qos_is_transient_local, pub_args.is_bridge, &pub_args);
+    topic_name_buf, ipc_ns, node_name_buf, type_name_buf, pid, pub_args.qos_depth,
+    pub_args.qos_is_transient_local, pub_args.is_bridge, &pub_args);
   if (ret == 0) {
     if (copy_to_user(arg, &pub_args, sizeof(pub_args))) return -EFAULT;
   }
