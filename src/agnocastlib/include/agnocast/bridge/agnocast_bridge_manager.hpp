@@ -80,9 +80,8 @@ private:
 
   std::unordered_map<std::string, ServiceBridgeItem> active_service_bridges_;
 
-  // PoC (stage 1): advertise every Agnocast endpoint on the ROS 2 graph up front, reading the
-  // endpoints from the kernel module. Enabled by AGNOCAST_BRIDGE_SHOW=1. Nothing is relayed by
-  // these parts; the existing on-demand bridges above keep carrying the data.
+  // PoC: show every Agnocast endpoint on the ROS 2 graph up front, reading the endpoints from the
+  // kernel module, and carry the data through the shown parts (AGNOCAST_BRIDGE_SHOW=group).
   enum class ExecModel { PerPart, Grouped, PerTopic };
 
   // A part that could not be made is tried again while its counterpart lives, after a wait that
@@ -160,8 +159,6 @@ private:
     RetryState pub_writer_retry;
   };
 
-  // (topic name, endpoint id, is_publisher)
-  using ShownKey = std::tuple<std::string, topic_local_id_t, bool>;
   // Group mode (AGNOCAST_BRIDGE_SHOW=group): one set of parts per topic and QoS of the Agnocast
   // endpoints. (topic name, is_publisher, depth, transient local, reliable); a publisher has no
   // reliability, so it is always false for publisher groups.
@@ -227,8 +224,6 @@ private:
   std::atomic<uint64_t> demux_miss_count_ = 0;
   ExecModel exec_model_ = ExecModel::PerPart;
   std::string show_stats_path_;
-  std::map<ShownKey, ShownPart> shown_pubsub_;
-  std::map<ShownKey, std::string> failed_pubsub_;
   std::map<GroupKey, ShownPart> shown_groups_;
   // Group mode: the ROS 2 side of every topic is asked again only when the ROS 2 graph changed, and
   // at least every kFullRelaySync; a topic whose parts were just made or wait for a retry is asked
@@ -297,7 +292,6 @@ private:
   void profile_event(const std::string & ev, const std::string & fields);
 
   void sync_shown_parts();
-  void sync_relays(const std::string & topic_name, const std::vector<ShownKey> & keys);
   void sync_shown_groups();
   // Returns false when a write to the kernel module failed, to be tried again next sync.
   bool sync_group_relays(

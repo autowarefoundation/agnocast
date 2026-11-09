@@ -80,7 +80,7 @@ BridgeManager::BridgeManager()
   share_param_services_ =
     group_mode_ && share_param_env != nullptr && std::string(share_param_env) == "1";
   wait_mode_ = (show == "wait");
-  show_enabled_ = (show == "1") || group_mode_ || wait_mode_;
+  show_enabled_ = group_mode_ || wait_mode_;
   if (wait_mode_) {
     const char * wait_env = std::getenv("AGNOCAST_BRIDGE_WAIT_SEC");
     const double wait_sec = wait_env != nullptr ? std::atof(wait_env) : 30.0;
@@ -1430,165 +1430,13 @@ void BridgeManager::sync_shown_parts()
     sync_wait_mode();
     return;
   }
-  if (group_mode_) {
-    sync_shown_groups();
-    return;
-  }
-  const auto start = std::chrono::steady_clock::now();
-  retiring_receivers_.clear();
-  const uint32_t own_domain = static_cast<uint32_t>(
-    container_node_->get_node_base_interface()->get_context()->get_domain_id());
-
-  std::set<ShownKey> seen;
-  const auto topics = list_agnocast_topics();
-  const auto listed_at = std::chrono::steady_clock::now();
-  size_t created = 0;
-  for (const auto & topic : topics) {
-    if (topic.domain_id != own_domain || topic.name.rfind("/AGNOCAST_SRV_", 0) == 0) {
-      continue;
-    }
-
-    for (const auto & ep : get_topic_endpoints(topic.name, topic.domain_id)) {
-      const std::string type_name(ep.type_name, strnlen(ep.type_name, TYPE_NAME_BUFFER_SIZE));
-      if (ep.is_bridge || type_name.empty()) {
-        continue;
-      }
-
-      ShownKey key{topic.name, ep.id, ep.is_publisher};
-      seen.insert(key);
-      if (shown_pubsub_.count(key) > 0 || failed_pubsub_.count(key) > 0) {
-        continue;
-      }
-
-      const std::string node_name(ep.node_name, strnlen(ep.node_name, NODE_NAME_BUFFER_SIZE));
-      const int64_t part_start_ns = bridge_profile_enabled() ? bridge_profile_now_ns() : 0;
-      try {
-        ShownPart part;
-        part.owner = ep.is_rclcpp_node ? container_node_ : find_or_create_shadow_node(node_name);
-        const size_t depth = std::max<uint32_t>(ep.qos_depth, 1);
-        part.type_name = type_name;
-        part.qos_depth = static_cast<uint32_t>(depth);
-        part.qos_is_transient_local = ep.qos_is_transient_local;
-        if (ep.is_publisher) {
-          rclcpp::QoS qos{rclcpp::KeepLast(depth)};
-          qos.reliable();
-          if (ep.qos_is_transient_local) {
-            qos.transient_local();
-          }
-          part.writer = create_generic_publisher_cached(part.owner, topic.name, type_name, qos);
-        } else {
-          rclcpp::QoS qos{rclcpp::KeepLast(depth)};
-          if (ep.qos_is_reliable) {
-            qos.reliable();
-          } else {
-            qos.best_effort();
-          }
-          if (ep.qos_is_transient_local) {
-            qos.transient_local();
-          }
-          // T first, routed to this subscriber only, so that R never receives what it cannot pass
-          // on.
-          rclcpp::QoS sender_qos{rclcpp::KeepLast(depth)};
-          if (ep.qos_is_transient_local) {
-            sender_qos.transient_local();
-          }
-          auto sender = std::make_shared<agnocast::GenericPublisher>(
-            container_node_.get(), topic.name, type_name, sender_qos, agnocast::PublisherOptions{},
-            agnocast::PublisherRole::BridgeInternal);
-          set_bridge_route(topic.name, sender->get_id(), true, ep.id, false);
-          part.sender = sender;
-
-          part.group = create_shown_part_group(part.owner);
-          rclcpp::SubscriptionOptions options;
-          options.callback_group = part.group;
-          options.ignore_local_publications = true;
-          part.reader = create_generic_subscription_cached(
-            part.owner, topic.name, type_name, qos,
-            r2a_reader_callback([this, sender](const rclcpp::SerializedMessage & msg) {
-              shown_reader_msg_count_.fetch_add(1, std::memory_order_relaxed);
-              sender->publish(msg);
-            }),
-            options);
-          attach_shown_part_group(part);
-        }
-        shown_pubsub_.emplace(key, std::move(part));
-        created++;
-        if (bridge_profile_enabled()) {
-          profile_event(
-            "part", std::string(R"("kind":")") + (ep.is_publisher ? "writer" : "reader") +
-                      R"(","dur_us":)" +
-                      std::to_string((bridge_profile_now_ns() - part_start_ns) / 1000) +
-                      R"(,"name":")" + topic.name + R"(","type":")" + type_name + "\"");
-        }
-      } catch (const std::exception & e) {
-        RCLCPP_WARN(
-          logger_, "Failed to show %s of '%s' (type '%s', node '%s'): %s",
-          ep.is_publisher ? "publisher" : "subscriber", topic.name.c_str(), type_name.c_str(),
-          node_name.c_str(), e.what());
-        failed_pubsub_.emplace(key, e.what());
-      }
-    }
-  }
-
-  for (auto it = shown_pubsub_.begin(); it != shown_pubsub_.end();) {
-    if (seen.count(it->first) > 0) {
-      ++it;
-      continue;
-    }
-    auto & part = it->second;
-    if (part.receiver && part.relay_group == relay_shared_group_) {
-      set_bridge_route(
-        std::get<0>(it->first), part.receiver->get_id(), false, std::get<1>(it->first), true);
-      retiring_receivers_.push_back(part.receiver);
-    }
-    detach_relay_group(part.relay_group);
-    detach_shown_part_group(part);
-    it = shown_pubsub_.erase(it);
-  }
-
-  // Stage 2: start, pause and resume the carrying parts, topic by topic.
-  const auto relay_start = std::chrono::steady_clock::now();
-  for (auto it = shown_pubsub_.begin(); it != shown_pubsub_.end();) {
-    const std::string topic_name = std::get<0>(it->first);
-    std::vector<ShownKey> keys;
-    for (; it != shown_pubsub_.end() && std::get<0>(it->first) == topic_name; ++it) {
-      keys.push_back(it->first);
-    }
-    sync_relays(topic_name, keys);
-  }
-  if (bridge_profile_enabled()) {
-    profile_event(
-      "relay_sync",
-      R"("dur_us":)" + std::to_string(std::chrono::duration_cast<std::chrono::microseconds>(
-                                        std::chrono::steady_clock::now() - relay_start)
-                                        .count()));
-  }
-  for (auto it = failed_pubsub_.begin(); it != failed_pubsub_.end();) {
-    it = (seen.count(it->first) > 0) ? std::next(it) : failed_pubsub_.erase(it);
-  }
-
-  retire_dead_services();
-  retry_failed_services();
-
-  if (bridge_profile_enabled() && created > 0) {
-    const auto to_us = [](std::chrono::steady_clock::duration d) {
-      return std::to_string(std::chrono::duration_cast<std::chrono::microseconds>(d).count());
-    };
-    profile_event(
-      "show", R"("topics":)" + std::to_string(topics.size()) + R"(,"list_us":)" +
-                to_us(listed_at - start) + R"(,"created":)" + std::to_string(created) +
-                R"(,"total_us":)" + to_us(std::chrono::steady_clock::now() - start));
-  }
-  report_shown_parts(std::chrono::steady_clock::now() - start);
+  sync_shown_groups();
 }
 
 void BridgeManager::report_shown_parts(std::chrono::steady_clock::duration sync_time)
 {
   size_t writers = 0;
   size_t readers = 0;
-  for (const auto & [key, part] : shown_pubsub_) {
-    (part.writer ? writers : readers)++;
-  }
   for (const auto & [key, part] : shown_groups_) {
     if (part.pub_writers) {
       std::lock_guard<std::mutex> lock(part.pub_writers->mtx);
@@ -1610,9 +1458,8 @@ void BridgeManager::report_shown_parts(std::chrono::steady_clock::duration sync_
   }
   // Threads are logged too: CIE spawns a group's thread on its next monitoring pass, after the
   // part.
-  const size_t part_num = shown_pubsub_.size() + shown_groups_.size() + shown_services_.size() +
-                          failed_pubsub_.size() + failed_groups_.size() + wait_parts_.size() +
-                          failed_wait_parts_.size() + demux_receivers_.size();
+  const size_t part_num = shown_groups_.size() + shown_services_.size() + failed_groups_.size() +
+                          wait_parts_.size() + failed_wait_parts_.size() + demux_receivers_.size();
   const int thread_num = count_dir_entries("/proc/self/task");
   if (
     part_num == last_logged_part_num_ && thread_num == last_logged_thread_num_ &&
@@ -1649,11 +1496,10 @@ void BridgeManager::report_shown_parts(std::chrono::steady_clock::duration sync_
                                         : "per_topic",
     wait_mode_    ? "wait"
     : demux_mode_ ? "group_demux"
-    : group_mode_ ? "group"
-                  : "pubsub",
+                  : "group",
     writers, readers, shown_services_.size(),
-    failed_pubsub_.size() + failed_groups_.size() + failed_wait_parts_.size() +
-      failed_services_.size() + failed_a2r_clients_.size(),
+    failed_groups_.size() + failed_wait_parts_.size() + failed_services_.size() +
+      failed_a2r_clients_.size(),
     shadows, thread_num, count_dir_entries("/proc/self/fd"), read_rss_kb(),
     static_cast<long long>(sync_ms),
     static_cast<unsigned long long>(shown_reader_msg_count_.load(std::memory_order_relaxed)),
@@ -1724,85 +1570,6 @@ void BridgeManager::detach_relay_group(const rclcpp::CallbackGroup::SharedPtr & 
     executor_->detach_shared_callback_group(group);
   } else {
     executor_->stop_callback_group(group);
-  }
-}
-
-void BridgeManager::sync_relays(const std::string & topic_name, const std::vector<ShownKey> & keys)
-{
-  const auto own = own_node_names();
-  const auto is_external = [&own](const rclcpp::TopicEndpointInfo & info) {
-    std::string ns = info.node_namespace();
-    const std::string fqn = (ns == "/" ? "" : ns) + "/" + info.node_name();
-    return own.count(fqn) == 0;
-  };
-  const auto subs = container_node_->get_subscriptions_info_by_topic(topic_name);
-  const auto pubs = container_node_->get_publishers_info_by_topic(topic_name);
-  const auto external_subs =
-    static_cast<uint32_t>(std::count_if(subs.begin(), subs.end(), is_external));
-  const auto external_pubs =
-    static_cast<uint32_t>(std::count_if(pubs.begin(), pubs.end(), is_external));
-
-  write_external_ros2_nums(topic_name, external_subs, external_pubs);
-
-  for (const auto & key : keys) {
-    auto & part = shown_pubsub_.at(key);
-    if (!std::get<2>(key)) {
-      continue;  // R2A: T is created with R and always carries.
-    }
-    const topic_local_id_t publisher_id = std::get<1>(key);
-
-    // A2R: I exists only once W has had an external reader, and is paused while it has none.
-    if (!part.receiver) {
-      if (external_subs == 0) {
-        continue;
-      }
-      const int64_t start_ns = bridge_profile_enabled() ? bridge_profile_now_ns() : 0;
-      try {
-        rclcpp::QoS qos{rclcpp::KeepLast(part.qos_depth)};
-        qos.reliable();
-        if (part.qos_is_transient_local) {
-          qos.transient_local();
-        }
-        part.relay_group = create_relay_group();
-        agnocast::SubscriptionOptions options;
-        options.callback_group = part.relay_group;
-        options.ignore_local_publications = true;
-        auto writer = part.writer;
-        set_next_bridge_subscription_paused(true);
-        part.receiver = std::make_shared<agnocast::GenericSubscription>(
-          container_node_.get(), topic_name, part.type_name, qos,
-          [writer](const rclcpp::SerializedMessage & msg) { writer->publish(msg); }, options,
-          agnocast::SubscriptionRole::BridgeInternal);
-        // Routed before the group reaches the executor, so the first receive is already routed.
-        set_bridge_route(topic_name, part.receiver->get_id(), false, publisher_id, false);
-        attach_relay_group(part.relay_group);
-        part.relay_paused = false;
-        if (bridge_profile_enabled()) {
-          profile_event(
-            "part", R"("kind":"receiver","dur_us":)" +
-                      std::to_string((bridge_profile_now_ns() - start_ns) / 1000) + R"(,"name":")" +
-                      topic_name + "\"");
-        }
-      } catch (const std::exception & e) {
-        set_next_bridge_subscription_paused(false);
-        RCLCPP_WARN(
-          logger_, "Failed to start relaying '%s' (publisher %d): %s", topic_name.c_str(),
-          publisher_id, e.what());
-        part.receiver.reset();
-        part.relay_group.reset();
-      }
-      continue;
-    }
-
-    const bool want_paused = (external_subs == 0);
-    if (want_paused != part.relay_paused) {
-      if (set_bridge_route(topic_name, part.receiver->get_id(), false, publisher_id, want_paused)) {
-        part.relay_paused = want_paused;
-        profile_event(
-          "relay", std::string(R"("state":")") + (want_paused ? "paused" : "resumed") +
-                     R"(","name":")" + topic_name + "\"");
-      }
-    }
   }
 }
 
