@@ -237,9 +237,9 @@ private:
   std::chrono::steady_clock::time_point last_full_relay_sync_;
   // Also asked again: a topic whose Agnocast endpoints changed since the last sync (the kmod may
   // have made the topic anew, losing what was written to it), and one whose kmod writes failed
-  // (review R3-5).
+  // (review R3-5), tried again at growing intervals while the writes keep failing (review R4-7).
   std::map<std::string, std::vector<std::pair<topic_local_id_t, bool>>> topic_endpoint_ids_;
-  std::set<std::string> relay_pending_topics_;
+  std::map<std::string, RetryState> relay_pending_topics_;
   std::map<GroupKey, RetryState> failed_groups_;
   std::map<std::string, ShownPart> shown_services_;
   // R2A services whose parts could not be made, with the request to make them from.

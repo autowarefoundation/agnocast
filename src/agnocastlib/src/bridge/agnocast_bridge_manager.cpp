@@ -2265,25 +2265,30 @@ void BridgeManager::sync_shown_groups()
     last_full_relay_sync_ = relay_start;
   }
   const auto own = own_node_names();
-  const auto pending_topics = std::move(relay_pending_topics_);
-  relay_pending_topics_.clear();
   size_t relayed_topics = 0;
+  std::set<std::string> shown_topics;
   for (auto it = shown_groups_.begin(); it != shown_groups_.end();) {
     const std::string topic_name = std::get<0>(it->first);
+    shown_topics.insert(topic_name);
     std::vector<GroupKey> keys;
     bool retrying = false;
     for (; it != shown_groups_.end() && std::get<0>(it->first) == topic_name; ++it) {
       keys.push_back(it->first);
       retrying |= it->second.relay_retry.failures > 0 || it->second.pub_writer_retry.failures > 0;
     }
-    if (
-      full_relay_sync || retrying || new_topics.count(topic_name) > 0 ||
-      pending_topics.count(topic_name) > 0) {
-      if (!sync_group_relays(topic_name, keys, own)) {
-        relay_pending_topics_.insert(topic_name);
+    const auto pending = relay_pending_topics_.find(topic_name);
+    const bool pending_due = pending != relay_pending_topics_.end() && retry_due(pending->second);
+    if (full_relay_sync || retrying || new_topics.count(topic_name) > 0 || pending_due) {
+      if (sync_group_relays(topic_name, keys, own)) {
+        relay_pending_topics_.erase(topic_name);
+      } else {
+        note_failure(relay_pending_topics_[topic_name], "kmod write");
       }
       relayed_topics++;
     }
+  }
+  for (auto it = relay_pending_topics_.begin(); it != relay_pending_topics_.end();) {
+    it = shown_topics.count(it->first) > 0 ? std::next(it) : relay_pending_topics_.erase(it);
   }
   if (demux_mode_) {
     std::set<std::string> a2r_topics;
@@ -2441,7 +2446,12 @@ bool BridgeManager::sync_group_relays(
       pub_transient_local |= (rmw_qos.durability == RMW_QOS_POLICY_DURABILITY_TRANSIENT_LOCAL);
     }
   }
-  written &= write_external_ros2_nums(topic_name, external_subs, external_pubs);
+  if (test_fail("relay_write")) {
+    RCLCPP_INFO(logger_, "Injected a kmod write failure on '%s'", topic_name.c_str());
+    written = false;
+  } else {
+    written &= write_external_ros2_nums(topic_name, external_subs, external_pubs);
+  }
 
   for (const auto & key : keys) {
     auto & part = shown_groups_.at(key);
