@@ -2267,6 +2267,11 @@ void BridgeManager::sync_shown_groups()
   const auto own = own_node_names();
   size_t relayed_topics = 0;
   std::set<std::string> shown_topics;
+  // A failed part is synced again only when its retry is due: until then the sync would find
+  // nothing to do (review R4-7).
+  const auto due = [this](const RetryState & state) {
+    return state.failures > 0 && retry_due(state);
+  };
   for (auto it = shown_groups_.begin(); it != shown_groups_.end();) {
     const std::string topic_name = std::get<0>(it->first);
     shown_topics.insert(topic_name);
@@ -2274,7 +2279,7 @@ void BridgeManager::sync_shown_groups()
     bool retrying = false;
     for (; it != shown_groups_.end() && std::get<0>(it->first) == topic_name; ++it) {
       keys.push_back(it->first);
-      retrying |= it->second.relay_retry.failures > 0 || it->second.pub_writer_retry.failures > 0;
+      retrying |= due(it->second.relay_retry) || due(it->second.pub_writer_retry);
     }
     const auto pending = relay_pending_topics_.find(topic_name);
     const bool pending_due = pending != relay_pending_topics_.end() && retry_due(pending->second);
