@@ -3,7 +3,7 @@
 Reads the local Agnocast state via the existing NS-scoped ioctl wrapper
 (libagnocast_ioctl_wrapper.so) and publishes it as AgnocastDaemonState on
 ``/_agnocast_discovery`` so other namespaces and ECUs running ros2agnocast
-tooling can observe and make bridge generation decisions.
+tooling can observe them.
 
 One daemon process is intended to run per (IPC namespace, ROS_DOMAIN_ID):
 gossip is published on the agent's DDS domain, so a namespace shared by
@@ -26,7 +26,6 @@ import sys
 import uuid
 
 import rclpy
-from rclpy.clock import Clock, ClockType
 from rclpy.executors import ExternalShutdownException
 from rclpy.node import Node
 from rclpy.parameter import Parameter
@@ -39,8 +38,6 @@ from ros2agnocast_discovery_msgs.msg import (
     AgnocastTopic,
 )
 
-from . import bridge_decider
-from . import domain_bridge_config
 from .type_registry import TypeRegistryReader
 
 
@@ -57,10 +54,6 @@ SELF_IPC_NS_PATH = '/proc/self/ns/ipc'
 # constants — they happen to share the value 256 today.
 NODE_NAME_BUFFER_SIZE = 256
 TOPIC_NAME_BUFFER_SIZE = 256
-# How long a remote daemon's last snapshot may sit in _remote_states without
-# being refreshed before we drop it. Matches the gossip Liveliness lease so
-# DDS-side liveliness loss and local prune happen on the same timescale.
-REMOTE_STATE_STALE_SEC = 30.0
 # Opt-in idle-exit (--exit-when-idle CLI flag or the env var): the agent exits
 # once its (IPC NS, domain) has no Agnocast node.
 # Off by default, so a launch-started agent runs until the launch stops it.
@@ -275,55 +268,6 @@ def _read_ros_domain_id() -> int:
     return value
 
 
-def _report_unloaded_config(logger, path, error, from_env) -> None:
-    """Report a config that contributed no rules, at the level its cause deserves."""
-    if isinstance(error, FileNotFoundError):
-        if from_env:
-            logger.warn(
-                f'{domain_bridge_config.CONFIG_ENV} lists {path}, which does not '
-                'exist; no cross-domain bridge will be forced for the topics it names')
-        else:
-            logger.info(
-                f'no domain bridge config at {path}; cross-domain bridge forcing '
-                f'is off (set {domain_bridge_config.CONFIG_ENV} to use another path)')
-        return
-    # One bad entry disables the whole file, not just its topic, and domain_bridge refuses the
-    # same file for anything yaml-cpp cannot convert. Hence error level.
-    logger.error(
-        f'cannot load {path} ({error}); cross-domain bridge forcing is off for every topic '
-        'it names, so any of them split across an IPC namespace and a ROS domain will not flow')
-
-
-def _load_domain_rules(logger=None) -> list:
-    """Return the domain bridge rules from the configs, or [].
-
-    Every outcome is logged: a silently empty rule list looks exactly like the
-    cross-domain deadlock this forcing exists to break. A config that cannot be
-    read is reported and skipped rather than fatal, so it never takes the gossip
-    publication down.
-    """
-    paths, from_env = domain_bridge_config.resolve_config_paths()
-    if from_env and logger is not None:
-        shadowed = domain_bridge_config.shadowed_drop_ins()
-        if shadowed:
-            logger.warn(
-                f'{domain_bridge_config.SHADOWED_DROP_INS_NOTICE}: {", ".join(shadowed)}')
-
-    rules = []
-    for result in domain_bridge_config.load_domain_bridge_rules(paths):
-        if result.error is not None:
-            if logger is not None:
-                _report_unloaded_config(logger, result.path, result.error, from_env)
-            continue
-        rules.extend(result.rules)
-        if logger is not None:
-            logger.info(f'{result.path}: {len(result.rules)} domain bridge rule(s) loaded')
-            if result.skipped:
-                logger.warn(
-                    f'{result.path}: no from_domain/to_domain for {", ".join(result.skipped)}')
-    return rules
-
-
 def _gossip_qos() -> QoSProfile:
     return QoSProfile(
         reliability=ReliabilityPolicy.RELIABLE,
@@ -349,10 +293,9 @@ def _read_agent_version() -> str:
 class DiscoveryAgent(Node):
     """rclpy Node that publishes the local Agnocast state every PUBLISH_INTERVAL_SEC.
 
-    Also subscribes to its own gossip topic and caches the latest snapshot per
-    ``(host_uuid, ipc_ns_inode)``; each tick the bridge decider diffs that
-    against the local state and issues cross-NS bridge requests, plus the
-    cross-domain ones implied by the domain bridge rule config.
+    It does not ask the bridge managers for bridges: the bridge shows every
+    Agnocast endpoint on the ROS 2 graph up front, so the other namespace's
+    bridge (or domain_bridge) meets it there.
     """
 
     def __init__(
@@ -376,21 +319,11 @@ class DiscoveryAgent(Node):
         )
         self._lib = _load_ioctl_wrapper()
         self._agnocast_version = _read_agent_version()
-        # Independent wall-clock for prune / receive timestamps so they stay
-        # consistent even if a future change accidentally enables sim time.
-        self._clock = Clock(clock_type=ClockType.SYSTEM_TIME)
         self._registry = registry if registry is not None else TypeRegistryReader(
             self._ipc_ns_inode, logger=self.get_logger())
-        self._domain_rules = _load_domain_rules(self.get_logger())
-        # (topic, domain) -> (reason, ticks unforced); the decider escalates from info to warn
-        # off this, so it has to outlive the tick.
-        self._unforced_reasons = {}
 
         qos = _gossip_qos()
         self._pub = self.create_publisher(AgnocastDaemonState, GOSSIP_TOPIC, qos)
-        self._sub = self.create_subscription(
-            AgnocastDaemonState, GOSSIP_TOPIC, self._on_remote_state, qos)
-        self._remote_states = {}
 
         if exit_when_idle is None:
             exit_when_idle = _exit_when_idle_enabled()
@@ -406,9 +339,7 @@ class DiscoveryAgent(Node):
     def _on_tick(self) -> None:
         self._registry.rebuild()
         self._registry.cleanup_dead_pids()
-        self._prune_stale_remote_states()
-        snapshot = self.publish_snapshot()
-        self._dispatch_bridge_requests(snapshot)
+        self.publish_snapshot()
         if self._exit_when_idle:
             self._maybe_exit_when_idle()
 
@@ -427,44 +358,11 @@ class DiscoveryAgent(Node):
                 'exiting.')
             raise ExternalShutdownException()
 
-    def _prune_stale_remote_states(
-            self, now_sec: float | None = None,
-            stale_after_sec: float = REMOTE_STATE_STALE_SEC) -> None:
-        """Drop ``_remote_states`` entries whose local arrival time is too old.
-
-        Mirrors the DDS Liveliness lease so dead-peer snapshots don't leak
-        memory. Cross-ECU clocks aren't synced, so local arrival time is
-        the freshness reference rather than the publisher's stamp.
-        """
-        if now_sec is None:
-            now_sec = self._clock.now().nanoseconds / 1e9
-        stale_keys = [
-            key for key, (_msg, received_at) in self._remote_states.items()
-            if now_sec - received_at > stale_after_sec
-        ]
-        for key in stale_keys:
-            del self._remote_states[key]
-
     def publish_snapshot(self) -> AgnocastDaemonState:
         """Build and publish the current local AgnocastDaemonState."""
         msg = self.build_state()
         self._pub.publish(msg)
         return msg
-
-    def _dispatch_bridge_requests(self, local_state: AgnocastDaemonState) -> None:
-        remote_states = {key: msg for key, (msg, _received_at) in self._remote_states.items()}
-        requests = bridge_decider.decide_bridges(local_state, remote_states)
-        requests += bridge_decider.decide_domain_rule_bridges(
-            local_state, self._domain_rules, domain_id=self._domain_id,
-            logger=self.get_logger(), reported=self._unforced_reasons)
-        if requests:
-            bridge_decider.dispatch_requests(
-                requests, self._ipc_ns_inode, logger=self.get_logger())
-
-        service_requests = bridge_decider.decide_service_bridges(local_state, remote_states)
-        if service_requests:
-            bridge_decider.dispatch_service_requests(
-                service_requests, self._ipc_ns_inode, logger=self.get_logger())
 
     def build_state(self) -> AgnocastDaemonState:
         msg = AgnocastDaemonState()
@@ -475,17 +373,6 @@ class DiscoveryAgent(Node):
         msg.ipc_ns_inode = self._ipc_ns_inode
         msg.topics = read_local_topics(self._lib, self._registry, self._domain_id)
         return msg
-
-    def _on_remote_state(self, msg: AgnocastDaemonState) -> None:
-        if msg.host_uuid == self._host_uuid and msg.ipc_ns_inode == self._ipc_ns_inode:
-            return
-        received_at = self._clock.now().nanoseconds / 1e9
-        self._remote_states[(msg.host_uuid, msg.ipc_ns_inode)] = (msg, received_at)
-
-    @property
-    def remote_states(self) -> dict:
-        """Map of ``(host_uuid, ipc_ns_inode)`` to ``(msg, received_at_sec)``."""
-        return self._remote_states
 
 
 def main(argv=None) -> int:

@@ -157,17 +157,6 @@ std::string get_bridge_node_name(const uint64_t self_ipc_ns_inode)
   return node_name;
 }
 
-rclcpp::QoS daemon_request_qos(const BridgeMsgDaemonPubSubPayload & req)
-{
-  return rclcpp::QoS(req.qos_depth)
-    .durability(
-      req.qos_is_transient_local ? rclcpp::DurabilityPolicy::TransientLocal
-                                 : rclcpp::DurabilityPolicy::Volatile)
-    .reliability(
-      req.qos_is_reliable ? rclcpp::ReliabilityPolicy::Reliable
-                          : rclcpp::ReliabilityPolicy::BestEffort);
-}
-
 SubscriberCountResult get_agnocast_subscriber_count(const std::string & topic_name)
 {
   union ioctl_get_subscriber_num_args args = {};

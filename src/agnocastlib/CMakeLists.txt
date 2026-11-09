@@ -166,7 +166,6 @@ if(BUILD_TESTING)
     test/unit/test_agnocast_generic_publisher.cpp
     test/unit/test_agnocast_publisher.cpp
     test/unit/test_qos_parameters.cpp
-    test/unit/test_daemon_bridge_uds.cpp
     test/unit/test_agnocast_bridge_uds.cpp
     test/unit/test_discovery_agent_auto_fork.cpp
     test/unit/test_bridge_node_name.cpp

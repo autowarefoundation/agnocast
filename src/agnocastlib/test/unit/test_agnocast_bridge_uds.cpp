@@ -1,3 +1,5 @@
+#include "agnocast/agnocast_utils.hpp"
+#include "agnocast/bridge/agnocast_bridge_msg.hpp"
 #include "agnocast/bridge/agnocast_bridge_uds.hpp"
 
 #include <rclcpp/logger.hpp>
@@ -13,6 +15,7 @@
 #include <cerrno>
 #include <cstddef>
 #include <cstdint>
+#include <cstdlib>
 #include <cstring>
 #include <stdexcept>
 #include <string>
@@ -51,6 +54,33 @@ public:
 
 private:
   int fd_;
+};
+
+// Restores ROS_DOMAIN_ID to its pre-test value on scope exit, so tests that
+// mutate it don't leak into later tests (the runner may start with it set).
+class ScopedRosDomainId
+{
+public:
+  ScopedRosDomainId()
+  {
+    const char * value = getenv("ROS_DOMAIN_ID");
+    if (value != nullptr) {
+      had_value_ = true;
+      old_value_ = value;
+    }
+  }
+  ~ScopedRosDomainId()
+  {
+    if (had_value_) {
+      setenv("ROS_DOMAIN_ID", old_value_.c_str(), 1);
+    } else {
+      unsetenv("ROS_DOMAIN_ID");
+    }
+  }
+
+private:
+  bool had_value_ = false;
+  std::string old_value_;
 };
 
 }  // namespace
@@ -164,4 +194,84 @@ TEST(BridgeUdsSendTest, InvalidAddressFailsFast)
   // BRIDGE_UDS_SEND_MAX_RETRIES * BRIDGE_UDS_SEND_RETRY_INTERVAL_US retrying.
   EXPECT_FALSE(agnocast::send_bridge_uds_message("", &byte, sizeof(byte), logger));
   EXPECT_FALSE(agnocast::send_bridge_uds_message("no-nul", &byte, sizeof(byte), logger));
+}
+
+// Moved from test_daemon_bridge_uds.cpp when the discovery agent stopped sending bridge requests.
+// Applications pack a BridgeMsg with one of these payloads and send it to the bridge manager.
+TEST(BridgeMsgTest, TypeNumeric)
+{
+  EXPECT_EQ(static_cast<uint32_t>(agnocast::BridgeMsgType::PubSub), 0u);
+  EXPECT_EQ(static_cast<uint32_t>(agnocast::BridgeMsgType::Service), 1u);
+}
+
+TEST(BridgeMsgTest, WireLayout)
+{
+  EXPECT_EQ(offsetof(agnocast::BridgeMsg, type), 0u);
+  EXPECT_EQ(offsetof(agnocast::BridgeMsg, payload), 4u);
+  EXPECT_EQ(
+    agnocast::bridge_msg_wire_size<agnocast::BridgeMsgPubSubPayload>(),
+    4u + sizeof(agnocast::BridgeMsgPubSubPayload));
+  EXPECT_EQ(
+    agnocast::bridge_msg_wire_size<agnocast::BridgeMsgServicePayload>(),
+    4u + sizeof(agnocast::BridgeMsgServicePayload));
+}
+
+// An empty ROS_DOMAIN_ID (set but "") means "no domain": no `_d` suffix.
+TEST(BridgeManagerUdsAddrTest, EmptyDomainIdHasNoSuffix)
+{
+  const ScopedRosDomainId guard;
+  setenv("ROS_DOMAIN_ID", "", 1);
+  const auto addr = agnocast::create_uds_addr_for_bridge();
+  ASSERT_FALSE(addr.empty());
+  EXPECT_EQ(addr[0], '\0');
+  const auto expected =
+    "agnocast_bridge_manager_" + std::to_string(agnocast::get_self_ipc_ns_inode());
+  EXPECT_EQ(addr.substr(1), expected);
+}
+
+TEST(BridgeManagerUdsAddrTest, AppendsDomainId)
+{
+  const ScopedRosDomainId guard;
+  setenv("ROS_DOMAIN_ID", "7", 1);
+  const auto addr = agnocast::create_uds_addr_for_bridge();
+  ASSERT_FALSE(addr.empty());
+  EXPECT_EQ(addr[0], '\0');
+  const auto expected =
+    "agnocast_bridge_manager_" + std::to_string(agnocast::get_self_ipc_ns_inode()) + "_d7";
+  EXPECT_EQ(addr.substr(1), expected);
+}
+
+TEST(BridgeManagerUdsAddrTest, UnsetDomainIdHasNoSuffix)
+{
+  const ScopedRosDomainId guard;
+  unsetenv("ROS_DOMAIN_ID");
+  const auto addr = agnocast::create_uds_addr_for_bridge();
+  ASSERT_FALSE(addr.empty());
+  EXPECT_EQ(addr[0], '\0');
+  const auto expected =
+    "agnocast_bridge_manager_" + std::to_string(agnocast::get_self_ipc_ns_inode());
+  EXPECT_EQ(addr.substr(1), expected);
+}
+
+// The kmod keys the bridge manager on get_ros_domain_id(), so every spelling that
+// parses to the same domain must produce the same address. Otherwise processes
+// sharing a domain bind/send to different sockets and never reach each other.
+TEST(BridgeManagerUdsAddrTest, IsCanonicalPerDomain)
+{
+  const ScopedRosDomainId guard;
+  const auto addr_for = [](const char * value) {
+    setenv("ROS_DOMAIN_ID", value, 1);
+    return agnocast::create_uds_addr_for_bridge();
+  };
+
+  unsetenv("ROS_DOMAIN_ID");
+  const auto domain_0 = agnocast::create_uds_addr_for_bridge();
+
+  // Spellings that get_ros_domain_id() normalizes to 0.
+  EXPECT_EQ(addr_for("0"), domain_0);
+  EXPECT_EQ(addr_for("abc"), domain_0);
+  EXPECT_EQ(addr_for("-5"), domain_0);
+  EXPECT_EQ(addr_for("4294967296"), domain_0);
+
+  EXPECT_EQ(addr_for("007"), addr_for("7"));
 }

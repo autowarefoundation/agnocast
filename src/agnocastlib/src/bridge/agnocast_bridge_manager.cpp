@@ -269,16 +269,6 @@ void BridgeManager::parse_and_enqueue(const void * data, std::size_t size)
         return;
       }
       break;
-    case BridgeMsgType::DaemonPubSub:
-      if (!validate_variant_size(bridge_msg_wire_size<BridgeMsgDaemonPubSubPayload>())) {
-        return;
-      }
-      break;
-    case BridgeMsgType::DaemonService:
-      if (!validate_variant_size(bridge_msg_wire_size<BridgeMsgDaemonServicePayload>())) {
-        return;
-      }
-      break;
     default:
       RCLCPP_WARN(
         logger_, "Received bridge message with unknown type: %u", static_cast<uint32_t>(msg.type));
@@ -322,12 +312,6 @@ void BridgeManager::dispatch_bridge_message(const BridgeMsg & msg)
     case BridgeMsgType::PubSub:
       // The topics are read from the kmod each sync; the request only wakes the worker, so that a
       // new endpoint is shown without waiting for the timeout.
-      break;
-    case BridgeMsgType::DaemonPubSub:
-    case BridgeMsgType::DaemonService:
-      // The discovery agent's requests for a bridge across IPC namespaces or ROS domains: the
-      // parts shown up front already meet the other side's bridge (or domain_bridge) on the ROS 2
-      // graph, so there is nothing to force.
       break;
     default: {
       // parse_and_enqueue() must reject every unknown type before enqueuing,
