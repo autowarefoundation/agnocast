@@ -2156,7 +2156,8 @@ int agnocast_ioctl_set_bridge_route(
 
   if (route_args->is_publisher) {
     struct publisher_info * pub_info = find_publisher_info(wrapper, route_args->id);
-    if (!pub_info || !pub_info->is_bridge) {
+    // Only a subscriber can be paused (review R14-6).
+    if (!pub_info || !pub_info->is_bridge || route_args->paused) {
       ret = -EINVAL;
       goto unlock;
     }
@@ -2292,6 +2293,9 @@ static uint32_t fill_topic_endpoints(
   hash_for_each(wrapper->topic->sub_info_htable, bkt_sub_info, sub_info, node)
   {
     if (sub_info->domain_id != wrapper->domain_id) continue;
+    // As for the publishers: one whose process exited is gone, until the exit worker removes it
+    // (review R14-7).
+    if (!owner_is_alive(sub_info->pid)) continue;
 
     if (num < capacity) {
       struct topic_endpoint_ret * ep = &buf[num];

@@ -104,6 +104,11 @@ void test_case_bridge_route_only_from_the_endpoint_owner(struct kunit * test)
   KUNIT_EXPECT_EQ(
     test, agnocast_ioctl_set_bridge_route(TOPIC_NAME, current->nsproxy->ipc_ns, 1000, &pub_args),
     0);
+  // A publisher cannot be paused (review R14-6).
+  pub_args.paused = true;
+  KUNIT_EXPECT_EQ(
+    test, agnocast_ioctl_set_bridge_route(TOPIC_NAME, current->nsproxy->ipc_ns, 1000, &pub_args),
+    -EINVAL);
 }
 
 void test_case_bridge_qos_only_from_the_endpoint_owner(struct kunit * test)

@@ -1222,6 +1222,14 @@ void BridgeManager::sync_a2r_services()
         RCLCPP_INFO(
           logger_, "A2R shown: ROS 2 service of '%s' back; Agnocast service resumed",
           service_name.c_str());
+      } else {
+        // Dropped instead, as when a pause fails, and made again on a later tick (review R14-4).
+        RCLCPP_WARN(
+          logger_, "A2R shown: could not resume the Agnocast service of '%s' (%s); making it again",
+          service_name.c_str(), std::strerror(errno));
+        stop_group(part.server_group);
+        part.server_group.reset();
+        drop_a2r_server(part);
       }
     }
     ++it;
@@ -1930,19 +1938,26 @@ bool BridgeManager::sync_group_relays(
     // The depth first: a resumed transient-local receiver is woken at once and takes as many
     // messages as its depth allows then (review R10-1).
     if (!want_paused && want_depth > part.applied_depth) {
+      // A failed raise is tried again at the receiver's growing intervals and warned once per
+      // error, even when a full relay sync comes sooner (review R13-3, R14-5).
+      if (!retry_due(part.relay_retry)) {
+        continue;
+      }
       if (set_bridge_qos(
             topic_name, part.receiver->get_id(), false, want_depth, part.applied_transient_local)) {
         part.applied_depth = want_depth;
+        part.relay_retry = {};
       } else {
-        const int error = errno;
+        const std::string error = std::strerror(errno);
         written = false;
-        // Logged per topic at each retry, which the relay sync spaces out (review R13-3).
-        RCLCPP_WARN(
-          logger_, "Could not raise the depth of the receiver of '%s' to %u (%s); %s",
-          topic_name.c_str(), want_depth, std::strerror(error),
-          part.relay_paused ? "it stays paused until it can be raised"
-                            : "it keeps the old depth until it can be raised");
-        continue;  // Not resumed with the old depth: tried again on the next sync (review R11-4).
+        if (note_failure(part.relay_retry, error)) {
+          RCLCPP_WARN(
+            logger_, "Could not raise the depth of the receiver of '%s' to %u (%s); %s",
+            topic_name.c_str(), want_depth, error.c_str(),
+            part.relay_paused ? "it stays paused until it can be raised"
+                              : "it keeps the old depth until it can be raised");
+        }
+        continue;  // Not resumed with the old depth (review R11-4).
       }
     }
     if (want_paused != part.relay_paused) {
