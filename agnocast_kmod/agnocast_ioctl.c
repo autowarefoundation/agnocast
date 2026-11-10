@@ -2186,14 +2186,19 @@ int agnocast_ioctl_set_bridge_route(
     sub_info->route_qos_is_transient_local = route_args->qos_is_transient_local;
     sub_info->route_qos_depth = route_args->qos_depth;
     sub_info->paused = route_args->paused;
+    bool hand_latest = false;
     if (resuming) {
       if (sub_info->qos_is_transient_local && !route_args->resume_from_next) {
         sub_info->latest_received_entry_id = -1;
+        hand_latest = true;
       } else {
         sub_info->latest_received_entry_id = wrapper->topic->current_entry_id++;
       }
     }
     rebuild_all_notify_lists(wrapper);
+    // A subscriber resumed to take the latest messages is woken for them: no publish may come to
+    // wake it, and a running subscriber receives only when woken (review R9-1, plan A).
+    if (hand_latest && sub_info->notify_ctx) agnocast_eventfd_signal(sub_info->notify_ctx);
   }
 
 unlock:

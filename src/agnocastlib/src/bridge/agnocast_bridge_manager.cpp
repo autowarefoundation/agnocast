@@ -1710,11 +1710,11 @@ bool BridgeManager::sync_group_relays(
       continue;
     }
 
-    // A2R: the receiver exists only while the topic has an external reader. A transient-local
-    // group's receiver takes the latest messages when it starts: as many as the deepest reader
-    // keeps, across all the group's publishers. A late reader of depth N so gets the newest N, as
-    // from plain ROS 2 publishers: a depth-1 transient-local reader of three ROS 2 publishers that
-    // each published once also keeps one (measured, review R5-2; review_tests/r5x).
+    // A2R: the receiver is made when the topic first has an external reader. A transient-local
+    // group's receiver takes the latest messages when it starts or resumes: as many as the deepest
+    // reader keeps, across all the group's publishers. A late reader of depth N so gets the newest
+    // N, as from plain ROS 2 publishers: a depth-1 transient-local reader of three ROS 2 publishers
+    // that each published once also keeps one (measured, review R5-2; review_tests/r5x).
     const uint32_t want_depth = sub_depth_max > 0 ? sub_depth_max : group_depth;
     if (!part.receiver) {
       if (external_subs == 0) {
@@ -1846,14 +1846,26 @@ bool BridgeManager::sync_group_relays(
       continue;
     }
 
-    // A receiver on its own executor is dropped, thread first, once the last external reader goes,
-    // and made again when one comes: the new one takes the latest messages, so a transient-local
-    // reader that comes later also gets what was published meanwhile.
-    if (external_subs == 0) {
-      stop_group(part.relay_group);
-      part.relay_group.reset();
-      part.receiver.reset();
-      profile_event("relay", R"("state":"dropped","name":")" + topic_name + "\"");
+    // Paused in the kmod once the last external reader goes, and resumed when one comes, rather
+    // than dropped and made again: every new receiver takes a topic-local id, which the kmod never
+    // reuses (up to 4096 per topic), so a reader coming and going would use them all up (review
+    // R9-1, hole 31). A transient-local receiver resumes with the latest messages it does not hold,
+    // so a later reader also gets what was published meanwhile; the ones the writers already
+    // published are skipped by entry id (review R3-3). A volatile one resumes with what comes next.
+    const bool want_paused = (external_subs == 0);
+    if (want_paused != part.relay_paused) {
+      if (set_bridge_group_route(
+            topic_name, part.receiver->get_id(), false, depth, transient_local, reliable,
+            want_paused, false)) {
+        part.relay_paused = want_paused;
+        profile_event(
+          "relay", std::string(R"("state":")") + (want_paused ? "paused" : "resumed") +
+                     R"(","name":")" + topic_name + "\"");
+      } else {
+        written = false;
+      }
+    }
+    if (want_paused) {
       continue;
     }
 

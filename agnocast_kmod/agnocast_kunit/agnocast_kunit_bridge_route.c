@@ -2,6 +2,7 @@
 #include "agnocast_kunit_bridge_route.h"
 
 #include "../agnocast.h"
+#include "agnocast_kunit_eventfd.h"
 #include "agnocast_kunit_helpers.h"
 
 #include <kunit/test.h>
@@ -238,6 +239,49 @@ void test_case_bridge_route_resume_skips_a_held_entry(struct kunit * test)
     test, agnocast_ioctl_set_bridge_route(TOPIC_NAME, current->nsproxy->ipc_ns, owner, &args), 0);
 
   KUNIT_EXPECT_EQ(test, receive(test, sub, &ret), 0);
+}
+
+// A transient-local bridge subscriber resumed to take the latest messages is woken for them, as no
+// publish may come to wake it (review R9-1, plan A). A volatile one is not.
+void test_case_bridge_route_resume_wakes_a_transient_local_subscriber(struct kunit * test)
+{
+  agnocast_kunit_eventfd_reset();
+  uint64_t addr;
+  const topic_local_id_t pub = setup_publisher(test, 1000, 5, true, false, &addr);
+  const pid_t owner = 2000;
+  const int tl_fd = 3;
+  const int volatile_fd = 4;
+  const topic_local_id_t tl_sub = agnocast_kunit_setup_one_subscriber(
+    test, TOPIC_NAME, NODE_NAME, owner, 5, true, true, false, false, true, tl_fd, 0);
+  const topic_local_id_t volatile_sub = agnocast_kunit_setup_subscriber(
+    test, TOPIC_NAME, NODE_NAME, owner, 5, false, true, false, false, true, volatile_fd);
+  struct ioctl_set_bridge_route_args tl_args = subscriber_route(tl_sub);
+  struct ioctl_set_bridge_route_args volatile_args = subscriber_route(volatile_sub);
+  tl_args.paused = true;
+  volatile_args.paused = true;
+  KUNIT_ASSERT_EQ(
+    test, agnocast_ioctl_set_bridge_route(TOPIC_NAME, current->nsproxy->ipc_ns, owner, &tl_args),
+    0);
+  KUNIT_ASSERT_EQ(
+    test,
+    agnocast_ioctl_set_bridge_route(TOPIC_NAME, current->nsproxy->ipc_ns, owner, &volatile_args),
+    0);
+  publish(test, pub, addr);
+  const uint32_t tl_before = agnocast_kunit_eventfd_slot_of(tl_fd)->signal_count;
+  const uint32_t volatile_before = agnocast_kunit_eventfd_slot_of(volatile_fd)->signal_count;
+
+  tl_args.paused = false;
+  volatile_args.paused = false;
+  KUNIT_ASSERT_EQ(
+    test, agnocast_ioctl_set_bridge_route(TOPIC_NAME, current->nsproxy->ipc_ns, owner, &tl_args),
+    0);
+  KUNIT_ASSERT_EQ(
+    test,
+    agnocast_ioctl_set_bridge_route(TOPIC_NAME, current->nsproxy->ipc_ns, owner, &volatile_args),
+    0);
+
+  KUNIT_EXPECT_EQ(test, agnocast_kunit_eventfd_slot_of(tl_fd)->signal_count, tl_before + 1);
+  KUNIT_EXPECT_EQ(test, agnocast_kunit_eventfd_slot_of(volatile_fd)->signal_count, volatile_before);
 }
 
 static struct ioctl_set_bridge_route_args publisher_route(const topic_local_id_t id)

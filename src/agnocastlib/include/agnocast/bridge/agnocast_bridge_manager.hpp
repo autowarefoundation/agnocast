@@ -127,6 +127,8 @@ private:
     std::shared_ptr<rcl_node_t> name_node;
     // A2R: retries of the receiver, made while the topic has an external reader.
     RetryState relay_retry;
+    // A2R: the receiver is paused in the kmod while the topic has no external reader.
+    bool relay_paused = false;
     // A2R, transient local: one ROS 2 publisher per external Agnocast publisher instead
     // of writer, so that each keeps its own latest messages for a late ROS 2 subscriber, as with
     // ROS 2 (review R2-3). The receiver picks the writer by the publisher the kmod reports.
