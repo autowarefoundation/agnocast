@@ -1788,7 +1788,8 @@ bool BridgeManager::sync_group_relays(
     // reader keeps, across all the group's publishers. A late reader of depth N so gets the newest
     // N, as from plain ROS 2 publishers: a depth-1 transient-local reader of three ROS 2 publishers
     // that each published once also keeps one (measured, review R5-2; review_tests/r5x).
-    const uint32_t want_depth = sub_depth_max > 0 ? sub_depth_max : group_depth;
+    const uint32_t want_depth = std::min<uint32_t>(
+      sub_depth_max > 0 ? sub_depth_max : group_depth, BRIDGE_QOS_DEPTH_MAX);  // review R13-2
     if (!part.receiver) {
       if (external_subs == 0) {
         part.relay_retry = {};
@@ -1933,12 +1934,14 @@ bool BridgeManager::sync_group_relays(
             topic_name, part.receiver->get_id(), false, want_depth, part.applied_transient_local)) {
         part.applied_depth = want_depth;
       } else {
+        const int error = errno;
         written = false;
-        RCLCPP_WARN_THROTTLE(
-          logger_, *clock_, 10000,
-          "Could not raise the depth of the receiver of '%s' to %u (%s); it stays paused until "
-          "it can be raised",
-          topic_name.c_str(), want_depth, std::strerror(errno));
+        // Logged per topic at each retry, which the relay sync spaces out (review R13-3).
+        RCLCPP_WARN(
+          logger_, "Could not raise the depth of the receiver of '%s' to %u (%s); %s",
+          topic_name.c_str(), want_depth, std::strerror(error),
+          part.relay_paused ? "it stays paused until it can be raised"
+                            : "it keeps the old depth until it can be raised");
         continue;  // Not resumed with the old depth: tried again on the next sync (review R11-4).
       }
     }

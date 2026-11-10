@@ -479,7 +479,8 @@ void test_case_topic_endpoints_leave_out_an_exited_publisher(struct kunit * test
   union ioctl_receive_msg_args ret;
   KUNIT_ASSERT_EQ(test, receive(test, sub, &ret), 1);  // The subscriber now holds the message.
   agnocast_enqueue_exit_pid(publisher_pid);
-  msleep(10);  // for exit_worker_thread to handle the exit
+  msleep(20);  // for exit_worker_thread to handle the exit
+  KUNIT_ASSERT_TRUE(test, agnocast_is_proc_exited(publisher_pid));
 
   union ioctl_topic_endpoints_args args = {0};
   args.endpoint_ret_buffer_size = 1;

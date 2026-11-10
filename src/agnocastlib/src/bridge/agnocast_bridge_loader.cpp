@@ -350,12 +350,18 @@ std::shared_ptr<void> BridgeLoader::create_a2r_service_agnocast_server(
   // The ROS 2 service went away: the requests held for it, here and in the ROS 2 client, get no
   // response. Done on the service's thread, before it takes or sends another request, so that none
   // is sent after the drop and none that came after it is dropped (review R11-2, R12-2, R12-3).
-  auto drop_if_asked = [drop_requests](
+  auto drop_if_asked = [drop_requests, service_name](
                          const std::shared_ptr<agnocast::vendor_rclcpp::GenericClient> & ros_client,
                          const std::shared_ptr<std::deque<ipc_shared_ptr<void>>> & requests) {
     if (drop_requests && drop_requests->exchange(false)) {
+      const size_t held = requests->size();
       requests->clear();
-      ros_client->prune_pending_requests();
+      const size_t waiting = ros_client->prune_pending_requests();
+      if (held + waiting > 0) {
+        RCLCPP_INFO(
+          logger, "A2R shown: '%s' dropped %zu requests held and %zu waiting for a response",
+          service_name.c_str(), held, waiting);
+      }
     }
   };
 
