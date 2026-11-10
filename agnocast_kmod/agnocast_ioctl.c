@@ -544,6 +544,7 @@ static int insert_publisher_info(
   (*new_info)->qos_is_transient_local = qos_is_transient_local;
   (*new_info)->entries_num = 0;
   (*new_info)->is_bridge = is_bridge;
+  (*new_info)->removed = false;
   (*new_info)->route_by_qos = false;
   (*new_info)->route_qos_is_transient_local = false;
   (*new_info)->route_qos_is_reliable = false;
@@ -1237,6 +1238,10 @@ static int is_entry_deliverable(
       en->publisher_id, en->entry_id, wrapper->key, __func__);
     return -ENODATA;
   }
+  // PoC: a bridge subscriber does not take the messages of a publisher removed but kept for a
+  // subscriber's reference: the bridge no longer lists it, so they would reach ROS 2 from a
+  // publisher that is not there (review R12-4). An exited one's are left out below for everyone.
+  if (sub_info->is_bridge && pub_info->removed) return 0;
 
   const struct process_info * proc_info = agnocast_find_process_info(pub_info->pid);
   if (!proc_info || proc_info->exited) {
@@ -1312,11 +1317,7 @@ static int receive_msg_core(
       continue;
     }
 
-    // A resumed bridge subscriber may still hold an entry it is handed again; it already has it.
-    ret = add_subscriber_reference(en, subscriber_id, sub_info->is_bridge);
-    if (ret == -EALREADY && sub_info->is_bridge) {
-      continue;
-    }
+    ret = add_subscriber_reference(en, subscriber_id, false);
     if (ret < 0) {
       return ret;
     }
@@ -2245,8 +2246,13 @@ int agnocast_ioctl_set_bridge_qos(
       ret = -EPERM;
       goto unlock;
     }
+    // A subscriber's durability stays: where it starts receiving was set by it when it was added
+    // (review R11-9).
+    if (qos_args->qos_is_transient_local != sub_info->qos_is_transient_local) {
+      ret = -EINVAL;
+      goto unlock;
+    }
     sub_info->qos_depth = qos_args->qos_depth;
-    sub_info->qos_is_transient_local = qos_args->qos_is_transient_local;
   }
 
 unlock:
@@ -2265,6 +2271,8 @@ static uint32_t fill_topic_endpoints(
   hash_for_each(wrapper->topic->pub_info_htable, bkt_pub_info, pub_info, node)
   {
     if (pub_info->domain_id != wrapper->domain_id) continue;
+    // A publisher only kept for the entries a subscriber still references is gone (review R11-1).
+    if (pub_info->removed || !owner_is_alive(pub_info->pid)) continue;
 
     if (num < capacity) {
       struct topic_endpoint_ret * ep = &buf[num];
@@ -2541,6 +2549,8 @@ int agnocast_ioctl_remove_publisher(
       dev_info(
         agnocast_device, "Publisher (id=%d) removed from topic %s.\n", publisher_id, topic_name);
     }
+  } else {
+    pub_info->removed = true;
   }
 
   if (!agnocast_wrapper_has_domain_endpoints(wrapper)) {

@@ -60,6 +60,8 @@ class CallbackIsolatedAgnocastExecutor : public rclcpp::Executor
     std::mutex mutex;
     std::condition_variable cv;
     bool exited = false;
+    // Set by spin() once it has joined the thread, so that the executor is gone too (review R11-8).
+    bool joined = false;
   };
   std::vector<std::shared_ptr<ChildExit>> child_exits_
     RCPPUTILS_TSA_GUARDED_BY(child_resources_mutex_);

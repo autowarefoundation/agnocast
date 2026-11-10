@@ -51,7 +51,12 @@ EpollManager::EpollManager(EventHandlerArray sources)
 
 void EpollManager::replace_source(std::unique_ptr<EpollEventHandler> handler)
 {
-  const auto type = static_cast<uint32_t>(handler->get_type());
+  // Only a real event type: a Dummy handler has none to stand for (review R12-8).
+  const auto type = handler ? static_cast<uint32_t>(handler->get_type())
+                            : static_cast<uint32_t>(EpollEventType::NrEventType);
+  if (type >= static_cast<uint32_t>(EpollEventType::NrEventType)) {
+    throw std::invalid_argument("replace_source: not a handler of an event type");
+  }
   sources_[type] = std::move(handler);
 }
 

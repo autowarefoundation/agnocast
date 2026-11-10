@@ -17,6 +17,10 @@
     KUNIT_CASE(test_case_bridge_route_resume_skips_a_held_entry),                 \
     KUNIT_CASE(test_case_bridge_route_resume_wakes_a_transient_local_subscriber), \
     KUNIT_CASE(test_case_bridge_publisher_route_by_qos_reaches_only_its_group),   \
+    KUNIT_CASE(test_case_bridge_qos_keeps_a_subscriber_durability),               \
+    KUNIT_CASE(test_case_topic_endpoints_leave_out_a_removed_publisher),          \
+    KUNIT_CASE(test_case_topic_endpoints_leave_out_an_exited_publisher),          \
+    KUNIT_CASE(test_case_bridge_subscriber_skips_a_removed_publisher),            \
     KUNIT_CASE(test_case_bridge_qos_on_a_publisher),                              \
     KUNIT_CASE(test_case_topic_endpoints_of_a_missing_topic),                     \
     KUNIT_CASE(test_case_topic_endpoints_buffer_too_small)
@@ -35,6 +39,10 @@ void test_case_bridge_route_resume_takes_what_came_while_paused(struct kunit * t
 void test_case_bridge_subscriber_added_paused(struct kunit * test);
 void test_case_bridge_route_resume_wakes_a_transient_local_subscriber(struct kunit * test);
 void test_case_bridge_publisher_route_by_qos_reaches_only_its_group(struct kunit * test);
+void test_case_bridge_qos_keeps_a_subscriber_durability(struct kunit * test);
+void test_case_topic_endpoints_leave_out_a_removed_publisher(struct kunit * test);
+void test_case_topic_endpoints_leave_out_an_exited_publisher(struct kunit * test);
+void test_case_bridge_subscriber_skips_a_removed_publisher(struct kunit * test);
 void test_case_bridge_qos_on_a_publisher(struct kunit * test);
 void test_case_topic_endpoints_of_a_missing_topic(struct kunit * test);
 void test_case_topic_endpoints_buffer_too_small(struct kunit * test);

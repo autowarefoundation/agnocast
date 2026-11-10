@@ -109,7 +109,9 @@ struct publisher_info
   bool qos_is_transient_local;
   uint32_t entries_num;
   bool is_bridge;
-  // Bridge route: when >= 0, this publisher's messages go to that subscriber only.
+  // PoC: removed by its owner but kept while a subscriber still references its entries. Left out of
+  // the bridge's endpoint list (review R11-1).
+  bool removed;
   // Bridge group route: when set, this publisher's messages go only to the non-bridge subscribers
   // whose QoS equals the route_qos_* below.
   bool route_by_qos;
@@ -151,7 +153,6 @@ struct subscriber_info
   bool ignore_local_publications;
   bool need_mmap_update;
   bool is_bridge;
-  // Bridge route: when >= 0, this subscriber takes messages of that publisher only.
   // Bridge group route: when set, this subscriber takes messages only of the non-bridge publishers
   // whose durability and depth equal the route_qos_* below.
   bool route_by_qos;

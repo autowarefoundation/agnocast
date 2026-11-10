@@ -322,7 +322,8 @@ std::shared_ptr<void> BridgeLoader::create_a2r_service_ros2_client(
 std::shared_ptr<void> BridgeLoader::create_a2r_service_agnocast_server(
   const rclcpp::Node::SharedPtr & node, const std::string & service_name,
   const std::string & service_type, const rclcpp::QoS & qos,
-  const std::shared_ptr<void> & ros_client_handle, const rclcpp::CallbackGroup::SharedPtr & srv_cbg)
+  const std::shared_ptr<void> & ros_client_handle, const rclcpp::CallbackGroup::SharedPtr & srv_cbg,
+  const std::shared_ptr<std::atomic<bool>> & drop_requests)
 {
   auto ros_client =
     std::static_pointer_cast<agnocast::vendor_rclcpp::GenericClient>(ros_client_handle);
@@ -346,13 +347,26 @@ std::shared_ptr<void> BridgeLoader::create_a2r_service_agnocast_server(
       service_handle->get_service_name());
   };
 
+  // The ROS 2 service went away: the requests held for it, here and in the ROS 2 client, get no
+  // response. Done on the service's thread, before it takes or sends another request, so that none
+  // is sent after the drop and none that came after it is dropped (review R11-2, R12-2, R12-3).
+  auto drop_if_asked = [drop_requests](
+                         const std::shared_ptr<agnocast::vendor_rclcpp::GenericClient> & ros_client,
+                         const std::shared_ptr<std::deque<ipc_shared_ptr<void>>> & requests) {
+    if (drop_requests && drop_requests->exchange(false)) {
+      requests->clear();
+      ros_client->prune_pending_requests();
+    }
+  };
+
   auto send_requests =
-    [](
+    [drop_if_asked](
       const std::shared_ptr<agnocast::GenericService> & service_handle,
       const std::shared_ptr<agnocast::vendor_rclcpp::GenericClient> & ros_client,
       const std::function<bool(const ipc_shared_ptr<void> &, const std::shared_ptr<void> &)> &
         res_copier,
       const std::shared_ptr<std::deque<ipc_shared_ptr<void>>> & requests) {
+      drop_if_asked(ros_client, requests);
       if (requests->empty()) {
         return;
       }
@@ -417,9 +431,10 @@ std::shared_ptr<void> BridgeLoader::create_a2r_service_agnocast_server(
 
   auto agno_srv = std::make_shared<agnocast::GenericService>(
     node.get(), service_name, service_type,
-    [add_request, send_requests, response_copier, ros_client, pending_requests](
+    [drop_if_asked, add_request, send_requests, response_copier, ros_client, pending_requests](
       const std::shared_ptr<agnocast::GenericService> & service_handle,
       ipc_shared_ptr<void> && agno_req) {
+      drop_if_asked(ros_client, pending_requests);
       add_request(service_handle, pending_requests, std::move(agno_req));
       send_requests(service_handle, ros_client, response_copier, pending_requests);
     },

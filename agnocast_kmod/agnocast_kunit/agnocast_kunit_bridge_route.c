@@ -6,6 +6,7 @@
 #include "agnocast_kunit_helpers.h"
 
 #include <kunit/test.h>
+#include <linux/delay.h>
 #include <linux/string.h>
 
 // PoC: the bridge's route and QoS ioctls (SET_BRIDGE_ROUTE, SET_BRIDGE_QOS) and the endpoint list
@@ -113,7 +114,7 @@ void test_case_bridge_qos_only_from_the_endpoint_owner(struct kunit * test)
   args.id = sub;
   args.is_publisher = false;
   args.qos_depth = 7;
-  args.qos_is_transient_local = true;
+  args.qos_is_transient_local = false;
 
   KUNIT_EXPECT_EQ(
     test, agnocast_ioctl_set_bridge_qos(TOPIC_NAME, current->nsproxy->ipc_ns, 3000, &args), -EPERM);
@@ -124,7 +125,44 @@ void test_case_bridge_qos_only_from_the_endpoint_owner(struct kunit * test)
   KUNIT_ASSERT_EQ(
     test, agnocast_ioctl_get_subscriber_qos(TOPIC_NAME, current->nsproxy->ipc_ns, sub, &qos), 0);
   KUNIT_EXPECT_EQ(test, qos.ret_depth, (uint32_t)7);
-  KUNIT_EXPECT_TRUE(test, qos.ret_is_transient_local);
+  KUNIT_EXPECT_FALSE(test, qos.ret_is_transient_local);
+}
+
+// A subscriber's durability cannot be changed: where it starts receiving was set when it was added
+// (review R11-9). A publisher's can.
+void test_case_bridge_qos_keeps_a_subscriber_durability(struct kunit * test)
+{
+  const pid_t owner = 2000;
+  const topic_local_id_t sub = setup_subscriber(test, owner, 1, false, true);
+  struct ioctl_set_bridge_qos_args args = {0};
+  args.id = sub;
+  args.is_publisher = false;
+  args.qos_depth = 1;
+  args.qos_is_transient_local = true;
+  KUNIT_EXPECT_EQ(
+    test, agnocast_ioctl_set_bridge_qos(TOPIC_NAME, current->nsproxy->ipc_ns, owner, &args),
+    -EINVAL);
+}
+
+// A publisher removed while a subscriber still holds one of its messages is kept by the kmod, but
+// is left out of the bridge's endpoint list (review R11-1): only the subscriber is listed.
+void test_case_topic_endpoints_leave_out_a_removed_publisher(struct kunit * test)
+{
+  uint64_t addr;
+  const topic_local_id_t pub = setup_publisher(test, 1000, 1, false, false, &addr);
+  const topic_local_id_t sub = setup_subscriber(test, 2000, 1, false, false);
+  publish(test, pub, addr);
+  union ioctl_receive_msg_args ret;
+  KUNIT_ASSERT_EQ(test, receive(test, sub, &ret), 1);  // The subscriber now holds the message.
+  KUNIT_ASSERT_EQ(
+    test, agnocast_ioctl_remove_publisher(TOPIC_NAME, current->nsproxy->ipc_ns, pub), 0);
+
+  union ioctl_topic_endpoints_args args = {0};
+  args.endpoint_ret_buffer_size = 1;
+  args.domain_id = 0;
+  // One endpoint fits the buffer (copy_to_user then fails with -EFAULT in KUnit); two would not.
+  const int r = agnocast_ioctl_get_topic_endpoints(TOPIC_NAME, current->nsproxy->ipc_ns, &args);
+  KUNIT_EXPECT_TRUE(test, r == -EFAULT || (r == 0 && args.ret_endpoint_num == 1));
 }
 
 // A depth over the cap is refused, so that the kmod's depth arithmetic cannot overflow (review
@@ -427,6 +465,45 @@ void test_case_bridge_publisher_route_by_qos_reaches_only_its_group(struct kunit
   KUNIT_EXPECT_EQ(test, ret.ret_entry_ids[0], entry);
   KUNIT_EXPECT_EQ(test, receive(test, sub_b, &ret), 0);
   KUNIT_EXPECT_EQ(test, receive(test, sub_bridge, &ret), 0);
+}
+
+// A publisher whose process exited while a subscriber still holds one of its messages is kept by
+// the kmod, but is left out of the bridge's endpoint list (review R11-1, R12-11).
+void test_case_topic_endpoints_leave_out_an_exited_publisher(struct kunit * test)
+{
+  uint64_t addr;
+  const pid_t publisher_pid = 1000;
+  const topic_local_id_t pub = setup_publisher(test, publisher_pid, 1, false, false, &addr);
+  const topic_local_id_t sub = setup_subscriber(test, 2000, 1, false, false);
+  publish(test, pub, addr);
+  union ioctl_receive_msg_args ret;
+  KUNIT_ASSERT_EQ(test, receive(test, sub, &ret), 1);  // The subscriber now holds the message.
+  agnocast_enqueue_exit_pid(publisher_pid);
+  msleep(10);  // for exit_worker_thread to handle the exit
+
+  union ioctl_topic_endpoints_args args = {0};
+  args.endpoint_ret_buffer_size = 1;
+  args.domain_id = 0;
+  // One endpoint fits the buffer (copy_to_user then fails with -EFAULT in KUnit); two would not.
+  const int r = agnocast_ioctl_get_topic_endpoints(TOPIC_NAME, current->nsproxy->ipc_ns, &args);
+  KUNIT_EXPECT_TRUE(test, r == -EFAULT || (r == 0 && args.ret_endpoint_num == 1));
+}
+
+// A bridge subscriber is not handed the messages of a publisher removed but kept for another
+// subscriber's reference (review R12-4).
+void test_case_bridge_subscriber_skips_a_removed_publisher(struct kunit * test)
+{
+  uint64_t addr;
+  const topic_local_id_t pub = setup_publisher(test, 1000, 1, true, false, &addr);
+  const topic_local_id_t holder = setup_subscriber(test, 2000, 1, true, false);
+  publish(test, pub, addr);
+  union ioctl_receive_msg_args ret;
+  KUNIT_ASSERT_EQ(test, receive(test, holder, &ret), 1);  // Keeps the publisher in the kmod.
+  KUNIT_ASSERT_EQ(
+    test, agnocast_ioctl_remove_publisher(TOPIC_NAME, current->nsproxy->ipc_ns, pub), 0);
+
+  const topic_local_id_t bridge_sub = setup_subscriber(test, 3000, 1, true, true);
+  KUNIT_EXPECT_EQ(test, receive(test, bridge_sub, &ret), 0);
 }
 
 void test_case_bridge_qos_on_a_publisher(struct kunit * test)

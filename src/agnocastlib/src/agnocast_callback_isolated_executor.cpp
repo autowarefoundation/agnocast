@@ -319,9 +319,12 @@ void CallbackIsolatedAgnocastExecutor::spin()
         });
       } catch (const std::system_error & e) {
         // Tried again every monitor round until threads free up, so reported at most every 10 s
-        // (review R9-8). Called with child_resources_mutex_ held.
+        // (review R9-8). The state is shared by every CIE in the process, so it has its own mutex
+        // (review R11-12).
+        static std::mutex report_mutex;
         static std::chrono::steady_clock::time_point last_report{};
         static size_t unreported = 0;
+        std::lock_guard<std::mutex> report_lock{report_mutex};
         const auto now = std::chrono::steady_clock::now();
         if (now - last_report >= std::chrono::seconds(10)) {
           RCLCPP_ERROR(
@@ -474,6 +477,11 @@ void CallbackIsolatedAgnocastExecutor::spin()
     if (threads_to_join[i].joinable()) {
       threads_to_join[i].join();
     }
+    {
+      std::lock_guard<std::mutex> lock{exits_to_join[i]->mutex};
+      exits_to_join[i]->joined = true;
+    }
+    exits_to_join[i]->cv.notify_all();
   }
   std::lock_guard<std::mutex> guard{child_resources_mutex_};
   retiring_children_.clear();
@@ -707,6 +715,7 @@ void CallbackIsolatedAgnocastExecutor::stop_callback_group(
   std::shared_ptr<ChildExit> exit;
   std::shared_ptr<ChildExit> retiring_exit;
   rclcpp::Executor::WeakPtr retiring_executor;
+  bool called_from_a_child = false;
   bool found = false;
 
   {
@@ -739,6 +748,9 @@ void CallbackIsolatedAgnocastExecutor::stop_callback_group(
     }
     if (!found) {
       for (const auto & retiring : retiring_children_) {
+        called_from_a_child |= (retiring.thread_id == std::this_thread::get_id());
+      }
+      for (const auto & retiring : retiring_children_) {
         if (
           retiring.group.lock() == group_ptr && retiring.thread_id != std::this_thread::get_id()) {
           retiring_exit = retiring.exit;
@@ -753,6 +765,15 @@ void CallbackIsolatedAgnocastExecutor::stop_callback_group(
     // spin() is stopping it, but one at a time: cancelled here too, so that a caller spin() waits
     // for does not wait on a child whose cancel was undone (review R9-3).
     cancel_until_exited(retiring_executor, *retiring_exit);
+    // Then until spin() has joined it, so that its executor is gone before the caller drops what
+    // the group runs (review R11-8). Not from a child thread: spin() joins the children in turn, so
+    // a child waiting for a later one's join would never be joined itself. Only in the bridge,
+    // whose worker holds no lock here: an application thread holding one that an earlier child
+    // waits for would never see its child joined either (review R12-5).
+    if (!called_from_a_child && agnocast::is_bridge_process) {
+      std::unique_lock<std::mutex> lock{retiring_exit->mutex};
+      retiring_exit->cv.wait(lock, [&retiring_exit] { return retiring_exit->joined; });
+    }
     return;
   }
 

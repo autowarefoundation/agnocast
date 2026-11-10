@@ -209,6 +209,8 @@ private:
     // service is gone rather than the service dropped (review R10-4). -1 if it could not be found.
     topic_local_id_t server_request_id = -1;
     bool server_paused = false;
+    // Raised on pause: the service drops the requests it holds (review R11-2).
+    std::shared_ptr<std::atomic<bool>> server_drop_requests;
   };
   std::map<std::string, ShownA2RService> shown_a2r_services_;
   // A2R service names whose ROS 2 client could not be made.

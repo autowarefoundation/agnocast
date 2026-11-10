@@ -504,16 +504,29 @@ bool set_bridge_group_route(
   const std::string & topic_name, topic_local_id_t id, bool is_publisher, uint32_t depth,
   bool transient_local, bool reliable, bool paused);
 
-// Pauses or resumes a bridge subscriber that is not routed to a group (an A2R service's request
-// subscriber). A resumed one takes what comes next, as the request topic is volatile.
-bool set_bridge_paused(const std::string & topic_name, topic_local_id_t id, bool paused)
+// The one SET_BRIDGE_ROUTE call: a group route (by_qos, with the group's QoS) or none, and paused
+// or not (review R11-10).
+bool write_bridge_route(
+  const std::string & topic_name, topic_local_id_t id, bool is_publisher, bool by_qos,
+  uint32_t depth, bool transient_local, bool reliable, bool paused)
 {
   struct ioctl_set_bridge_route_args args = {};
   args.topic_name = {topic_name.c_str(), topic_name.size()};
   args.id = id;
-  args.is_publisher = false;
+  args.is_publisher = is_publisher;
   args.paused = paused;
+  args.by_qos = by_qos;
+  args.qos_is_transient_local = transient_local;
+  args.qos_is_reliable = reliable;
+  args.qos_depth = depth;
   return ioctl(agnocast_fd, AGNOCAST_SET_BRIDGE_ROUTE_CMD, &args) == 0;
+}
+
+// Pauses or resumes a bridge subscriber that is not routed to a group (an A2R service's request
+// subscriber). A resumed one takes what comes next, as the request topic is volatile.
+bool set_bridge_paused(const std::string & topic_name, topic_local_id_t id, bool paused)
+{
+  return write_bridge_route(topic_name, id, false, false, 0, false, false, paused);
 }
 
 // The callback of a bridge's ROS 2 reader. Jazzy deep-copies the message for a callback that takes
@@ -559,16 +572,8 @@ bool set_bridge_group_route(
   const std::string & topic_name, topic_local_id_t id, bool is_publisher, uint32_t depth,
   bool transient_local, bool reliable, bool paused)
 {
-  struct ioctl_set_bridge_route_args args = {};
-  args.topic_name = {topic_name.c_str(), topic_name.size()};
-  args.id = id;
-  args.is_publisher = is_publisher;
-  args.paused = paused;
-  args.by_qos = true;
-  args.qos_is_transient_local = transient_local;
-  args.qos_is_reliable = reliable;
-  args.qos_depth = depth;
-  return ioctl(agnocast_fd, AGNOCAST_SET_BRIDGE_ROUTE_CMD, &args) == 0;
+  return write_bridge_route(
+    topic_name, id, is_publisher, true, depth, transient_local, reliable, paused);
 }
 
 bool set_bridge_qos(
@@ -748,47 +753,67 @@ bool BridgeManager::note_failure(RetryState & state, const std::string & error)
   return warn;
 }
 
-// The service's Agnocast servers other than the bridge's own (its A2R server), read from the kernel
-// module's endpoint list of the request topic, with the QoS of the first. Counting the bridge's
-// server too, a real server arriving while the A2R server is still attached would read as dead
-// (review R5-11).
 namespace
 {
-std::optional<rclcpp::QoS> agnocast_service_server_qos(const std::string & service_name)
+// What the kernel module lists on a service's request topic, read in one call (review R11-10).
+struct RequestTopicView
 {
+  // Whether the kmod answered; the counts below are -1 if not.
+  bool ok = false;
+  // The Agnocast clients and servers other than the bridge's own. A client removed or exited but
+  // kept for a held request is not counted, as the endpoint list leaves it out (review R12-1).
+  int clients = -1;
+  int servers = -1;
+  // The QoS of the first Agnocast server other than the bridge's own (its A2R server): counting
+  // the bridge's too, a real server arriving while the A2R server is attached would read as dead
+  // (review R5-11).
+  std::optional<rclcpp::QoS> server_qos;
+  // The service types the Agnocast clients use; a client that does not give its type is left out
+  // (review R9-2).
+  std::set<std::string> client_types;
+  // The bridge's own subscriber, the A2R service's: the newest one, as ids only grow (review
+  // R11-6).
+  topic_local_id_t bridge_server_id = -1;
+};
+
+RequestTopicView view_request_topic(const std::string & service_name)
+{
+  RequestTopicView view;
   bool ok = true;
   const auto endpoints =
     get_topic_endpoints(create_service_request_topic_name(service_name), get_ros_domain_id(), &ok);
   if (!ok) {
-    return rclcpp::ServicesQoS();  // Could not ask; treat it as alive and keep what is shown.
+    view.server_qos = rclcpp::ServicesQoS();  // Could not ask; treat it as alive.
+    return view;
   }
+  view.ok = true;
+  view.clients = 0;
+  view.servers = 0;
   for (const auto & ep : endpoints) {
-    if (!ep.is_publisher && !ep.is_bridge) {
-      return rclcpp::QoS(ep.qos_depth)
-        .durability(rclcpp::DurabilityPolicy::Volatile)
-        .reliability(
-          ep.qos_is_reliable ? rclcpp::ReliabilityPolicy::Reliable
-                             : rclcpp::ReliabilityPolicy::BestEffort);
-    }
-  }
-  return std::nullopt;
-}
-
-// The bridge's own subscriber of the service's request topic: the A2R service's, the only one the
-// manager has there. -1 if the kmod does not list it.
-topic_local_id_t bridge_request_subscriber_id(const std::string & service_name)
-{
-  bool ok = true;
-  const auto endpoints =
-    get_topic_endpoints(create_service_request_topic_name(service_name), get_ros_domain_id(), &ok);
-  if (ok) {
-    for (const auto & ep : endpoints) {
-      if (!ep.is_publisher && ep.is_bridge) {
-        return ep.id;
+    if (ep.is_bridge) {
+      if (!ep.is_publisher) {
+        view.bridge_server_id = std::max(view.bridge_server_id, ep.id);
       }
+      continue;
+    }
+    if (!ep.is_publisher) {
+      view.servers++;
+      if (!view.server_qos) {
+        view.server_qos = rclcpp::QoS(ep.qos_depth)
+                            .durability(rclcpp::DurabilityPolicy::Volatile)
+                            .reliability(
+                              ep.qos_is_reliable ? rclcpp::ReliabilityPolicy::Reliable
+                                                 : rclcpp::ReliabilityPolicy::BestEffort);
+      }
+      continue;
+    }
+    view.clients++;
+    std::string type(ep.type_name, strnlen(ep.type_name, TYPE_NAME_BUFFER_SIZE));
+    if (!type.empty()) {
+      view.client_types.insert(std::move(type));
     }
   }
-  return -1;
+  return view;
 }
 
 // Whether the service has an Agnocast server other than the bridge's own: the kernel module counts
@@ -796,29 +821,6 @@ topic_local_id_t bridge_request_subscriber_id(const std::string & service_name)
 bool agnocast_service_alive(const std::string & service_name)
 {
   return get_agnocast_subscriber_count(create_service_request_topic_name(service_name)) != 0;
-}
-
-// The service types the service's Agnocast clients use, read from the kernel module's endpoint
-// list of the request topic. A client that does not give its type is left out (review R9-2).
-std::set<std::string> agnocast_client_types(const std::string & service_name)
-{
-  bool ok = true;
-  const auto endpoints =
-    get_topic_endpoints(create_service_request_topic_name(service_name), get_ros_domain_id(), &ok);
-  std::set<std::string> types;
-  if (!ok) {
-    return types;
-  }
-  for (const auto & ep : endpoints) {
-    if (!ep.is_publisher || ep.is_bridge) {
-      continue;
-    }
-    std::string type(ep.type_name, strnlen(ep.type_name, TYPE_NAME_BUFFER_SIZE));
-    if (!type.empty()) {
-      types.insert(std::move(type));
-    }
-  }
-  return types;
 }
 }  // namespace
 
@@ -859,7 +861,7 @@ void BridgeManager::show_service(const BridgeMsgServicePayload & payload)
     const int64_t name_node_ns = bridge_profile_enabled() ? bridge_profile_now_ns() : 0;
     // The service may already be gone; it is then removed on the next sync.
     const rclcpp::QoS qos =
-      agnocast_service_server_qos(service_name).value_or(rclcpp::ServicesQoS());
+      view_request_topic(service_name).server_qos.value_or(rclcpp::ServicesQoS());
     const int64_t qos_ns = bridge_profile_enabled() ? bridge_profile_now_ns() : 0;
     // Stage 2: the shown ROS 2 service relays through a bridge-internal Agnocast client, created
     // together with it. The service is the DDS-side part, the client's group the kmod-side one.
@@ -1107,8 +1109,9 @@ void BridgeManager::show_a2r_client(
   }
 }
 
-// Each tick: add the Agnocast service while a ROS 2 service exists, drop it when that goes, and
-// drop the whole part when the Agnocast clients are gone or an Agnocast service took the name.
+// Each tick: add the Agnocast service while a ROS 2 service exists and pause it while that is gone
+// (resumed when it comes back), and drop the whole part when the Agnocast clients are gone or an
+// Agnocast service took the name.
 void BridgeManager::sync_a2r_services()
 {
   // Names not shown: show those whose Agnocast service went away, forget those without clients.
@@ -1117,8 +1120,7 @@ void BridgeManager::sync_a2r_services()
       ++it;
       continue;
     }
-    const std::string request_topic = create_service_request_topic_name(it->first);
-    const auto clients = get_agnocast_publisher_count(request_topic);
+    const auto clients = view_request_topic(it->first).clients;
     if (clients == 0) {
       failed_a2r_clients_.erase(it->first);
       it = a2r_client_types_.erase(it);
@@ -1137,9 +1139,10 @@ void BridgeManager::sync_a2r_services()
     const std::string & service_name = it->first;
     auto & part = it->second;
     const std::string request_topic = create_service_request_topic_name(service_name);
-    const auto clients = get_agnocast_publisher_count(request_topic);
-    const auto servers = get_agnocast_subscriber_count(request_topic);
-    if (clients < 0 || servers < 0) {
+    const auto view = view_request_topic(service_name);
+    const int clients = view.clients;
+    const int servers = view.servers;
+    if (!view.ok) {
       ++it;  // Could not ask the kmod; keep the part as it is until the next tick.
       continue;
     }
@@ -1151,7 +1154,7 @@ void BridgeManager::sync_a2r_services()
       continue;
     }
     // No client uses the shown type any more: made again with theirs, on the next tick.
-    const auto client_types = agnocast_client_types(service_name);
+    const auto & client_types = view.client_types;
     if (!client_types.empty() && client_types.count(part.type) == 0) {
       const std::string & new_type = *client_types.begin();
       RCLCPP_INFO(
@@ -1168,12 +1171,13 @@ void BridgeManager::sync_a2r_services()
         part.server_group = container_node_->create_callback_group(
           rclcpp::CallbackGroupType::MutuallyExclusive, false);
         set_bridge_direction(part.server_group, false);
+        part.server_drop_requests = std::make_shared<std::atomic<bool>>(false);
         part.server = BridgeLoader::create_a2r_service_agnocast_server(
           container_node_, service_name, part.type, rclcpp::ServicesQoS(), part.ros_client,
-          part.server_group);
+          part.server_group, part.server_drop_requests);
         executor_->add_callback_group(
           part.server_group, container_node_->get_node_base_interface());
-        part.server_request_id = bridge_request_subscriber_id(service_name);
+        part.server_request_id = view_request_topic(service_name).bridge_server_id;
         part.server_paused = false;
         RCLCPP_INFO(logger_, "A2R shown: Agnocast service of '%s'", service_name.c_str());
         part.server_retry = {};
@@ -1192,14 +1196,20 @@ void BridgeManager::sync_a2r_services()
     // While the ROS 2 service is gone the Agnocast service is paused, not dropped: a new one would
     // take new topic-local ids, which the kmod never reuses (review R10-4, hole 31). A paused
     // bridge subscriber is not counted, so the clients see no service meanwhile. The requests
-    // waiting for the gone service get no response, as before.
-    const std::string request_topic_name = create_service_request_topic_name(service_name);
+    // waiting for the gone service, held by the Agnocast service or in the ROS 2 client, get no
+    // response, as when the service was dropped: the service drops them on its own thread, where
+    // it sends them (review R11-2, R12-2, R12-3).
     if (!ros2_service && part.server && !part.server_paused) {
       RCLCPP_INFO(logger_, "A2R shown: ROS 2 service of '%s' gone", service_name.c_str());
-      prune_a2r_requests(part);
+      if (part.server_drop_requests) {
+        part.server_drop_requests->store(true);
+      }
+      if (part.server_request_id < 0) {
+        part.server_request_id = view.bridge_server_id;  // Not found when made (review R12-7).
+      }
       if (
         part.server_request_id >= 0 &&
-        set_bridge_paused(request_topic_name, part.server_request_id, true)) {
+        set_bridge_paused(request_topic, part.server_request_id, true)) {
         part.server_paused = true;
       } else {
         stop_group(part.server_group);
@@ -1207,7 +1217,7 @@ void BridgeManager::sync_a2r_services()
         drop_a2r_server(part);
       }
     } else if (ros2_service && part.server && part.server_paused) {
-      if (set_bridge_paused(request_topic_name, part.server_request_id, false)) {
+      if (set_bridge_paused(request_topic, part.server_request_id, false)) {
         part.server_paused = false;
         RCLCPP_INFO(
           logger_, "A2R shown: ROS 2 service of '%s' back; Agnocast service resumed",
@@ -1448,7 +1458,10 @@ void BridgeManager::sync_shown_groups()
           }
           // The sender first, routed to the group, so that the reader never receives what it
           // cannot pass on. Its QoS follows the ROS 2 publishers once they are known.
-          rclcpp::QoS sender_qos{rclcpp::KeepLast(dds_depth)};
+          // Capped as every depth the bridge writes later is (review R10-5, R11-5).
+          const uint32_t sender_depth =
+            std::min<uint32_t>(static_cast<uint32_t>(dds_depth), BRIDGE_QOS_DEPTH_MAX);
+          rclcpp::QoS sender_qos{rclcpp::KeepLast(sender_depth)};
           if (transient_local) {
             sender_qos.transient_local();
           }
@@ -1461,7 +1474,7 @@ void BridgeManager::sync_shown_groups()
           route_new_bridge_endpoint(
             topic_name, sender->get_id(), true, depth, transient_local, reliable);
           part.sender = sender;
-          part.applied_depth = static_cast<uint32_t>(dds_depth);
+          part.applied_depth = sender_depth;
           part.applied_transient_local = transient_local;
 
           part.group = create_shown_part_group(container_node_);
@@ -1921,6 +1934,12 @@ bool BridgeManager::sync_group_relays(
         part.applied_depth = want_depth;
       } else {
         written = false;
+        RCLCPP_WARN_THROTTLE(
+          logger_, *clock_, 10000,
+          "Could not raise the depth of the receiver of '%s' to %u (%s); it stays paused until "
+          "it can be raised",
+          topic_name.c_str(), want_depth, std::strerror(errno));
+        continue;  // Not resumed with the old depth: tried again on the next sync (review R11-4).
       }
     }
     if (want_paused != part.relay_paused) {

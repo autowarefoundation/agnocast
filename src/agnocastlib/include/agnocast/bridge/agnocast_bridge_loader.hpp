@@ -5,6 +5,7 @@
 
 #include <rclcpp/rclcpp.hpp>
 
+#include <atomic>
 #include <memory>
 #include <optional>
 #include <string>
@@ -52,8 +53,10 @@ public:
   static std::shared_ptr<void> create_a2r_service_agnocast_server(
     const rclcpp::Node::SharedPtr & node, const std::string & service_name,
     const std::string & service_type, const rclcpp::QoS & qos,
-    const std::shared_ptr<void> & ros_client,
-    const rclcpp::CallbackGroup::SharedPtr & srv_cb_group);
+    const std::shared_ptr<void> & ros_client, const rclcpp::CallbackGroup::SharedPtr & srv_cb_group,
+    // Set by the manager to have the service drop the requests it holds, on its own thread, before
+    // it sends any more (review R11-2). May be null.
+    const std::shared_ptr<std::atomic<bool>> & drop_requests = nullptr);
 
 private:
   rclcpp::Logger logger_;
