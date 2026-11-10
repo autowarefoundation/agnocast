@@ -58,11 +58,12 @@ void SubscriptionBase::initialize(
   // bridge, which needs the type, skips it (review R7-6).
   const bool type_name_fits = type_name.size() < TYPE_NAME_BUFFER_SIZE;
   const std::string kmod_type_name = type_name_fits ? type_name : std::string();
-  if (!type_name_fits) {
+  // Only with the bridge on: with it off nothing is bridged anyway (review R9 check).
+  if (!type_name_fits && get_bridge_mode() == BridgeMode::On) {
     RCLCPP_WARN(
       logger,
       "The type name of '%s' is %zu characters, more than the bridge handles (%d): the topic is "
-      "not bridged to ROS 2 (review R8-7).",
+      "not bridged to ROS 2.",
       topic_name_.c_str(), type_name.size(), TYPE_NAME_BUFFER_SIZE - 1);
   }
   add_subscriber_args.type_name = {kmod_type_name.c_str(), kmod_type_name.size()};

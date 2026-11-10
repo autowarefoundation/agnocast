@@ -80,6 +80,8 @@ struct ResponseMeta
 template <typename ServiceT>
 struct ServiceRequestWrapper : public ServiceT::Request, public RequestMeta
 {
+  // Lets the request publisher give the kernel module the service type (review R9-2).
+  using ServiceType = ServiceT;
 };
 
 template <typename ServiceT>

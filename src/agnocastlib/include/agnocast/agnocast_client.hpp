@@ -496,8 +496,10 @@ private:
 
     agnocast::PublisherOptions pub_options;
     std::string req_topic_name = create_service_request_topic_name(service_name_);
+    // The service type goes to the kernel module, so that the bridge can tell the clients' types
+    // (review R9-2).
     publisher_ = std::make_shared<TypeErasedPublisher>(
-      node, req_topic_name, "", qos, pub_options, to_publisher_role(role));
+      node, req_topic_name, service_type, qos, pub_options, to_publisher_role(role));
 
     response_topic_name_ =
       create_service_response_topic_name(service_name_, node_name_, publisher_->get_id());

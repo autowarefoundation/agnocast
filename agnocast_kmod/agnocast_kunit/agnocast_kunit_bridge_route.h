@@ -10,6 +10,7 @@
     KUNIT_CASE(test_case_bridge_route_by_qos_takes_only_its_group),             \
     KUNIT_CASE(test_case_bridge_route_pause_and_resume_volatile),               \
     KUNIT_CASE(test_case_bridge_route_resume_transient_local_hands_the_latest), \
+    KUNIT_CASE(test_case_bridge_route_resume_skips_a_held_entry),               \
     KUNIT_CASE(test_case_bridge_publisher_route_by_qos_reaches_only_its_group), \
     KUNIT_CASE(test_case_bridge_publisher_route_to_one_peer),                   \
     KUNIT_CASE(test_case_bridge_qos_on_a_publisher),                            \
@@ -23,6 +24,7 @@ void test_case_bridge_qos_rejects_zero_depth(struct kunit * test);
 void test_case_bridge_route_by_qos_takes_only_its_group(struct kunit * test);
 void test_case_bridge_route_pause_and_resume_volatile(struct kunit * test);
 void test_case_bridge_route_resume_transient_local_hands_the_latest(struct kunit * test);
+void test_case_bridge_route_resume_skips_a_held_entry(struct kunit * test);
 void test_case_bridge_publisher_route_by_qos_reaches_only_its_group(struct kunit * test);
 void test_case_bridge_publisher_route_to_one_peer(struct kunit * test);
 void test_case_bridge_qos_on_a_publisher(struct kunit * test);

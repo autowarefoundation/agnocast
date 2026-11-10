@@ -60,7 +60,8 @@ topic_local_id_t initialize_publisher(
   // Announce to the per-IPC-namespace discovery agent before the kmod call so
   // the registry line is in place whenever a later snapshot sees the
   // ioctl-side endpoint. Empty `type_name` (e.g. service types) skips this.
-  if (!type_name.empty()) {
+  // A service request topic, whose publisher carries the service type for the bridge, stays out.
+  if (!type_name.empty() && topic_name.rfind("/AGNOCAST_SRV_", 0) != 0) {
     internal::TypeRegistryWriter::instance().register_type(topic_name, type_name, "pub", node_name);
   }
 
@@ -71,11 +72,12 @@ topic_local_id_t initialize_publisher(
   // bridge, which needs the type, skips it (review R7-6).
   const bool type_name_fits = type_name.size() < TYPE_NAME_BUFFER_SIZE;
   const std::string kmod_type_name = type_name_fits ? type_name : std::string();
-  if (!type_name_fits) {
+  // Only with the bridge on: with it off nothing is bridged anyway (review R9 check).
+  if (!type_name_fits && get_bridge_mode() == BridgeMode::On) {
     RCLCPP_WARN(
       logger,
       "The type name of '%s' is %zu characters, more than the bridge handles (%d): the topic is "
-      "not bridged to ROS 2 (review R8-7).",
+      "not bridged to ROS 2.",
       topic_name.c_str(), type_name.size(), TYPE_NAME_BUFFER_SIZE - 1);
   }
   pub_args.type_name = {kmod_type_name.c_str(), kmod_type_name.size()};

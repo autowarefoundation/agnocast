@@ -68,6 +68,7 @@ class CallbackIsolatedAgnocastExecutor : public rclcpp::Executor
   struct RetiringChild
   {
     rclcpp::CallbackGroup::WeakPtr group;
+    rclcpp::Executor::WeakPtr executor;
     std::shared_ptr<ChildExit> exit;
     std::thread::id thread_id;
   };
@@ -75,7 +76,6 @@ class CallbackIsolatedAgnocastExecutor : public rclcpp::Executor
 
   static void cancel_until_exited(
     const rclcpp::Executor::WeakPtr & weak_executor, ChildExit & exit);
-  static void wait_until_exited(ChildExit & exit);
 
   std::vector<rclcpp::CallbackGroup::WeakPtr> get_manually_added_callback_groups_internal() const
     RCPPUTILS_TSA_REQUIRES(mutex_);

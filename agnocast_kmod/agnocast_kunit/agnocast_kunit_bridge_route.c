@@ -218,6 +218,28 @@ void test_case_bridge_route_resume_transient_local_hands_the_latest(struct kunit
   KUNIT_EXPECT_EQ(test, ret.ret_entry_ids[0], entry);
 }
 
+// A subscriber that still holds an entry is not handed it again on resume (review R9-13).
+void test_case_bridge_route_resume_skips_a_held_entry(struct kunit * test)
+{
+  uint64_t addr;
+  const topic_local_id_t pub = setup_publisher(test, 1000, 1, true, false, &addr);
+  publish(test, pub, addr);
+  const pid_t owner = 2000;
+  const topic_local_id_t sub = setup_subscriber(test, owner, 1, true, true);
+  union ioctl_receive_msg_args ret;
+  KUNIT_ASSERT_EQ(test, receive(test, sub, &ret), 1);
+
+  struct ioctl_set_bridge_route_args args = subscriber_route(sub);
+  args.paused = true;
+  KUNIT_ASSERT_EQ(
+    test, agnocast_ioctl_set_bridge_route(TOPIC_NAME, current->nsproxy->ipc_ns, owner, &args), 0);
+  args.paused = false;
+  KUNIT_ASSERT_EQ(
+    test, agnocast_ioctl_set_bridge_route(TOPIC_NAME, current->nsproxy->ipc_ns, owner, &args), 0);
+
+  KUNIT_EXPECT_EQ(test, receive(test, sub, &ret), 0);
+}
+
 static struct ioctl_set_bridge_route_args publisher_route(const topic_local_id_t id)
 {
   struct ioctl_set_bridge_route_args args = {0};

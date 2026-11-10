@@ -44,7 +44,8 @@ class GenerateBridgePluginsVerb(VerbExtension):
             action='store_true',
             help='Generate for all available service types (via ros2 interface list)'
         )
-        # Topics need no plugin any more. Still accepted, so that existing scripts keep working.
+        # Topics need no plugin any more. Still accepted and ignored, so that scripts that also give
+        # service types keep working; given alone it is an error, as there is nothing to generate.
         parser.add_argument(
             '--message-types',
             nargs='+',

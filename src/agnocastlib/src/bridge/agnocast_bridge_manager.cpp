@@ -770,6 +770,29 @@ bool agnocast_service_alive(const std::string & service_name)
 {
   return get_agnocast_subscriber_count(create_service_request_topic_name(service_name)) != 0;
 }
+
+// The service types the service's Agnocast clients use, read from the kernel module's endpoint
+// list of the request topic. A client that does not give its type is left out (review R9-2).
+std::set<std::string> agnocast_client_types(const std::string & service_name)
+{
+  bool ok = true;
+  const auto endpoints =
+    get_topic_endpoints(create_service_request_topic_name(service_name), get_ros_domain_id(), &ok);
+  std::set<std::string> types;
+  if (!ok) {
+    return types;
+  }
+  for (const auto & ep : endpoints) {
+    if (!ep.is_publisher || ep.is_bridge) {
+      continue;
+    }
+    std::string type(ep.type_name, strnlen(ep.type_name, TYPE_NAME_BUFFER_SIZE));
+    if (!type.empty()) {
+      types.insert(std::move(type));
+    }
+  }
+  return types;
+}
 }  // namespace
 
 void BridgeManager::show_service(const BridgeMsgServicePayload & payload)
@@ -1012,11 +1035,11 @@ void BridgeManager::show_a2r_client(
 {
   if (const auto shown = shown_a2r_services_.find(service_name);
       shown != shown_a2r_services_.end()) {
-    // The kernel module does not know the clients' types, so whether clients of the shown type
-    // remain cannot be told: the shown type is kept, and the part is made again with the latest
-    // type once all clients are gone (review R7-3, R8-8). Agnocast does not check a client's type
-    // against a service's, so the requests of a client of another type still reach the bridge's
-    // service and are read as the shown type, as between two Agnocast endpoints; hence the warning.
+    // The shown type is kept while any client still uses it; sync_a2r_services() makes the part
+    // again once none does (review R7-3, R8-8, R9-2). Agnocast does not check a client's type
+    // against a service's, so meanwhile the requests of a client of another type reach the
+    // bridge's service and are read as the shown type, as between two Agnocast endpoints; hence
+    // the warning.
     if (shown->second.type != service_type) {
       RCLCPP_WARN(
         logger_, "An Agnocast client of '%s' uses %s, but the service is shown as %s",
@@ -1097,6 +1120,17 @@ void BridgeManager::sync_a2r_services()
       RCLCPP_INFO(
         logger_, "A2R shown: dropping '%s' (Agnocast clients %d, Agnocast services %d)",
         service_name.c_str(), clients, servers);
+      it = drop_shown_a2r_service(it);
+      continue;
+    }
+    // No client uses the shown type any more: made again with theirs, on the next tick.
+    const auto client_types = agnocast_client_types(service_name);
+    if (!client_types.empty() && client_types.count(part.type) == 0) {
+      const std::string & new_type = *client_types.begin();
+      RCLCPP_INFO(
+        logger_, "A2R service '%s' is now %s (was %s); showing it again", service_name.c_str(),
+        new_type.c_str(), part.type.c_str());
+      a2r_client_types_[service_name] = new_type;
       it = drop_shown_a2r_service(it);
       continue;
     }
@@ -1333,8 +1367,8 @@ void BridgeManager::sync_shown_groups()
       const int64_t part_start_ns = bridge_profile_enabled() ? bridge_profile_now_ns() : 0;
       try {
         inject_test_failure("group");
-        // Attaching the group is the last step that can throw, so a part that fails has no thread
-        // to stop (review R8-12).
+        // Every step that can throw comes before the group is attached, except the emplace below
+        // (review R8-12, R9-7).
         ShownPart part;
         part.owner = container_node_;
         part.type_name = type_name;
@@ -1388,7 +1422,13 @@ void BridgeManager::sync_shown_groups()
             options);
           attach_shown_part_group(part);
         }
-        shown_groups_.emplace(key, std::move(part));
+        const auto attached_group = part.group;
+        try {
+          shown_groups_.emplace(key, std::move(part));
+        } catch (...) {
+          stop_group(attached_group);  // Only on an allocation failure; the group is attached.
+          throw;
+        }
         new_topics.insert(topic_name);
         created++;
         if (failed != failed_groups_.end()) {

@@ -181,12 +181,6 @@ void CallbackIsolatedAgnocastExecutor::cancel_until_exited(
   }
 }
 
-void CallbackIsolatedAgnocastExecutor::wait_until_exited(ChildExit & exit)
-{
-  std::unique_lock<std::mutex> lock{exit.mutex};
-  exit.cv.wait(lock, [&exit] { return exit.exited; });
-}
-
 namespace
 {
 
@@ -321,7 +315,22 @@ void CallbackIsolatedAgnocastExecutor::spin()
           executor->spin();
         });
       } catch (const std::system_error & e) {
-        RCLCPP_ERROR(logger, "Could not start a child thread for a callback group: %s", e.what());
+        // Tried again every monitor round until threads free up, so reported at most every 10 s
+        // (review R9-8). Called with child_resources_mutex_ held.
+        static std::chrono::steady_clock::time_point last_report{};
+        static size_t unreported = 0;
+        const auto now = std::chrono::steady_clock::now();
+        if (now - last_report >= std::chrono::seconds(10)) {
+          RCLCPP_ERROR(
+            logger,
+            "Could not start a child thread for a callback group: %s (%zu more since the last "
+            "report)",
+            e.what(), unreported);
+          last_report = now;
+          unreported = 0;
+        } else {
+          ++unreported;
+        }
         return;
       }
 
@@ -446,7 +455,8 @@ void CallbackIsolatedAgnocastExecutor::spin()
     }
     for (size_t i = 0; i < child_threads_.size(); ++i) {
       retiring_children_.push_back(
-        {child_callback_groups_[i], child_exits_[i], child_threads_[i].get_id()});
+        {child_callback_groups_[i], weak_child_executors_[i], child_exits_[i],
+         child_threads_[i].get_id()});
     }
     threads_to_join = std::move(child_threads_);
     executors_to_join = std::move(weak_child_executors_);
@@ -693,6 +703,7 @@ void CallbackIsolatedAgnocastExecutor::stop_callback_group(
   rclcpp::Executor::WeakPtr executor_to_join;
   std::shared_ptr<ChildExit> exit;
   std::shared_ptr<ChildExit> retiring_exit;
+  rclcpp::Executor::WeakPtr retiring_executor;
   bool found = false;
 
   {
@@ -728,6 +739,7 @@ void CallbackIsolatedAgnocastExecutor::stop_callback_group(
         if (
           retiring.group.lock() == group_ptr && retiring.thread_id != std::this_thread::get_id()) {
           retiring_exit = retiring.exit;
+          retiring_executor = retiring.executor;
           break;
         }
       }
@@ -735,7 +747,9 @@ void CallbackIsolatedAgnocastExecutor::stop_callback_group(
   }
 
   if (retiring_exit) {
-    wait_until_exited(*retiring_exit);  // spin() is stopping it.
+    // spin() is stopping it, but one at a time: cancelled here too, so that a caller spin() waits
+    // for does not wait on a child whose cancel was undone (review R9-3).
+    cancel_until_exited(retiring_executor, *retiring_exit);
     return;
   }
 

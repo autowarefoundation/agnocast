@@ -13,10 +13,24 @@
 #include <unistd.h>
 
 #include <cstdint>
+#include <type_traits>
 
 namespace agnocast
 {
 class Node;
+
+namespace internal
+{
+// Whether T names a service type (a client's request wrapper does).
+template <typename T, typename = void>
+struct has_service_type : std::false_type
+{
+};
+template <typename T>
+struct has_service_type<T, std::void_t<typename T::ServiceType>> : std::true_type
+{
+};
+}  // namespace internal
 
 const void * get_node_base_address(Node * node);
 
@@ -196,6 +210,10 @@ class Publisher : public PublisherBase
     std::string type_name;
     if constexpr (rosidl_generator_traits::is_message<MessageT>::value) {
       type_name = rosidl_generator_traits::name<MessageT>();
+    } else if constexpr (internal::has_service_type<MessageT>::value) {
+      // A client's request publisher carries its service type, so that the bridge can tell the
+      // clients' types (review R9-2).
+      type_name = rosidl_generator_traits::name<typename MessageT::ServiceType>();
     }
 
     this->init_base(node, topic_name, type_name, qos, options, role);
