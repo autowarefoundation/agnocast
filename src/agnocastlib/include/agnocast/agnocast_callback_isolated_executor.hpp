@@ -3,8 +3,9 @@
 #include "agnocast/agnocast_public_api.hpp"
 #include "rclcpp/rclcpp.hpp"
 
-#include <atomic>
+#include <condition_variable>
 #include <memory>
+#include <mutex>
 #include <thread>
 #include <vector>
 
@@ -37,8 +38,8 @@ class CallbackIsolatedAgnocastExecutor : public rclcpp::Executor
     std::owner_less<rclcpp::CallbackGroup::WeakPtr>>
     weak_groups_to_nodes_ RCPPUTILS_TSA_GUARDED_BY(mutex_);
 
-  // Mutex to protect child_callback_groups_, weak_child_executors_, child_threads_ and
-  // child_exited_
+  // Mutex to protect child_callback_groups_, weak_child_executors_, child_threads_, child_exits_
+  // and retiring_children_
   mutable std::mutex child_resources_mutex_;
 
   // Callback groups corresponding to each child executor, used by stop_callback_group()
@@ -52,10 +53,29 @@ class CallbackIsolatedAgnocastExecutor : public rclcpp::Executor
   // Child threads created during spin()
   std::vector<std::thread> child_threads_ RCPPUTILS_TSA_GUARDED_BY(child_resources_mutex_);
 
-  // Set by each child thread when it leaves, so that a stop cancels until then: a cancel() that
-  // lands before the child enters spin() is undone by spin() setting its `spinning` flag.
-  std::vector<std::shared_ptr<std::atomic<bool>>> child_exited_
+  // Signalled by each child thread when it leaves, so that a stop cancels until then: a cancel()
+  // that lands before the child enters spin() is undone by spin() setting its `spinning` flag.
+  struct ChildExit
+  {
+    std::mutex mutex;
+    std::condition_variable cv;
+    bool exited = false;
+  };
+  std::vector<std::shared_ptr<ChildExit>> child_exits_
     RCPPUTILS_TSA_GUARDED_BY(child_resources_mutex_);
+
+  // The children spin() stops on its way out, which a stop_callback_group() meanwhile waits for.
+  struct RetiringChild
+  {
+    rclcpp::CallbackGroup::WeakPtr group;
+    std::shared_ptr<ChildExit> exit;
+    std::thread::id thread_id;
+  };
+  std::vector<RetiringChild> retiring_children_ RCPPUTILS_TSA_GUARDED_BY(child_resources_mutex_);
+
+  static void cancel_until_exited(
+    const rclcpp::Executor::WeakPtr & weak_executor, ChildExit & exit);
+  static void wait_until_exited(ChildExit & exit);
 
   std::vector<rclcpp::CallbackGroup::WeakPtr> get_manually_added_callback_groups_internal() const
     RCPPUTILS_TSA_REQUIRES(mutex_);

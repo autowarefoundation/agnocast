@@ -56,8 +56,15 @@ void SubscriptionBase::initialize(
   add_subscriber_args.node_name = {node_name.c_str(), node_name.size()};
   // A type name the kernel module cannot hold is left out: the endpoint works as before, and the
   // bridge, which needs the type, skips it (review R7-6).
-  const std::string kmod_type_name =
-    type_name.size() < TYPE_NAME_BUFFER_SIZE ? type_name : std::string();
+  const bool type_name_fits = type_name.size() < TYPE_NAME_BUFFER_SIZE;
+  const std::string kmod_type_name = type_name_fits ? type_name : std::string();
+  if (!type_name_fits) {
+    RCLCPP_WARN(
+      logger,
+      "The type name of '%s' is %zu characters, more than the bridge handles (%d): the topic is "
+      "not bridged to ROS 2 (review R8-7).",
+      topic_name_.c_str(), type_name.size(), TYPE_NAME_BUFFER_SIZE - 1);
+  }
   add_subscriber_args.type_name = {kmod_type_name.c_str(), kmod_type_name.size()};
   add_subscriber_args.qos_depth = static_cast<uint32_t>(qos.depth());
   add_subscriber_args.qos_is_transient_local =

@@ -2270,7 +2270,6 @@ static uint32_t fill_topic_endpoints(
       ep->qos_is_transient_local = pub_info->qos_is_transient_local;
       ep->qos_is_reliable = true;
       ep->is_bridge = pub_info->is_bridge;
-      strscpy(ep->node_name, pub_info->node_name, NODE_NAME_BUFFER_SIZE);
       strscpy(ep->type_name, pub_info->type_name, TYPE_NAME_BUFFER_SIZE);
     }
     num++;
@@ -2290,7 +2289,6 @@ static uint32_t fill_topic_endpoints(
       ep->qos_is_transient_local = sub_info->qos_is_transient_local;
       ep->qos_is_reliable = sub_info->qos_is_reliable;
       ep->is_bridge = sub_info->is_bridge;
-      strscpy(ep->node_name, sub_info->node_name, NODE_NAME_BUFFER_SIZE);
       strscpy(ep->type_name, sub_info->type_name, TYPE_NAME_BUFFER_SIZE);
     }
     num++;

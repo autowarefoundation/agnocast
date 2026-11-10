@@ -44,7 +44,6 @@ struct EndpointCreateProfile
 EndpointCreateProfile & last_endpoint_create_profile();
 void bridge_profile_write(const std::string & json_line);
 
-
 BridgeMode get_bridge_mode();
 std::string get_bridge_node_name(uint64_t self_ipc_ns_inode);
 // Own-domain Agnocast publishers / subscribers of the topic, the bridge's left out; -1 on error.

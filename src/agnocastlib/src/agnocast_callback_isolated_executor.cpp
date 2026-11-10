@@ -161,22 +161,34 @@ void cancel_child(const std::shared_ptr<rclcpp::Executor> & executor)
   }
 }
 
+}  // namespace
+
 // Cancels the child until its thread has left: a cancel() that lands after the thread is spawned
 // but before it enters spin() is undone by spin() setting `spinning`, for every kind of child
-// (review R6-1, R7-1).
-void cancel_until_exited(
-  const std::weak_ptr<rclcpp::Executor> & weak_executor, const std::atomic<bool> & exited)
+// (review R6-1, R7-1). A child that leaves at the first cancel returns it at once (review R8-4).
+void CallbackIsolatedAgnocastExecutor::cancel_until_exited(
+  const rclcpp::Executor::WeakPtr & weak_executor, ChildExit & exit)
 {
-  constexpr auto kRecheck = std::chrono::milliseconds(10);
-  while (!exited.load()) {
+  constexpr auto kRecancel = std::chrono::milliseconds(10);
+  std::unique_lock<std::mutex> lock{exit.mutex};
+  while (!exit.exited) {
+    lock.unlock();
     if (auto executor = weak_executor.lock()) {
       cancel_child(executor);
-    } else {
-      return;  // The thread holds the executor until it leaves, so it has left.
     }
-    std::this_thread::sleep_for(kRecheck);
+    lock.lock();
+    exit.cv.wait_for(lock, kRecancel, [&exit] { return exit.exited; });
   }
 }
+
+void CallbackIsolatedAgnocastExecutor::wait_until_exited(ChildExit & exit)
+{
+  std::unique_lock<std::mutex> lock{exit.mutex};
+  exit.cv.wait(lock, [&exit] { return exit.exited; });
+}
+
+namespace
+{
 
 // AGNOCAST_BRIDGE_TEST_NO_IDLE_BLOCK=1 gives the bridge the timed child back, for comparison.
 bool bridge_blocks_when_idle()
@@ -280,28 +292,43 @@ void CallbackIsolatedAgnocastExecutor::spin()
           ->dedicate_to_callback_group(group, node);
       }
 
+      auto exit = std::make_shared<ChildExit>();
+      // The thread first: if it cannot be made, nothing is recorded and the executor, dropped here,
+      // releases the group, which a later round spawns again (review R8-6).
+      std::thread thread;
+      try {
+        thread = std::thread([executor, exit, callback_group_id = std::move(callback_group_id),
+                              &client_publisher, &client_publisher_mutex]() {
+          RCPPUTILS_SCOPE_EXIT({
+            {
+              std::lock_guard<std::mutex> lock{exit->mutex};
+              exit->exited = true;
+            }
+            exit->cv.notify_all();
+          });
+          auto tid = static_cast<pid_t>(syscall(SYS_gettid));
+          if (agnocast::is_bridge_process && agnocast::bridge_profile_enabled()) {
+            agnocast::bridge_profile_write(
+              R"({"ev":"cie_spawn","t_ns":)" + std::to_string(agnocast::bridge_profile_now_ns()) +
+              R"(,"tid":)" + std::to_string(tid) + "}");
+          }
+
+          {
+            std::lock_guard<std::mutex> lock{client_publisher_mutex};
+            agnocast::publish_callback_group_info(client_publisher, tid, callback_group_id);
+          }
+
+          executor->spin();
+        });
+      } catch (const std::system_error & e) {
+        RCLCPP_ERROR(logger, "Could not start a child thread for a callback group: %s", e.what());
+        return;
+      }
+
       child_callback_groups_.push_back(group);
       weak_child_executors_.push_back(executor);
-      auto exited = std::make_shared<std::atomic<bool>>(false);
-      child_exited_.push_back(exited);
-
-      child_threads_.emplace_back([executor, exited, callback_group_id = std::move(callback_group_id),
-                                   &client_publisher, &client_publisher_mutex]() {
-        RCPPUTILS_SCOPE_EXIT(exited->store(true););
-        auto tid = static_cast<pid_t>(syscall(SYS_gettid));
-        if (agnocast::is_bridge_process && agnocast::bridge_profile_enabled()) {
-          agnocast::bridge_profile_write(
-            R"({"ev":"cie_spawn","t_ns":)" + std::to_string(agnocast::bridge_profile_now_ns()) +
-            R"(,"tid":)" + std::to_string(tid) + "}");
-        }
-
-        {
-          std::lock_guard<std::mutex> lock{client_publisher_mutex};
-          agnocast::publish_callback_group_info(client_publisher, tid, callback_group_id);
-        }
-
-        executor->spin();
-      });
+      child_exits_.push_back(std::move(exit));
+      child_threads_.push_back(std::move(thread));
     };
 
   // A group collected above may be removed before its child is spawned: remove_callback_group()
@@ -405,9 +432,11 @@ void CallbackIsolatedAgnocastExecutor::spin()
   // Cancel child executors and move threads out under the lock, then join OUTSIDE the lock.
   // A child thread's callback may call cancel() which acquires child_resources_mutex_,
   // so holding it during thread.join() would deadlock.
+  // The children are kept findable in retiring_children_ until joined, so that a
+  // stop_callback_group() meanwhile waits for its child instead of returning at once (review R8-5).
   std::vector<std::thread> threads_to_join;
   std::vector<rclcpp::Executor::WeakPtr> executors_to_join;
-  std::vector<std::shared_ptr<std::atomic<bool>>> exited_to_join;
+  std::vector<std::shared_ptr<ChildExit>> exits_to_join;
   {
     std::lock_guard<std::mutex> guard{child_resources_mutex_};
     for (auto & weak_child_executor : weak_child_executors_) {
@@ -415,22 +444,26 @@ void CallbackIsolatedAgnocastExecutor::spin()
         cancel_child(child_executor);
       }
     }
+    for (size_t i = 0; i < child_threads_.size(); ++i) {
+      retiring_children_.push_back(
+        {child_callback_groups_[i], child_exits_[i], child_threads_[i].get_id()});
+    }
     threads_to_join = std::move(child_threads_);
     executors_to_join = std::move(weak_child_executors_);
-    exited_to_join = std::move(child_exited_);
+    exits_to_join = std::move(child_exits_);
     child_threads_.clear();
     weak_child_executors_.clear();
     child_callback_groups_.clear();
-    child_exited_.clear();
+    child_exits_.clear();
   }
   for (size_t i = 0; i < threads_to_join.size(); ++i) {
-    if (i < executors_to_join.size() && i < exited_to_join.size()) {
-      cancel_until_exited(executors_to_join[i], *exited_to_join[i]);
-    }
+    cancel_until_exited(executors_to_join[i], *exits_to_join[i]);
     if (threads_to_join[i].joinable()) {
       threads_to_join[i].join();
     }
   }
+  std::lock_guard<std::mutex> guard{child_resources_mutex_};
+  retiring_children_.clear();
 }
 
 void CallbackIsolatedAgnocastExecutor::add_callback_group(
@@ -658,7 +691,8 @@ void CallbackIsolatedAgnocastExecutor::stop_callback_group(
 
   std::thread thread_to_join;
   rclcpp::Executor::WeakPtr executor_to_join;
-  std::shared_ptr<std::atomic<bool>> exited;
+  std::shared_ptr<ChildExit> exit;
+  std::shared_ptr<ChildExit> retiring_exit;
   bool found = false;
 
   {
@@ -666,7 +700,7 @@ void CallbackIsolatedAgnocastExecutor::stop_callback_group(
     if (
       child_callback_groups_.size() != weak_child_executors_.size() ||
       child_callback_groups_.size() != child_threads_.size() ||
-      child_callback_groups_.size() != child_exited_.size()) {
+      child_callback_groups_.size() != child_exits_.size()) {
       RCLCPP_ERROR(
         logger, "Child executor vectors are misaligned. Skipping stop_callback_group().");
       return;
@@ -679,16 +713,30 @@ void CallbackIsolatedAgnocastExecutor::stop_callback_group(
         }
         thread_to_join = std::move(child_threads_[i]);
         executor_to_join = weak_child_executors_[i];
-        exited = child_exited_[i];
+        exit = child_exits_[i];
         auto idx = static_cast<std::ptrdiff_t>(i);
         child_callback_groups_.erase(child_callback_groups_.begin() + idx);
         weak_child_executors_.erase(weak_child_executors_.begin() + idx);
         child_threads_.erase(child_threads_.begin() + idx);
-        child_exited_.erase(child_exited_.begin() + idx);
+        child_exits_.erase(child_exits_.begin() + idx);
         found = true;
         break;
       }
     }
+    if (!found) {
+      for (const auto & retiring : retiring_children_) {
+        if (
+          retiring.group.lock() == group_ptr && retiring.thread_id != std::this_thread::get_id()) {
+          retiring_exit = retiring.exit;
+          break;
+        }
+      }
+    }
+  }
+
+  if (retiring_exit) {
+    wait_until_exited(*retiring_exit);  // spin() is stopping it.
+    return;
   }
 
   if (found && thread_to_join.joinable()) {
@@ -698,7 +746,7 @@ void CallbackIsolatedAgnocastExecutor::stop_callback_group(
         "stop_callback_group() called from its own child thread. Detaching to avoid self-join UB.");
       thread_to_join.detach();
     } else {
-      cancel_until_exited(executor_to_join, *exited);
+      cancel_until_exited(executor_to_join, *exit);
       thread_to_join.join();
     }
   }

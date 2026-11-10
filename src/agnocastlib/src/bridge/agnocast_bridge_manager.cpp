@@ -763,8 +763,9 @@ std::optional<rclcpp::QoS> agnocast_service_server_qos(const std::string & servi
   }
   return std::nullopt;
 }
+
 // Whether the service has an Agnocast server other than the bridge's own: the kernel module counts
-// the bridge's subscribers apart. A failed ask reads as alive, keeping what is shown (review R7-14).
+// the bridge's subscribers apart. A failed ask reads as alive, keeping the part (review R7-14).
 bool agnocast_service_alive(const std::string & service_name)
 {
   return get_agnocast_subscriber_count(create_service_request_topic_name(service_name)) != 0;
@@ -1011,14 +1012,17 @@ void BridgeManager::show_a2r_client(
 {
   if (const auto shown = shown_a2r_services_.find(service_name);
       shown != shown_a2r_services_.end()) {
-    if (shown->second.type == service_type) {
-      return;
+    // The kernel module does not know the clients' types, so whether clients of the shown type
+    // remain cannot be told: the shown type is kept, and the part is made again with the latest
+    // type once all clients are gone (review R7-3, R8-8). Agnocast does not check a client's type
+    // against a service's, so the requests of a client of another type still reach the bridge's
+    // service and are read as the shown type, as between two Agnocast endpoints; hence the warning.
+    if (shown->second.type != service_type) {
+      RCLCPP_WARN(
+        logger_, "An Agnocast client of '%s' uses %s, but the service is shown as %s",
+        service_name.c_str(), service_type.c_str(), shown->second.type.c_str());
     }
-    // The name came back with another type: its parts would relay with the old one (review R7-3).
-    RCLCPP_INFO(
-      logger_, "A2R service '%s' is now %s (was %s); showing it again", service_name.c_str(),
-      service_type.c_str(), shown->second.type.c_str());
-    drop_shown_a2r_service(shown);
+    return;
   }
   const auto failed = failed_a2r_clients_.find(service_name);
   if (failed != failed_a2r_clients_.end() && !retry_due(failed->second)) {
@@ -1327,12 +1331,11 @@ void BridgeManager::sync_shown_groups()
 
       const auto & [topic_name, is_publisher, depth, transient_local, reliable] = key;
       const int64_t part_start_ns = bridge_profile_enabled() ? bridge_profile_now_ns() : 0;
-      // Outside the try, as in show_service(): on a throw after the group is attached, its thread
-      // is stopped before the part is dropped (review R7-4).
-      ShownPart part;
-      rclcpp::CallbackGroup::SharedPtr attached_group;
       try {
         inject_test_failure("group");
+        // Attaching the group is the last step that can throw, so a part that fails has no thread
+        // to stop (review R8-12).
+        ShownPart part;
         part.owner = container_node_;
         part.type_name = type_name;
         part.qos_depth = depth;
@@ -1384,10 +1387,8 @@ void BridgeManager::sync_shown_groups()
             }),
             options);
           attach_shown_part_group(part);
-          attached_group = part.group;
         }
         shown_groups_.emplace(key, std::move(part));
-        attached_group.reset();  // From here the group is the shown part's, dropped with it.
         new_topics.insert(topic_name);
         created++;
         if (failed != failed_groups_.end()) {
@@ -1405,7 +1406,6 @@ void BridgeManager::sync_shown_groups()
                       R"(,"name":")" + topic_name + R"(","type":")" + type_name + "\"");
         }
       } catch (const std::exception & e) {
-        stop_group(attached_group);
         if (note_failure(failed_groups_[key], e.what())) {
           RCLCPP_WARN(
             logger_, "Failed to show the %s group of '%s' (type '%s', depth %u): %s",
@@ -1671,7 +1671,10 @@ bool BridgeManager::sync_group_relays(
     }
 
     // A2R: the receiver exists only while the topic has an external reader. A transient-local
-    // group's receiver takes the latest messages when it starts.
+    // group's receiver takes the latest messages when it starts: as many as the deepest reader
+    // keeps, across all the group's publishers. A late reader of depth N so gets the newest N, as
+    // from plain ROS 2 publishers: a depth-1 transient-local reader of three ROS 2 publishers that
+    // each published once also keeps one (measured, review R5-2; review_tests/r5x).
     const uint32_t want_depth = sub_depth_max > 0 ? sub_depth_max : group_depth;
     if (!part.receiver) {
       if (external_subs == 0) {

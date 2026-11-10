@@ -429,7 +429,6 @@ struct topic_endpoint_ret
   bool qos_is_reliable;
   bool is_bridge;
   uint32_t qos_depth;
-  char node_name[NODE_NAME_BUFFER_SIZE];
   char type_name[TYPE_NAME_BUFFER_SIZE];
 };
 
@@ -454,8 +453,9 @@ union ioctl_topic_endpoints_args {
 // Bridge only: the caller must have made the endpoint (-EPERM otherwise). Routes a bridge endpoint
 // to one peer, and pauses or resumes a bridge subscriber.
 // peer_id is the source publisher of a subscriber or the destination subscriber of a publisher, and
-// -1 removes the route. Resuming hands a transient-local subscriber the latest messages again and
-// a volatile one only what comes next, unless resume_from_next is set.
+// -1 removes the route. Resuming hands a transient-local subscriber the latest messages it does not
+// hold yet, and a volatile one only what comes next, unless resume_from_next is set. The bridge
+// makes a subscriber paused and resumes it once routed, before it has received anything.
 // by_qos routes a bridge endpoint to a QoS group instead: it then exchanges messages only with the
 // non-bridge peers whose QoS equals the one given (a publisher has no reliability, so a bridge
 // subscriber compares durability and depth only).

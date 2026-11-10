@@ -57,8 +57,9 @@ class GenerateBridgePluginsVerb(VerbExtension):
             print('Warning: --message-types is ignored; topics are bridged without plugins.',
                   file=sys.stderr)
             if not args.all and not args.service_types:
-                print('Nothing to generate: no service types given.')
-                return 0
+                # Stop here rather than let a script go on to build a package that was not made.
+                print('Error: Nothing to generate: no service types given.', file=sys.stderr)
+                return 1
         if not args.all and not args.service_types:
             print('Error: At least one of --service-types or --all is required.', file=sys.stderr)
             return 1
