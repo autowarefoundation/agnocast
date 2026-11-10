@@ -54,18 +54,7 @@ void SubscriptionBase::initialize(
   union ioctl_add_subscriber_args add_subscriber_args = {};
   add_subscriber_args.topic_name = {topic_name_.c_str(), topic_name_.size()};
   add_subscriber_args.node_name = {node_name.c_str(), node_name.size()};
-  // A type name the kernel module cannot hold is left out: the endpoint works as before, and the
-  // bridge, which needs the type, skips it (review R7-6).
-  const bool type_name_fits = type_name.size() < TYPE_NAME_BUFFER_SIZE;
-  const std::string kmod_type_name = type_name_fits ? type_name : std::string();
-  // Only with the bridge on: with it off nothing is bridged anyway (review R9 check).
-  if (!type_name_fits && get_bridge_mode() == BridgeMode::On) {
-    RCLCPP_WARN(
-      logger,
-      "The type name of '%s' is %zu characters, more than the bridge handles (%d): the topic is "
-      "not bridged to ROS 2.",
-      topic_name_.c_str(), type_name.size(), TYPE_NAME_BUFFER_SIZE - 1);
-  }
+  const std::string kmod_type_name = type_name_for_kmod(topic_name_, type_name);
   add_subscriber_args.type_name = {kmod_type_name.c_str(), kmod_type_name.size()};
   add_subscriber_args.qos_depth = static_cast<uint32_t>(qos.depth());
   add_subscriber_args.qos_is_transient_local =
@@ -74,6 +63,10 @@ void SubscriptionBase::initialize(
   add_subscriber_args.is_take_sub = is_take_sub;
   add_subscriber_args.ignore_local_publications = ignore_local_publications;
   add_subscriber_args.is_bridge = (role == SubscriptionRole::BridgeInternal);
+  // A bridge receiver is made paused in the same call, so that nothing reaches it before the
+  // manager routes it (review R10-7).
+  add_subscriber_args.paused =
+    role == SubscriptionRole::BridgeInternal && take_next_bridge_subscription_paused();
   add_subscriber_args.eventfd = efd;
   if (ioctl(agnocast_fd, AGNOCAST_ADD_SUBSCRIBER_CMD, &add_subscriber_args) < 0) {
     RCLCPP_ERROR(logger, "AGNOCAST_ADD_SUBSCRIBER_CMD failed: %s", strerror(errno));
@@ -86,18 +79,6 @@ void SubscriptionBase::initialize(
 
   id_ = add_subscriber_args.ret_id;
   notify_eventfd_ = efd;
-
-  if (role == SubscriptionRole::BridgeInternal && take_next_bridge_subscription_paused()) {
-    struct ioctl_set_bridge_route_args route_args = {};
-    route_args.topic_name = {topic_name_.c_str(), topic_name_.size()};
-    route_args.id = id_;
-    route_args.peer_id = -1;
-    route_args.is_publisher = false;
-    route_args.paused = true;
-    if (ioctl(agnocast_fd, AGNOCAST_SET_BRIDGE_ROUTE_CMD, &route_args) < 0) {
-      RCLCPP_ERROR(logger, "AGNOCAST_SET_BRIDGE_ROUTE_CMD failed: %s", strerror(errno));
-    }
-  }
 
   if (role == SubscriptionRole::Default) {
     if (!type_name.empty()) {

@@ -502,7 +502,19 @@ long read_rss_kb()
 // Routes a bridge endpoint to the Agnocast endpoints of its group's QoS.
 bool set_bridge_group_route(
   const std::string & topic_name, topic_local_id_t id, bool is_publisher, uint32_t depth,
-  bool transient_local, bool reliable, bool paused, bool resume_from_next);
+  bool transient_local, bool reliable, bool paused);
+
+// Pauses or resumes a bridge subscriber that is not routed to a group (an A2R service's request
+// subscriber). A resumed one takes what comes next, as the request topic is volatile.
+bool set_bridge_paused(const std::string & topic_name, topic_local_id_t id, bool paused)
+{
+  struct ioctl_set_bridge_route_args args = {};
+  args.topic_name = {topic_name.c_str(), topic_name.size()};
+  args.id = id;
+  args.is_publisher = false;
+  args.paused = paused;
+  return ioctl(agnocast_fd, AGNOCAST_SET_BRIDGE_ROUTE_CMD, &args) == 0;
+}
 
 // The callback of a bridge's ROS 2 reader. Jazzy deep-copies the message for a callback that takes
 // std::shared_ptr<SerializedMessage>, and not for one that takes a const reference; Humble takes
@@ -537,7 +549,7 @@ void route_new_bridge_endpoint(
   bool transient_local, bool reliable)
 {
   if (!set_bridge_group_route(
-        topic_name, id, is_publisher, depth, transient_local, reliable, false, false)) {
+        topic_name, id, is_publisher, depth, transient_local, reliable, false)) {
     throw std::runtime_error(
       std::string("failed to route the bridge endpoint: ") + std::strerror(errno));
   }
@@ -545,15 +557,13 @@ void route_new_bridge_endpoint(
 
 bool set_bridge_group_route(
   const std::string & topic_name, topic_local_id_t id, bool is_publisher, uint32_t depth,
-  bool transient_local, bool reliable, bool paused, bool resume_from_next)
+  bool transient_local, bool reliable, bool paused)
 {
   struct ioctl_set_bridge_route_args args = {};
   args.topic_name = {topic_name.c_str(), topic_name.size()};
   args.id = id;
-  args.peer_id = -1;
   args.is_publisher = is_publisher;
   args.paused = paused;
-  args.resume_from_next = resume_from_next;
   args.by_qos = true;
   args.qos_is_transient_local = transient_local;
   args.qos_is_reliable = reliable;
@@ -762,6 +772,23 @@ std::optional<rclcpp::QoS> agnocast_service_server_qos(const std::string & servi
     }
   }
   return std::nullopt;
+}
+
+// The bridge's own subscriber of the service's request topic: the A2R service's, the only one the
+// manager has there. -1 if the kmod does not list it.
+topic_local_id_t bridge_request_subscriber_id(const std::string & service_name)
+{
+  bool ok = true;
+  const auto endpoints =
+    get_topic_endpoints(create_service_request_topic_name(service_name), get_ros_domain_id(), &ok);
+  if (ok) {
+    for (const auto & ep : endpoints) {
+      if (!ep.is_publisher && ep.is_bridge) {
+        return ep.id;
+      }
+    }
+  }
+  return -1;
 }
 
 // Whether the service has an Agnocast server other than the bridge's own: the kernel module counts
@@ -1146,6 +1173,8 @@ void BridgeManager::sync_a2r_services()
           part.server_group);
         executor_->add_callback_group(
           part.server_group, container_node_->get_node_base_interface());
+        part.server_request_id = bridge_request_subscriber_id(service_name);
+        part.server_paused = false;
         RCLCPP_INFO(logger_, "A2R shown: Agnocast service of '%s'", service_name.c_str());
         part.server_retry = {};
       } catch (const std::exception & e) {
@@ -1160,11 +1189,30 @@ void BridgeManager::sync_a2r_services()
     } else if (!ros2_service) {
       part.server_retry = {};
     }
-    if (!ros2_service && part.server) {
+    // While the ROS 2 service is gone the Agnocast service is paused, not dropped: a new one would
+    // take new topic-local ids, which the kmod never reuses (review R10-4, hole 31). A paused
+    // bridge subscriber is not counted, so the clients see no service meanwhile. The requests
+    // waiting for the gone service get no response, as before.
+    const std::string request_topic_name = create_service_request_topic_name(service_name);
+    if (!ros2_service && part.server && !part.server_paused) {
       RCLCPP_INFO(logger_, "A2R shown: ROS 2 service of '%s' gone", service_name.c_str());
-      stop_group(part.server_group);
-      part.server_group.reset();
-      drop_a2r_server(part);
+      prune_a2r_requests(part);
+      if (
+        part.server_request_id >= 0 &&
+        set_bridge_paused(request_topic_name, part.server_request_id, true)) {
+        part.server_paused = true;
+      } else {
+        stop_group(part.server_group);
+        part.server_group.reset();
+        drop_a2r_server(part);
+      }
+    } else if (ros2_service && part.server && part.server_paused) {
+      if (set_bridge_paused(request_topic_name, part.server_request_id, false)) {
+        part.server_paused = false;
+        RCLCPP_INFO(
+          logger_, "A2R shown: ROS 2 service of '%s' back; Agnocast service resumed",
+          service_name.c_str());
+      }
     }
     ++it;
   }
@@ -1187,6 +1235,14 @@ BridgeManager::drop_shown_a2r_service(std::map<std::string, ShownA2RService>::it
 // breaks the cycle. Their callers get no response, as when a ROS 2 service goes away.
 void BridgeManager::drop_a2r_server(ShownA2RService & part)
 {
+  prune_a2r_requests(part);
+  part.server.reset();
+  part.server_request_id = -1;
+  part.server_paused = false;
+}
+
+void BridgeManager::prune_a2r_requests(ShownA2RService & part)
+{
   if (part.ros_client) {
     const auto ros_client = std::static_pointer_cast<vendor_rclcpp::GenericClient>(part.ros_client);
     const size_t pruned = ros_client->prune_pending_requests();
@@ -1194,7 +1250,6 @@ void BridgeManager::drop_a2r_server(ShownA2RService & part)
       RCLCPP_INFO(logger_, "A2R shown: dropped %zu requests waiting for a response", pruned);
     }
   }
-  part.server.reset();
 }
 
 // The parameter-service groups' threads run every parameter service's part. A receive already
@@ -1658,26 +1713,31 @@ bool BridgeManager::sync_group_relays(
   const auto is_external = [&self_name, &self_ns](const rclcpp::TopicEndpointInfo & info) {
     return info.node_name() != self_name || info.node_namespace() != self_ns;
   };
+  // Depths are capped at what the kmod takes (review R10-5); the sum is taken in 64 bits.
+  const auto capped = [](uint64_t depth) {
+    return static_cast<uint32_t>(std::min<uint64_t>(depth, BRIDGE_QOS_DEPTH_MAX));
+  };
   uint32_t external_subs = 0;
   uint32_t sub_depth_max = 0;
   for (const auto & info : container_node_->get_subscriptions_info_by_topic(topic_name)) {
     if (is_external(info)) {
       external_subs++;
-      sub_depth_max = std::max<uint32_t>(
-        sub_depth_max, static_cast<uint32_t>(info.qos_profile().get_rmw_qos_profile().depth));
+      sub_depth_max =
+        std::max(sub_depth_max, capped(info.qos_profile().get_rmw_qos_profile().depth));
     }
   }
   uint32_t external_pubs = 0;
-  uint32_t pub_depth_sum = 0;
+  uint64_t pub_depth_total = 0;
   bool pub_transient_local = false;
   for (const auto & info : container_node_->get_publishers_info_by_topic(topic_name)) {
     if (is_external(info)) {
       external_pubs++;
       const auto & rmw_qos = info.qos_profile().get_rmw_qos_profile();
-      pub_depth_sum += static_cast<uint32_t>(rmw_qos.depth);
+      pub_depth_total += rmw_qos.depth;
       pub_transient_local |= (rmw_qos.durability == RMW_QOS_POLICY_DURABILITY_TRANSIENT_LOCAL);
     }
   }
+  const uint32_t pub_depth_sum = capped(pub_depth_total);
   if (test_fail("relay_write")) {
     RCLCPP_INFO(logger_, "Injected a kmod write failure on '%s'", topic_name.c_str());
     written = false;
@@ -1849,30 +1909,28 @@ bool BridgeManager::sync_group_relays(
     // Paused in the kmod once the last external reader goes, and resumed when one comes, rather
     // than dropped and made again: every new receiver takes a topic-local id, which the kmod never
     // reuses (up to 4096 per topic), so a reader coming and going would use them all up (review
-    // R9-1, hole 31). A transient-local receiver resumes with the latest messages it does not hold,
-    // so a later reader also gets what was published meanwhile; the ones the writers already
-    // published are skipped by entry id (review R3-3). A volatile one resumes with what comes next.
+    // R9-1, hole 31). A transient-local receiver resumes after the last message it received and is
+    // woken by the kmod, so a later reader also gets what was published meanwhile (review R10-9).
+    // A volatile one resumes with what comes next.
     const bool want_paused = (external_subs == 0);
-    if (want_paused != part.relay_paused) {
-      if (set_bridge_group_route(
-            topic_name, part.receiver->get_id(), false, depth, transient_local, reliable,
-            want_paused, false)) {
-        part.relay_paused = want_paused;
-        profile_event(
-          "relay", std::string(R"("state":")") + (want_paused ? "paused" : "resumed") +
-                     R"(","name":")" + topic_name + "\"");
+    // The depth first: a resumed transient-local receiver is woken at once and takes as many
+    // messages as its depth allows then (review R10-1).
+    if (!want_paused && want_depth > part.applied_depth) {
+      if (set_bridge_qos(
+            topic_name, part.receiver->get_id(), false, want_depth, part.applied_transient_local)) {
+        part.applied_depth = want_depth;
       } else {
         written = false;
       }
     }
-    if (want_paused) {
-      continue;
-    }
-
-    if (want_depth > part.applied_depth) {
-      if (set_bridge_qos(
-            topic_name, part.receiver->get_id(), false, want_depth, part.applied_transient_local)) {
-        part.applied_depth = want_depth;
+    if (want_paused != part.relay_paused) {
+      if (set_bridge_group_route(
+            topic_name, part.receiver->get_id(), false, depth, transient_local, reliable,
+            want_paused)) {
+        part.relay_paused = want_paused;
+        profile_event(
+          "relay", std::string(R"("state":")") + (want_paused ? "paused" : "resumed") +
+                     R"(","name":")" + topic_name + "\"");
       } else {
         written = false;
       }

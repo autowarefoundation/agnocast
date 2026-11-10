@@ -146,6 +146,12 @@ public:
   [[nodiscard]] bool add_event(int fd, EpollEventType type, EpollEventLocalID local_id) const;
 
   /**
+   * @brief PoC: replaces the handler of the handler's event type, before any event of that type is
+   * added. The bridge's blocking child executor uses it for its wake eventfd (review R10-12).
+   */
+  void replace_source(std::unique_ptr<EpollEventHandler> handler);
+
+  /**
    * @brief Updates the set of events monitored by epoll (e.g., adding or removing events).
    *
    * This function works together with EpollUpdateTracker. When the Executor is

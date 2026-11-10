@@ -26,6 +26,7 @@ namespace agnocast
 #define MAX_NODE_NUM 1024  // Maximum number of node names returned by GET_NODE_NAMES
 #define TOPIC_NAME_BUFFER_SIZE 256
 #define TYPE_NAME_BUFFER_SIZE 256
+#define BRIDGE_QOS_DEPTH_MAX 65535  // PoC, as in the kernel module
 
 constexpr const char * AGNOCAST_DEVICE_NOT_FOUND_MSG =
   "Failed to open /dev/agnocast: Device not found. "
@@ -105,6 +106,8 @@ union ioctl_add_subscriber_args {
     bool is_take_sub;
     bool ignore_local_publications;
     bool is_bridge;
+    // PoC: added paused, for a bridge subscriber the manager routes before it carries anything.
+    bool paused;
     int32_t eventfd;
   };
   struct
@@ -424,22 +427,14 @@ union ioctl_topic_endpoints_args {
 
 #define AGNOCAST_GET_TOPIC_ENDPOINTS_CMD _IOWR(0xA6, 34, union ioctl_topic_endpoints_args)
 
-// Bridge only. Routes a bridge endpoint to one peer, and pauses or resumes a bridge subscriber.
-// peer_id is the source publisher of a subscriber or the destination subscriber of a publisher, and
-// -1 removes the route. Resuming hands a transient-local subscriber the latest messages it does not
-// hold yet, and a volatile one only what comes next, unless resume_from_next is set. The bridge
-// makes a subscriber paused and resumes it once routed, before it has received anything.
-// by_qos routes a bridge endpoint to a QoS group instead: it then exchanges messages only with the
-// non-bridge peers whose QoS equals the one given (a publisher has no reliability, so a bridge
-// subscriber compares durability and depth only).
+// Bridge only: the caller must have made the endpoint. Routes a bridge endpoint to a QoS group and
+// pauses or resumes a bridge subscriber; see the kernel module's agnocast.h.
 struct ioctl_set_bridge_route_args
 {
   struct name_info topic_name;
   topic_local_id_t id;
-  topic_local_id_t peer_id;
   bool is_publisher;
   bool paused;
-  bool resume_from_next;
   bool by_qos;
   bool qos_is_transient_local;
   bool qos_is_reliable;

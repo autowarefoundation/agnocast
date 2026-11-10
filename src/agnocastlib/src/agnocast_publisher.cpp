@@ -68,18 +68,7 @@ topic_local_id_t initialize_publisher(
   union ioctl_add_publisher_args pub_args = {};
   pub_args.topic_name = {topic_name.c_str(), topic_name.size()};
   pub_args.node_name = {node_name.c_str(), node_name.size()};
-  // A type name the kernel module cannot hold is left out: the endpoint works as before, and the
-  // bridge, which needs the type, skips it (review R7-6).
-  const bool type_name_fits = type_name.size() < TYPE_NAME_BUFFER_SIZE;
-  const std::string kmod_type_name = type_name_fits ? type_name : std::string();
-  // Only with the bridge on: with it off nothing is bridged anyway (review R9 check).
-  if (!type_name_fits && get_bridge_mode() == BridgeMode::On) {
-    RCLCPP_WARN(
-      logger,
-      "The type name of '%s' is %zu characters, more than the bridge handles (%d): the topic is "
-      "not bridged to ROS 2.",
-      topic_name.c_str(), type_name.size(), TYPE_NAME_BUFFER_SIZE - 1);
-  }
+  const std::string kmod_type_name = type_name_for_kmod(topic_name, type_name);
   pub_args.type_name = {kmod_type_name.c_str(), kmod_type_name.size()};
   pub_args.qos_depth = qos.depth();
   pub_args.qos_is_transient_local = qos.durability() == rclcpp::DurabilityPolicy::TransientLocal;

@@ -38,7 +38,7 @@ topic_local_id_t agnocast_kunit_setup_subscriber(
     test,
     agnocast_ioctl_add_subscriber(
       topic_name, current->nsproxy->ipc_ns, node_name, "", pid, qos_depth, qos_is_transient_local,
-      qos_is_reliable, is_take_sub, ignore_local_publications, is_bridge, eventfd,
+      qos_is_reliable, is_take_sub, ignore_local_publications, is_bridge, false, eventfd,
       &add_subscriber_args),
     0);
   return add_subscriber_args.ret_id;

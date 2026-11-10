@@ -49,6 +49,12 @@ EpollManager::EpollManager(EventHandlerArray sources)
   }
 }
 
+void EpollManager::replace_source(std::unique_ptr<EpollEventHandler> handler)
+{
+  const auto type = static_cast<uint32_t>(handler->get_type());
+  sources_[type] = std::move(handler);
+}
+
 EpollManager::~EpollManager()
 {
   if (epoll_fd_ >= 0) {

@@ -45,6 +45,9 @@ EndpointCreateProfile & last_endpoint_create_profile();
 void bridge_profile_write(const std::string & json_line);
 
 BridgeMode get_bridge_mode();
+// The message type name an endpoint gives the kernel module: empty when the kmod cannot hold it,
+// as the bridge needs the whole name, warned with the bridge on (review R7-6, R8-7, R10-10).
+std::string type_name_for_kmod(const std::string & topic_name, const std::string & type_name);
 std::string get_bridge_node_name(uint64_t self_ipc_ns_inode);
 // Own-domain Agnocast publishers / subscribers of the topic, the bridge's left out; -1 on error.
 int get_agnocast_publisher_count(const std::string & topic_name);

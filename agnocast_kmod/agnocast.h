@@ -18,7 +18,10 @@
 #define MAX_NODE_NUM 1024           // Maximum number of node names returned by GET_NODE_NAMES
 #define TOPIC_NAME_BUFFER_SIZE 256  // Maximum length of topic name: 256 characters
 #define TYPE_NAME_BUFFER_SIZE 256   // Maximum length of message type name: 256 characters
-#define VERSION_BUFFER_LEN 32       // Maximum size of version number represented as a string
+// PoC: the largest depth SET_BRIDGE_QOS takes. The bridge sums ROS 2 publishers' depths; the cap
+// keeps the kmod's depth arithmetic (qos_depth * 2) from overflowing (review R10-5).
+#define BRIDGE_QOS_DEPTH_MAX 65535
+#define VERSION_BUFFER_LEN 32  // Maximum size of version number represented as a string
 
 typedef int32_t topic_local_id_t;
 struct publisher_shm_info
@@ -84,6 +87,8 @@ union ioctl_add_subscriber_args {
     bool is_take_sub;
     bool ignore_local_publications;
     bool is_bridge;
+    // PoC: added paused, for a bridge subscriber the manager routes before it carries anything.
+    bool paused;
     int32_t eventfd;  // eventfd created by userspace, passed to the kernel for publish notification
   };
   struct
@@ -451,22 +456,17 @@ union ioctl_topic_endpoints_args {
 #define AGNOCAST_GET_TOPIC_ENDPOINTS_CMD _IOWR(0xA6, 34, union ioctl_topic_endpoints_args)
 
 // Bridge only: the caller must have made the endpoint (-EPERM otherwise). Routes a bridge endpoint
-// to one peer, and pauses or resumes a bridge subscriber.
-// peer_id is the source publisher of a subscriber or the destination subscriber of a publisher, and
-// -1 removes the route. Resuming hands a transient-local subscriber the latest messages it does not
-// hold yet, and a volatile one only what comes next, unless resume_from_next is set. The bridge
-// makes a subscriber paused and resumes it once routed, before it has received anything.
-// by_qos routes a bridge endpoint to a QoS group instead: it then exchanges messages only with the
-// non-bridge peers whose QoS equals the one given (a publisher has no reliability, so a bridge
-// subscriber compares durability and depth only).
+// to a QoS group (by_qos: it then exchanges messages only with the non-bridge peers whose QoS
+// equals the one given; a publisher has no reliability, so a bridge subscriber compares durability
+// and depth only), and pauses or resumes a bridge subscriber. A resumed transient-local subscriber
+// takes the messages after the last one it received (all the latest ones if it has received none)
+// and is woken for them; a volatile one takes what comes next.
 struct ioctl_set_bridge_route_args
 {
   struct name_info topic_name;
   topic_local_id_t id;
-  topic_local_id_t peer_id;
   bool is_publisher;
   bool paused;
-  bool resume_from_next;
   bool by_qos;
   bool qos_is_transient_local;
   bool qos_is_reliable;
@@ -510,8 +510,8 @@ int agnocast_ioctl_add_subscriber(
   const char * topic_name, const struct ipc_namespace * ipc_ns, const char * node_name,
   const char * type_name, const pid_t subscriber_pid, const uint32_t qos_depth,
   const bool qos_is_transient_local, const bool qos_is_reliable, const bool is_take_sub,
-  const bool ignore_local_publications, const bool is_bridge, const int32_t eventfd,
-  union ioctl_add_subscriber_args * ioctl_ret);
+  const bool ignore_local_publications, const bool is_bridge, const bool paused,
+  const int32_t eventfd, union ioctl_add_subscriber_args * ioctl_ret);
 
 int agnocast_ioctl_set_bridge_route(
   const char * topic_name, const struct ipc_namespace * ipc_ns, const pid_t caller_pid,

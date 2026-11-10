@@ -186,6 +186,21 @@ int get_agnocast_publisher_count(const std::string & topic_name)
   return total_pubs;
 }
 
+std::string type_name_for_kmod(const std::string & topic_name, const std::string & type_name)
+{
+  if (type_name.size() < TYPE_NAME_BUFFER_SIZE) {
+    return type_name;
+  }
+  if (get_bridge_mode() == BridgeMode::On) {
+    RCLCPP_WARN(
+      logger,
+      "The type name of '%s' is %zu characters, more than the bridge handles (%d): the topic is "
+      "not bridged to ROS 2.",
+      topic_name.c_str(), type_name.size(), TYPE_NAME_BUFFER_SIZE - 1);
+  }
+  return {};
+}
+
 std::set<std::string> collect_external_ros2_service_names(rclcpp::Node * node)
 {
   std::set<std::string> service_names;

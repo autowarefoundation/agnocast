@@ -205,6 +205,10 @@ private:
     std::shared_ptr<void> server;
     rclcpp::CallbackGroup::SharedPtr server_group;
     RetryState server_retry;
+    // The Agnocast service's subscriber of the request topic, paused in the kmod while the ROS 2
+    // service is gone rather than the service dropped (review R10-4). -1 if it could not be found.
+    topic_local_id_t server_request_id = -1;
+    bool server_paused = false;
   };
   std::map<std::string, ShownA2RService> shown_a2r_services_;
   // A2R service names whose ROS 2 client could not be made.
@@ -247,6 +251,7 @@ private:
   void show_a2r_client(const std::string & service_name, const std::string & service_type);
   void sync_a2r_services();
   void drop_a2r_server(ShownA2RService & part);
+  void prune_a2r_requests(ShownA2RService & part);
   std::map<std::string, ShownA2RService>::iterator drop_shown_a2r_service(
     std::map<std::string, ShownA2RService>::iterator it);
   std::shared_ptr<rcl_node_t> find_or_create_name_node(

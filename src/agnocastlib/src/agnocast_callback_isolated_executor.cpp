@@ -36,8 +36,11 @@ class BlockingDedicatedAgnocastExecutor : public SingleThreadedAgnocastExecutor
   const int wake_fd_;
   rclcpp::CallbackGroup::SharedPtr group_;
 
-  static int make_wake_fd(const EpollManager & epoll_manager)
+  static int make_wake_fd(EpollManager & epoll_manager)
   {
+    // The wake eventfd is this executor's only event of the Shutdown type, whose handler here reads
+    // it; other executors keep the default handler (review R10-12).
+    epoll_manager.replace_source(std::make_unique<WakeEventHandler>());
     // Test only: AGNOCAST_BRIDGE_TEST_FAIL naming wake_fd makes every one fail, as at EMFILE.
     static const bool test_fail = [] {
       const char * env = std::getenv("AGNOCAST_BRIDGE_TEST_FAIL");

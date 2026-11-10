@@ -110,7 +110,6 @@ struct publisher_info
   uint32_t entries_num;
   bool is_bridge;
   // Bridge route: when >= 0, this publisher's messages go to that subscriber only.
-  topic_local_id_t destination_subscriber_id;
   // Bridge group route: when set, this publisher's messages go only to the non-bridge subscribers
   // whose QoS equals the route_qos_* below.
   bool route_by_qos;
@@ -153,7 +152,6 @@ struct subscriber_info
   bool need_mmap_update;
   bool is_bridge;
   // Bridge route: when >= 0, this subscriber takes messages of that publisher only.
-  topic_local_id_t source_publisher_id;
   // Bridge group route: when set, this subscriber takes messages only of the non-bridge publishers
   // whose durability and depth equal the route_qos_* below.
   bool route_by_qos;

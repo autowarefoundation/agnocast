@@ -245,11 +245,6 @@ static bool bridge_route_allows(
   const struct publisher_info * pub_info, const struct subscriber_info * sub_info)
 {
   if (sub_info->paused) return false;
-  if (sub_info->source_publisher_id >= 0 && sub_info->source_publisher_id != pub_info->id)
-    return false;
-  if (
-    pub_info->destination_subscriber_id >= 0 && pub_info->destination_subscriber_id != sub_info->id)
-    return false;
   if (
     sub_info->route_by_qos &&
     (pub_info->is_bridge || pub_info->qos_depth != sub_info->route_qos_depth ||
@@ -360,7 +355,8 @@ static int insert_subscriber_info(
   struct topic_wrapper * wrapper, const char * node_name, const char * type_name,
   const pid_t subscriber_pid, const uint32_t qos_depth, const bool qos_is_transient_local,
   const bool qos_is_reliable, const bool is_take_sub, bool ignore_local_publications,
-  const bool is_bridge, struct eventfd_ctx * notify_ctx, struct subscriber_info ** new_info)
+  const bool is_bridge, const bool paused, struct eventfd_ctx * notify_ctx,
+  struct subscriber_info ** new_info)
 {
   // rebuild_notify_list() skips take subs by testing notify_ctx alone, so the two must agree.
   WARN_ON_ONCE(is_take_sub != (notify_ctx == NULL));
@@ -437,11 +433,10 @@ static int insert_subscriber_info(
   (*new_info)->ignore_local_publications = ignore_local_publications;
   (*new_info)->need_mmap_update = true;
   (*new_info)->is_bridge = is_bridge;
-  (*new_info)->source_publisher_id = -1;
   (*new_info)->route_by_qos = false;
   (*new_info)->route_qos_is_transient_local = false;
   (*new_info)->route_qos_depth = 0;
-  (*new_info)->paused = false;
+  (*new_info)->paused = paused;
   (*new_info)->notify_ctx = notify_ctx;
   INIT_HLIST_NODE(&(*new_info)->node);
   uint32_t hash_val = hash_min(new_id, SUB_INFO_HASH_BITS);
@@ -549,7 +544,6 @@ static int insert_publisher_info(
   (*new_info)->qos_is_transient_local = qos_is_transient_local;
   (*new_info)->entries_num = 0;
   (*new_info)->is_bridge = is_bridge;
-  (*new_info)->destination_subscriber_id = -1;
   (*new_info)->route_by_qos = false;
   (*new_info)->route_qos_is_transient_local = false;
   (*new_info)->route_qos_is_reliable = false;
@@ -973,11 +967,14 @@ int agnocast_ioctl_add_subscriber(
   const char * topic_name, const struct ipc_namespace * ipc_ns, const char * node_name,
   const char * type_name, const pid_t subscriber_pid, const uint32_t qos_depth,
   const bool qos_is_transient_local, const bool qos_is_reliable, const bool is_take_sub,
-  const bool ignore_local_publications, const bool is_bridge, const int32_t eventfd,
-  union ioctl_add_subscriber_args * ioctl_ret)
+  const bool ignore_local_publications, const bool is_bridge, const bool paused,
+  const int32_t eventfd, union ioctl_add_subscriber_args * ioctl_ret)
 {
   int ret;
   struct eventfd_ctx * notify_ctx = NULL;
+
+  // Only a bridge subscriber can be paused (review R10-7).
+  if (paused && !is_bridge) return -EINVAL;
 
   if (!is_take_sub) {
     notify_ctx = agnocast_eventfd_get(eventfd);
@@ -998,7 +995,8 @@ int agnocast_ioctl_add_subscriber(
   struct subscriber_info * sub_info;
   ret = insert_subscriber_info(
     wrapper, node_name, type_name, subscriber_pid, qos_depth, qos_is_transient_local,
-    qos_is_reliable, is_take_sub, ignore_local_publications, is_bridge, notify_ctx, &sub_info);
+    qos_is_reliable, is_take_sub, ignore_local_publications, is_bridge, paused, notify_ctx,
+    &sub_info);
   if (ret < 0) {
     goto unlock;
   }
@@ -1549,7 +1547,8 @@ int agnocast_ioctl_get_subscriber_num(
     // publisher), and none of them is a subscriber a publisher should see. On a service request
     // topic, though, a bridge subscriber is an A2R service that answers, which a client counts.
     if (sub_info->is_bridge) {
-      bridge_count++;
+      // A paused one (an A2R service whose ROS 2 service is gone) answers nothing meanwhile.
+      if (!sub_info->paused) bridge_count++;
       continue;
     }
     if (sub_info->pid == pid) {
@@ -2164,7 +2163,6 @@ int agnocast_ioctl_set_bridge_route(
       ret = -EPERM;
       goto unlock;
     }
-    pub_info->destination_subscriber_id = route_args->peer_id;
     pub_info->route_by_qos = route_args->by_qos;
     pub_info->route_qos_is_transient_local = route_args->qos_is_transient_local;
     pub_info->route_qos_is_reliable = route_args->qos_is_reliable;
@@ -2181,15 +2179,16 @@ int agnocast_ioctl_set_bridge_route(
       goto unlock;
     }
     const bool resuming = sub_info->paused && !route_args->paused;
-    sub_info->source_publisher_id = route_args->peer_id;
     sub_info->route_by_qos = route_args->by_qos;
     sub_info->route_qos_is_transient_local = route_args->qos_is_transient_local;
     sub_info->route_qos_depth = route_args->qos_depth;
     sub_info->paused = route_args->paused;
+    // A transient-local subscriber keeps where it was, so that it takes what came while paused (or
+    // all the latest, made paused before receiving anything), and nothing it took already (review
+    // R10-9).
     bool hand_latest = false;
     if (resuming) {
-      if (sub_info->qos_is_transient_local && !route_args->resume_from_next) {
-        sub_info->latest_received_entry_id = -1;
+      if (sub_info->qos_is_transient_local) {
         hand_latest = true;
       } else {
         sub_info->latest_received_entry_id = wrapper->topic->current_entry_id++;
@@ -2214,7 +2213,7 @@ int agnocast_ioctl_set_bridge_qos(
 {
   int ret = 0;
 
-  if (qos_args->qos_depth == 0) return -EINVAL;
+  if (qos_args->qos_depth == 0 || qos_args->qos_depth > BRIDGE_QOS_DEPTH_MAX) return -EINVAL;
 
   down_write(&global_htables_rwsem);
 
@@ -3248,7 +3247,8 @@ static long add_subscriber_cmd(union ioctl_add_subscriber_args __user * arg)
   ret = agnocast_ioctl_add_subscriber(
     topic_name_buf, ipc_ns, node_name_buf, type_name_buf, pid, sub_args.qos_depth,
     sub_args.qos_is_transient_local, sub_args.qos_is_reliable, sub_args.is_take_sub,
-    sub_args.ignore_local_publications, sub_args.is_bridge, sub_args.eventfd, &sub_args);
+    sub_args.ignore_local_publications, sub_args.is_bridge, sub_args.paused, sub_args.eventfd,
+    &sub_args);
   if (ret == 0) {
     if (copy_to_user(arg, &sub_args, sizeof(sub_args))) return -EFAULT;
   }

@@ -28,9 +28,7 @@ AgnocastExecutor::AgnocastExecutor(const rclcpp::ExecutorOptions & options)
     my_pid_, &ready_agnocast_executables_mutex_, &ready_agnocast_executables_);
   sources[static_cast<uint32_t>(EpollEventType::Clock)] = std::make_unique<ClockEventHandler>(
     my_pid_, &ready_agnocast_executables_mutex_, &ready_agnocast_executables_);
-  // PoC: only the bridge's blocking child executor registers an event of this type (its wake
-  // eventfd); see agnocast_callback_isolated_executor.cpp.
-  sources[static_cast<uint32_t>(EpollEventType::Shutdown)] = std::make_unique<WakeEventHandler>();
+  sources[static_cast<uint32_t>(EpollEventType::Shutdown)] = std::make_unique<DummyEventHandler>();
 
   epoll_manager_ = std::make_unique<EpollManager>(std::move(sources));
 }
