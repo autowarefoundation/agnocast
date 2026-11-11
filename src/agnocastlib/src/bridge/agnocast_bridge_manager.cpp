@@ -893,8 +893,10 @@ void BridgeManager::show_service(const BridgeMsgServicePayload & payload)
         part.owner->create_callback_group(rclcpp::CallbackGroupType::MutuallyExclusive, false);
       param_client_group_ =
         part.owner->create_callback_group(rclcpp::CallbackGroupType::MutuallyExclusive, false);
-      set_bridge_direction(param_srv_group_, true);
-      set_bridge_direction(param_client_group_, true);
+      // Named, as their entities change with every Agnocast node that comes and goes and their
+      // threads are made again when one goes (stop_param_groups / attach_param_groups).
+      set_bridge_direction(param_srv_group_, true, "ParameterServices");
+      set_bridge_direction(param_client_group_, true, "ParameterServiceClients");
     }
     ServiceBridgeEntity entity =
       shared_param_service

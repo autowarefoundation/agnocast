@@ -14,6 +14,7 @@
 #include <map>
 #include <memory>
 #include <mutex>
+#include <optional>
 #include <sstream>
 #include <string>
 
@@ -24,13 +25,22 @@ constexpr size_t CIE_QOS_DEPTH = 5000;
 
 namespace
 {
+struct BridgeGroupMark
+{
+  bool is_r2a;
+  // Empty: the ID lists the group's entities.
+  std::string fixed_name;
+};
+
 std::mutex bridge_directions_mtx;
 // owner_less keys a destroyed group by its control block, so a new group at the same address
 // never inherits its entry.
-std::map<std::weak_ptr<rclcpp::CallbackGroup>, bool, std::owner_less<>> bridge_directions;
+std::map<std::weak_ptr<rclcpp::CallbackGroup>, BridgeGroupMark, std::owner_less<>>
+  bridge_directions;
 }  // namespace
 
-void set_bridge_direction(const rclcpp::CallbackGroup::SharedPtr & group, bool is_r2a)
+void set_bridge_direction(
+  const rclcpp::CallbackGroup::SharedPtr & group, bool is_r2a, const std::string & fixed_name)
 {
   if (!group) {
     return;
@@ -40,7 +50,7 @@ void set_bridge_direction(const rclcpp::CallbackGroup::SharedPtr & group, bool i
   for (auto it = bridge_directions.begin(); it != bridge_directions.end();) {
     it = it->first.expired() ? bridge_directions.erase(it) : std::next(it);
   }
-  bridge_directions[group] = is_r2a;
+  bridge_directions[group] = BridgeGroupMark{is_r2a, fixed_name};
 }
 
 std::string create_callback_group_id(
@@ -51,6 +61,20 @@ std::string create_callback_group_id(
   std::string ns = std::string(node->get_namespace());
   if (ns != "/") {
     ns = ns + "/";
+  }
+
+  std::optional<BridgeGroupMark> mark;
+  {
+    std::lock_guard<std::mutex> lock(bridge_directions_mtx);
+    auto it = bridge_directions.find(group);
+    if (it != bridge_directions.end()) {
+      mark = it->second;
+    }
+  }
+  const std::string bridge_suffix =
+    mark ? (mark->is_r2a ? "@BridgeR2A" : "@BridgeA2R") : std::string{};
+  if (mark && !mark->fixed_name.empty()) {
+    return ns + node->get_name() + "@" + mark->fixed_name + bridge_suffix;
   }
 
   std::vector<std::string> entries;
@@ -103,13 +127,7 @@ std::string create_callback_group_id(
     ss << "@" << entry;
   }
 
-  {
-    std::lock_guard<std::mutex> lock(bridge_directions_mtx);
-    auto it = bridge_directions.find(group);
-    if (it != bridge_directions.end()) {
-      ss << (it->second ? "@BridgeR2A" : "@BridgeA2R");
-    }
-  }
+  ss << bridge_suffix;
 
   return ss.str();
 }

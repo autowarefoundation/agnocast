@@ -192,6 +192,26 @@ TEST_F(CreateCallbackGroupIdTest, BridgeGroupsOfOneTopicShowDirection)
   EXPECT_EQ(id_a2r, "/test_node@Subscription(/topic_a)@BridgeA2R");
 }
 
+TEST_F(CreateCallbackGroupIdTest, FixedBridgeNameStaysAsEntitiesChange)
+{
+  // Arrange: a bridge group with a fixed name, as the shared parameter-service groups have.
+  auto group = node_->create_callback_group(rclcpp::CallbackGroupType::MutuallyExclusive);
+  agnocast::set_bridge_direction(group, true, "ParameterServices");
+  const auto id_empty = agnocast::create_callback_group_id(group, node_, {});
+
+  // Act: entities come into the group.
+  rclcpp::SubscriptionOptions sub_options;
+  sub_options.callback_group = group;
+  auto sub = node_->create_subscription<std_msgs::msg::Bool>(
+    "/topic_a", 10, [](const std::shared_ptr<const std_msgs::msg::Bool>) {}, sub_options);
+  const auto id_filled =
+    agnocast::create_callback_group_id(group, node_, {"/AGNOCAST_SRV_RESPONSE/srv_SEP_1"});
+
+  // Assert: the name stands for the entities, so the ID does not change.
+  EXPECT_EQ(id_empty, "/test_node@ParameterServices@BridgeR2A");
+  EXPECT_EQ(id_filled, id_empty);
+}
+
 TEST_F(CreateCallbackGroupIdTest, NodeBaseInterfaceOverload)
 {
   // Arrange
