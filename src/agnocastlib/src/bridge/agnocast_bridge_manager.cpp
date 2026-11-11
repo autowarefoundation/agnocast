@@ -1250,9 +1250,15 @@ void BridgeManager::sync_a2r_services()
           rclcpp::CallbackGroupType::MutuallyExclusive, false);
         set_bridge_direction(part.server_group, false);
         part.server_drop_requests = std::make_shared<std::atomic<bool>>(false);
+        rclcpp::QoS server_qos = rclcpp::ServicesQoS();
+        if (view.client_depth_sum > 0) {
+          server_qos.keep_last(view.client_depth_sum);
+        }
         part.server = BridgeLoader::create_a2r_service_agnocast_server(
-          container_node_, service_name, part.type, rclcpp::ServicesQoS(), part.client_slot,
-          part.server_group, part.server_drop_requests);
+          container_node_, service_name, part.type, server_qos, part.client_slot, part.server_group,
+          part.server_drop_requests);
+        part.server_depth = static_cast<uint32_t>(server_qos.depth());
+        part.server_depth_retry = {};
         executor_->add_callback_group(
           part.server_group, container_node_->get_node_base_interface());
         part.server_request_id = view_request_topic(service_name).bridge_server_id;
@@ -1270,6 +1276,27 @@ void BridgeManager::sync_a2r_services()
       }
     } else if (!ros2_service) {
       part.server_retry = {};
+    }
+    // More Agnocast clients came: the Agnocast service's request subscriber is deepened in the
+    // kmod, in place (no new topic-local id). Paused or not.
+    if (
+      part.server && part.server_request_id >= 0 && view.client_depth_sum > part.server_depth &&
+      retry_due(part.server_depth_retry)) {
+      if (set_bridge_qos(
+            request_topic, part.server_request_id, false, view.client_depth_sum, false)) {
+        RCLCPP_INFO(
+          logger_, "A2R shown: Agnocast service of '%s' deepened to %u (was %u)",
+          service_name.c_str(), view.client_depth_sum, part.server_depth);
+        part.server_depth = view.client_depth_sum;
+        part.server_depth_retry = {};
+      } else {
+        const std::string error = std::strerror(errno);
+        if (note_failure(part.server_depth_retry, error)) {
+          RCLCPP_WARN(
+            logger_, "Could not deepen the Agnocast service of '%s' to %u (%s)",
+            service_name.c_str(), view.client_depth_sum, error.c_str());
+        }
+      }
     }
     // While the ROS 2 service is gone the Agnocast service is paused, not dropped: a new one would
     // take new topic-local ids, which the kmod never reuses (review R10-4, hole 31). A paused

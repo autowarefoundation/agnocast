@@ -219,6 +219,11 @@ private:
     // service is gone rather than the service dropped (review R10-4). -1 if it could not be found.
     topic_local_id_t server_request_id = -1;
     bool server_paused = false;
+    // The depth of the Agnocast service's request subscriber: the sum of the Agnocast clients'
+    // depths, as it takes the requests of them all, raised in the kmod as they come (only up), so
+    // that the bridge does not drop requests the ROS 2 service could take.
+    uint32_t server_depth = 0;
+    RetryState server_depth_retry;
     // Raised on pause: the service drops the requests it holds (review R11-2).
     std::shared_ptr<std::atomic<bool>> server_drop_requests;
   };
