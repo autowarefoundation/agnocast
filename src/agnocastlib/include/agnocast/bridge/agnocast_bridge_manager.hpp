@@ -111,6 +111,9 @@ private:
     rclcpp::CallbackGroup::SharedPtr group;
     // Stage 2: the kmod-side parts that carry the data.
     std::string type_name;
+    // R2A service: the depth of the bridge's Agnocast client, the deepest Agnocast server's, raised
+    // in the kmod when a deeper server of the name comes (only up).
+    uint32_t service_client_depth = 0;
     uint32_t qos_depth = 1;
     bool qos_is_transient_local = false;
     std::shared_ptr<agnocast::GenericSubscription> receiver;  // I, routed from the publisher
@@ -264,6 +267,7 @@ private:
   void attach_relay_group(const rclcpp::CallbackGroup::SharedPtr & group);
   void stop_group(const rclcpp::CallbackGroup::SharedPtr & group);
   void show_service(const BridgeMsgServicePayload & payload);
+  void deepen_r2a_client(const std::string & service_name, ShownPart & part);
   void show_a2r_client(const BridgeMsgServicePayload & payload);
   void show_a2r_client(const std::string & service_name, const std::string & service_type);
   void sync_a2r_services();

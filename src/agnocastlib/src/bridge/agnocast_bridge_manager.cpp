@@ -764,9 +764,9 @@ struct RequestTopicView
   // kept for a held request is not counted, as the endpoint list leaves it out (review R12-1).
   int clients = -1;
   int servers = -1;
-  // The QoS of the first Agnocast server other than the bridge's own (its A2R server): counting
-  // the bridge's too, a real server arriving while the A2R server is attached would read as dead
-  // (review R5-11).
+  // The strongest QoS of the Agnocast servers other than the bridge's own (its A2R server): the
+  // deepest depth, reliable if any is. Counting the bridge's too, a real server arriving while the
+  // A2R server is attached would read as dead (review R5-11).
   std::optional<rclcpp::QoS> server_qos;
   // The service types the Agnocast clients use; a client that does not give its type is left out
   // (review R9-2).
@@ -779,6 +779,8 @@ struct RequestTopicView
   // The bridge's own subscriber, the A2R service's: the newest one, as ids only grow (review
   // R11-6).
   topic_local_id_t bridge_server_id = -1;
+  // The bridge's own publisher, the R2A service's Agnocast client: the newest one, likewise.
+  topic_local_id_t bridge_client_id = -1;
 };
 
 RequestTopicView view_request_topic(const std::string & service_name)
@@ -794,22 +796,21 @@ RequestTopicView view_request_topic(const std::string & service_name)
   view.ok = true;
   view.clients = 0;
   view.servers = 0;
+  uint32_t server_depth = 0;
+  bool server_reliable = false;
   for (const auto & ep : endpoints) {
     if (ep.is_bridge) {
       if (!ep.is_publisher) {
         view.bridge_server_id = std::max(view.bridge_server_id, ep.id);
+      } else {
+        view.bridge_client_id = std::max(view.bridge_client_id, ep.id);
       }
       continue;
     }
     if (!ep.is_publisher) {
       view.servers++;
-      if (!view.server_qos) {
-        view.server_qos = rclcpp::QoS(ep.qos_depth)
-                            .durability(rclcpp::DurabilityPolicy::Volatile)
-                            .reliability(
-                              ep.qos_is_reliable ? rclcpp::ReliabilityPolicy::Reliable
-                                                 : rclcpp::ReliabilityPolicy::BestEffort);
-      }
+      server_depth = std::max(server_depth, ep.qos_depth);
+      server_reliable |= ep.qos_is_reliable;
       continue;
     }
     view.clients++;
@@ -819,6 +820,13 @@ RequestTopicView view_request_topic(const std::string & service_name)
     if (!type.empty()) {
       view.client_types.insert(std::move(type));
     }
+  }
+  if (view.servers > 0) {
+    view.server_qos = rclcpp::QoS(std::max<uint32_t>(server_depth, 1))
+                        .durability(rclcpp::DurabilityPolicy::Volatile)
+                        .reliability(
+                          server_reliable ? rclcpp::ReliabilityPolicy::Reliable
+                                          : rclcpp::ReliabilityPolicy::BestEffort);
   }
   return view;
 }
@@ -837,6 +845,11 @@ void BridgeManager::show_service(const BridgeMsgServicePayload & payload)
   const std::string service_type = static_cast<const char *>(payload.service_type);
   if (const auto shown = shown_services_.find(service_name); shown != shown_services_.end()) {
     if (shown->second.type_name == service_type) {
+      // Another Agnocast server of the name: the bridge's Agnocast client is deepened in the kmod
+      // to the deepest server's depth, so that the bridge does not drop requests a server could
+      // take. The ROS 2 service keeps the QoS it was made with (a DDS endpoint's QoS cannot
+      // change).
+      deepen_r2a_client(service_name, shown->second);
       return;
     }
     // The name came back with another type: its parts would relay with the old one (review R5-4).
@@ -891,6 +904,7 @@ void BridgeManager::show_service(const BridgeMsgServicePayload & payload)
     const int64_t created_ns = bridge_profile_enabled() ? bridge_profile_now_ns() : 0;
     part.server = entity.entity_handle;
     part.type_name = service_type;
+    part.service_client_depth = static_cast<uint32_t>(qos.depth());
     part.group = entity.srv_cb_group;
     part.relay_group = entity.client_cb_group;
     if (!shared_param_service) {
@@ -943,6 +957,31 @@ void BridgeManager::show_service(const BridgeMsgServicePayload & payload)
     } else {
       RCLCPP_DEBUG(logger_, "Failed to show service '%s': %s", service_name.c_str(), e.what());
     }
+  }
+}
+
+void BridgeManager::deepen_r2a_client(const std::string & service_name, ShownPart & part)
+{
+  const auto view = view_request_topic(service_name);
+  if (!view.ok || !view.server_qos || view.bridge_client_id < 0) {
+    return;
+  }
+  const auto want =
+    std::min<uint32_t>(static_cast<uint32_t>(view.server_qos->depth()), BRIDGE_QOS_DEPTH_MAX);
+  if (want <= part.service_client_depth) {
+    return;
+  }
+  if (set_bridge_qos(
+        create_service_request_topic_name(service_name), view.bridge_client_id, true, want,
+        false)) {
+    RCLCPP_INFO(
+      logger_, "R2A shown: Agnocast client of '%s' deepened to %u (was %u)", service_name.c_str(),
+      want, part.service_client_depth);
+    part.service_client_depth = want;
+  } else {
+    RCLCPP_WARN(
+      logger_, "Could not deepen the Agnocast client of '%s' to %u (%s)", service_name.c_str(),
+      want, std::strerror(errno));
   }
 }
 
