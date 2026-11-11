@@ -145,4 +145,10 @@ size_t GenericClient::prune_pending_requests()
   return pruned.size();
 }
 
+size_t GenericClient::pending_request_count()
+{
+  std::lock_guard<std::mutex> lock(pending_requests_mutex_);
+  return pending_requests_.size();
+}
+
 }  // namespace agnocast::vendor_rclcpp

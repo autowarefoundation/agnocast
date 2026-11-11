@@ -7,6 +7,7 @@
 
 #include <atomic>
 #include <memory>
+#include <mutex>
 #include <optional>
 #include <string>
 #include <unordered_map>
@@ -16,6 +17,17 @@ namespace agnocast
 {
 
 // PoC startup profiling: the steps of the last generic R2A service bridge made on this process.
+// The ROS 2 client an A2R service sends through. A deeper one is put in `next` by the manager and
+// taken by the service on its own thread, where it sends, once `current` has no request waiting for
+// a response: a DDS client's depth cannot change, and making the service again would take new
+// topic-local ids, which the kmod never reuses (hole 31).
+struct A2RClientSlot
+{
+  std::mutex mtx;
+  std::shared_ptr<void> current;
+  std::shared_ptr<void> next;
+};
+
 struct ServiceCreateProfile
 {
   int64_t client_us = 0;   // the bridge-internal Agnocast client
@@ -53,7 +65,8 @@ public:
   static std::shared_ptr<void> create_a2r_service_agnocast_server(
     const rclcpp::Node::SharedPtr & node, const std::string & service_name,
     const std::string & service_type, const rclcpp::QoS & qos,
-    const std::shared_ptr<void> & ros_client, const rclcpp::CallbackGroup::SharedPtr & srv_cb_group,
+    const std::shared_ptr<A2RClientSlot> & client_slot,
+    const rclcpp::CallbackGroup::SharedPtr & srv_cb_group,
     // Set by the manager to have the service drop the requests it holds, on its own thread, before
     // it sends any more (review R11-2). May be null.
     const std::shared_ptr<std::atomic<bool>> & drop_requests = nullptr);

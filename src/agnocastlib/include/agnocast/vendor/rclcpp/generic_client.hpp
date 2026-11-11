@@ -78,6 +78,8 @@ public:
   // Drops every request still waiting for a response, as rclcpp::Client::prune_pending_requests().
   // The callbacks are destroyed outside the lock, so what they hold may be released from here.
   size_t prune_pending_requests();
+  // The requests still waiting for a response.
+  size_t pending_request_count();
 
 protected:
   using PendingRequest = std::tuple<CallbackType, SharedFuture, Promise>;

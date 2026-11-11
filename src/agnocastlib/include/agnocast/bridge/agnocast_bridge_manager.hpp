@@ -200,8 +200,18 @@ private:
   struct ShownA2RService
   {
     std::string type;
-    std::shared_ptr<void> ros_client;
+    // The ROS 2 client, swapped for a deeper one as Agnocast clients come (see A2RClientSlot).
+    std::shared_ptr<A2RClientSlot> client_slot;
+    // The depth of the newest ROS 2 client: the sum of the Agnocast clients' depths, only raised,
+    // as an R2A topic's sender sums its ROS 2 publishers' (one ROS 2 client carries them all).
+    uint32_t client_depth = 0;
+    RetryState client_retry;
+    // The current ROS 2 client's group. A deeper client gets a group of its own (next_client_group
+    // until the Agnocast service takes it), and the old group is stopped once its client is
+    // retired: a client dropped from a running group can stay held by the group's thread, still
+    // seen on DDS.
     rclcpp::CallbackGroup::SharedPtr client_group;
+    rclcpp::CallbackGroup::SharedPtr next_client_group;
     std::shared_ptr<void> server;
     rclcpp::CallbackGroup::SharedPtr server_group;
     RetryState server_retry;
