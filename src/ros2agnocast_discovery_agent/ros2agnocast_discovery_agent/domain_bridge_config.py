@@ -12,11 +12,11 @@ import os
 
 import yaml
 
-# Operators point the daemon at the config by setting this to the YAML path.
+# Operators point register_domain_bridge at the config by setting this to the YAML path.
 CONFIG_ENV = 'AGNOCAST_DOMAIN_BRIDGE_CONFIG'
 
-# The agent is exec'd by an application process and inherits *its* environment, so
-# an env var set only where the registration tool runs never reaches the agent.
+# Read by register_domain_bridge when the env var is not set. The discovery agent reads no
+# config.
 DEFAULT_CONFIG_PATH = '/etc/agnocast/domain_bridge.yaml'
 
 # Several configs are listed the way PATH lists directories.

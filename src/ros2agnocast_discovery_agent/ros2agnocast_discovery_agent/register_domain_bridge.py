@@ -19,8 +19,8 @@ import sys
 
 from . import domain_bridge_config
 
-# Only registration is unsupported -- the agent reads the same YAML to force the A2R bridge the
-# external domain_bridge node needs.
+# Registration is unsupported. The external domain_bridge node needs nothing from Agnocast: the
+# bridge shows its ROS 2 endpoints before any peer comes, so the node finds them on its own.
 UNSUPPORTED_NOTICE = (
     'registering Agnocast domain bridge rules (kmod cross-domain zero-copy) is incomplete and '
     'unsupported; use the external domain_bridge node instead')
