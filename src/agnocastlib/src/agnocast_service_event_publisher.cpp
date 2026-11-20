@@ -243,7 +243,7 @@ GenericEventPublisher::GenericEventPublisher(
 {
 }
 
-void ServiceIntrospection::init(
+void ServiceIntrospection::init_generic(
   std::variant<rclcpp::Node *, agnocast::Node *> node, const std::string & service_name,
   const std::string & service_type)
 {
@@ -299,7 +299,7 @@ namespace agnocast
 
 // NOLINTBEGIN(hicpp-named-parameter, readability-named-parameter, cppcoreguidelines-avoid-c-arrays,
 // hicpp-avoid-c-arrays,modernize-avoid-c-arrays)
-void ServiceIntrospection::init(
+void ServiceIntrospection::init_generic(
   std::variant<rclcpp::Node *, agnocast::Node *>, const std::string &, const std::string &)
 {
 }
