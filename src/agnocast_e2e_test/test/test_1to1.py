@@ -33,7 +33,7 @@ FOREVER = True if (os.environ.get('STRESS_TEST_TIMEOUT')) else False
 COMPLETION_TIMEOUT_SEC = 30.0
 # When no message is expected, how long to keep watching after the publisher
 # has finished before asserting that nothing arrived.
-NO_RECEIVE_GRACE_SEC = 1.0
+NO_RECEIVE_GRACE_SEC = 3.0
 
 
 def calc_expect_pub_sub_num(config: dict) -> None:
