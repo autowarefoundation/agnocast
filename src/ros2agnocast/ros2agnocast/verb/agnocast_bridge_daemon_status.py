@@ -89,8 +89,14 @@ class BridgeControlSocket:
             sock.settimeout(timeout_sec)
             try:
                 sock.connect(self._sock_path)
-            except OSError:
+            except ConnectionRefusedError:
                 return RecvMsgNotRunning()
+            except OSError:
+                # ECONNREFUSED is the only error meaning no daemon is bound
+                # to the address; anything else (e.g. EAGAIN when the
+                # daemon's listen backlog is full) means it is alive but
+                # not accepting.
+                return RecvMsgUnresponsive()
 
             chunks: list[bytes] = []
             try:

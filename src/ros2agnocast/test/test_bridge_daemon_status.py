@@ -63,6 +63,24 @@ def test_recv_msg_returns_not_running_when_no_server():
     assert isinstance(result, RecvMsgNotRunning)
 
 
+def test_recv_msg_returns_unresponsive_when_backlog_is_full():
+    addr = _unique_abstract_addr('_backlog')
+
+    with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as srv, \
+         socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as filler:
+        # A server that never accepts, like a hung daemon.
+        srv.bind(addr)
+        srv.listen(0)
+
+        # On Linux, listen(0) still admits one pending connection.
+        # The filler takes that slot, so the next connect() fails with EAGAIN.
+        filler.connect(addr)
+
+        result = BridgeControlSocket(addr).recv_msg(timeout_sec=0.1)
+
+    assert isinstance(result, RecvMsgUnresponsive)
+
+
 def test_recv_msg_returns_unresponsive_when_server_sends_nothing():
     addr = _unique_abstract_addr('_empty')
     t = _start_server(addr, payload=None)
