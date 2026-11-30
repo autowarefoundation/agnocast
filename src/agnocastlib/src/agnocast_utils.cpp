@@ -92,6 +92,7 @@ std::string create_uds_addr_for_bridge_request()
   return addr;
 }
 
+// Must stay in sync with _bridge_status_socket_addr() in agnocast_bridge_daemon_status.py
 std::string create_uds_addr_for_bridge_status()
 {
   std::string addr;
