@@ -70,21 +70,14 @@ def calc_action_delays(config: dict) -> tuple:
     unit_delay = 1.0
     pub_delay = 0.0 if config['launch_pub_before_sub'] else unit_delay
     sub_delay = 0.01 * EXPECT_INIT_PUB_NUM + unit_delay if config['launch_pub_before_sub'] else 0.0
-    # ReadyToTest must fire within launch_testing's ~15s limit; the stress
-    # soak is done in Test1To1.setUpClass.
-    ready_delay = pub_delay + sub_delay + 10.0
-    assert ready_delay < 15.0, (
-        f'ready_delay={ready_delay:.2f}s exceeds launch_testing\'s ~15s cap; '
-        f'reduce pub_qos_depth or the soak buffer'
-    )
-    return pub_delay, sub_delay, ready_delay
+    return pub_delay, sub_delay
 
 
 def generate_test_description():
     with open(CONFIG_PATH, 'r') as f:
         config = yaml.safe_load(f)
     calc_expect_pub_sub_num(config)
-    pub_delay, sub_delay, ready_delay = calc_action_delays(config)
+    pub_delay, sub_delay = calc_action_delays(config)
 
     if config['use_agnocast_pub']:
         pub_container = ComposableNodeContainer(
@@ -258,8 +251,14 @@ def generate_test_description():
 
     # Each test waits for the completion messages it checks, so the tests can
     # start right away. The stress soak keeps the timer so its soak period still
-    # starts once the nodes are up.
+    # starts once the nodes are up. ReadyToTest must fire within launch_testing's
+    # ~15s limit; the stress soak itself is done in Test1To1.setUpClass.
     if FOREVER:
+        ready_delay = pub_delay + sub_delay + 10.0
+        assert ready_delay < 15.0, (
+            f'ready_delay={ready_delay:.2f}s exceeds launch_testing\'s ~15s cap; '
+            f'reduce pub_qos_depth or the soak buffer'
+        )
         ready_to_test = TimerAction(period=ready_delay, actions=[launch_testing.actions.ReadyToTest()])
     else:
         ready_to_test = launch_testing.actions.ReadyToTest()
@@ -285,20 +284,19 @@ class Test1To1(unittest.TestCase):
         if FOREVER:
             time.sleep(TIMEOUT)
 
-    # A timed-out wait is not fatal by itself: the assertions that follow report
-    # which messages are missing.
     def wait_for_publisher(self, proc_output, test_pub):
-        proc_output.waitFor(
+        proc_output.assertWaitFor(
             "All messages published. Shutting down.", process=test_pub,
             timeout=COMPLETION_TIMEOUT_SEC)
 
     def wait_for_subscriber(self, proc_output, test_pub, sub_proc, expected_count):
         if expected_count > 0:
-            proc_output.waitFor(
+            proc_output.assertWaitFor(
                 "All messages received. Shutting down.", process=sub_proc,
                 timeout=COMPLETION_TIMEOUT_SEC)
         else:
             self.wait_for_publisher(proc_output, test_pub)
+            # Soft wait: incompatible QoS may already be logged before we look.
             proc_output.waitFor("incompatible QoS", timeout=COMPLETION_TIMEOUT_SEC)
             time.sleep(NO_RECEIVE_GRACE_SEC)
 
