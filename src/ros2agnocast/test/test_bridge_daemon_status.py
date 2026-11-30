@@ -139,6 +139,7 @@ def test_main_not_running_verdict_and_exit_code(capsys):
     out = capsys.readouterr().out
     assert ret == 1
     assert 'NG' in out
+    assert 'not running' in out
 
 
 def test_main_unresponsive_verdict_and_exit_code(capsys):
@@ -147,6 +148,7 @@ def test_main_unresponsive_verdict_and_exit_code(capsys):
     out = capsys.readouterr().out
     assert ret == 1
     assert 'NG' in out
+    assert 'not responsive' in out
 
 
 def test_main_parse_error_verdict_and_exit_code(capsys):
@@ -155,6 +157,7 @@ def test_main_parse_error_verdict_and_exit_code(capsys):
     out = capsys.readouterr().out
     assert ret == 1
     assert 'NG' in out
+    assert 'incompatible' in out
 
 
 def test_main_verbose_prints_context(capsys, monkeypatch):

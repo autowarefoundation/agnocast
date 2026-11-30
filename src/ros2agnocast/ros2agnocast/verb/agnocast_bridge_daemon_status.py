@@ -158,7 +158,7 @@ class BridgeDaemonStatusVerb(VerbExtension):
         if isinstance(recv_result, RecvMsgNotRunning):
             print('NG. The bridge daemon is not running.')
         elif isinstance(recv_result, RecvMsgUnresponsive):
-            print(f'NG. The bridge daemon is running but not responsive (timed out after {args.timeout} s).')
+            print('NG. The bridge daemon is running but not responsive.')
         elif isinstance(recv_result, RecvMsgParseError):
             print('NG. The bridge daemon is running but incompatible. Ensure the CLI and agnocastlib versions match.')
         return 1
