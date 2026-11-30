@@ -75,8 +75,12 @@ if ! [[ "$PARALLEL" =~ ^[0-9]+$ ]] || [ "$PARALLEL" -lt 1 ]; then
     exit 1
 fi
 
-if ! [[ "$SHARD" =~ ^([0-9]+)/([0-9]+)$ ]] || [ "${BASH_REMATCH[1]}" -lt 1 ] || [ "${BASH_REMATCH[1]}" -gt "${BASH_REMATCH[2]}" ]; then
-    echo "Error: --shard must be I/N with 1 <= I <= N"
+if ! [[ "$SHARD" =~ ^([1-9][0-9]*)/([1-9][0-9]*)$ ]] || [ "${BASH_REMATCH[1]}" -gt "${BASH_REMATCH[2]}" ]; then
+    echo "Error: --shard must be I/N with 1 <= I <= N (no leading zeros)"
+    exit 1
+fi
+if [ "$RUN_SINGLE" = true ] && [ "$SHARD" != "1/1" ]; then
+    echo "Error: --shard cannot be combined with --single"
     exit 1
 fi
 SHARD_INDEX=${BASH_REMATCH[1]}
