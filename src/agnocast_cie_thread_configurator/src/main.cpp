@@ -1,3 +1,4 @@
+#include "agnocast_cie_thread_configurator/cie_thread_configurator.hpp"
 #include "agnocast_cie_thread_configurator/prerun_node.hpp"
 #include "agnocast_cie_thread_configurator/thread_configurator_node.hpp"
 #include "rclcpp/rclcpp.hpp"
@@ -89,14 +90,7 @@ int main(int argc, char * argv[])
       }
 
       auto node = std::make_shared<PrerunNode>(options);
-      auto executor = std::make_shared<rclcpp::executors::SingleThreadedExecutor>();
-
-      executor->add_node(node);
-      for (const auto & sub_node : node->get_domain_nodes()) {
-        executor->add_node(sub_node);
-      }
-
-      executor->spin();
+      agnocast_cie_thread_configurator::spin_with_domain_nodes(node, node->get_domain_nodes());
 
       node->stop();
       node->dump_yaml_config(std::filesystem::current_path());
@@ -107,14 +101,7 @@ int main(int argc, char * argv[])
       }
 
       auto node = std::make_shared<ThreadConfiguratorNode>(options);
-      auto executor = std::make_shared<rclcpp::executors::SingleThreadedExecutor>();
-
-      executor->add_node(node);
-      for (const auto & domain_node : node->get_domain_nodes()) {
-        executor->add_node(domain_node);
-      }
-
-      executor->spin();
+      agnocast_cie_thread_configurator::spin_with_domain_nodes(node, node->get_domain_nodes());
 
       node->stop();
       node->print_all_unapplied();

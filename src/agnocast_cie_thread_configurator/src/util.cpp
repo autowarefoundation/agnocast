@@ -3,9 +3,11 @@
 #include "rcl/error_handling.h"
 #include "rclcpp/rclcpp.hpp"
 
+#include <chrono>
 #include <cstdlib>
 #include <memory>
 #include <string>
+#include <vector>
 
 namespace agnocast_cie_thread_configurator
 {
@@ -52,6 +54,36 @@ rclcpp::Node::SharedPtr create_node_for_domain(size_t domain_id)
 
   return std::make_shared<rclcpp::Node>(
     "agnocast_cie_thread_configurator_domain_" + std::to_string(domain_id), node_options);
+}
+
+void spin_with_domain_nodes(
+  const rclcpp::Node::SharedPtr & main_node,
+  const std::vector<rclcpp::Node::SharedPtr> & domain_nodes)
+{
+  std::vector<std::shared_ptr<rclcpp::executors::SingleThreadedExecutor>> executors;
+  executors.push_back(std::make_shared<rclcpp::executors::SingleThreadedExecutor>());
+  executors.back()->add_node(main_node);
+  if (domain_nodes.empty()) {
+    executors.back()->spin();
+    return;
+  }
+  for (const auto & domain_node : domain_nodes) {
+    rclcpp::ExecutorOptions options;
+    options.context = domain_node->get_node_base_interface()->get_context();
+    executors.push_back(std::make_shared<rclcpp::executors::SingleThreadedExecutor>(options));
+    executors.back()->add_node(domain_node);
+  }
+
+  // One thread keeps the callbacks serialized, as with the former single executor. Block only on
+  // the main executor, then drain every executor, so that a burst of announcements is not limited
+  // to one callback per timeout.
+  constexpr auto timeout = std::chrono::milliseconds(10);
+  while (rclcpp::ok()) {
+    executors.front()->spin_once(timeout);
+    for (const auto & executor : executors) {
+      executor->spin_all(timeout);
+    }
+  }
 }
 
 }  // namespace agnocast_cie_thread_configurator

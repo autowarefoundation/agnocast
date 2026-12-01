@@ -11,6 +11,7 @@
 #include <thread>
 #include <tuple>
 #include <utility>
+#include <vector>
 
 namespace agnocast_cie_thread_configurator
 {
@@ -26,6 +27,13 @@ size_t get_default_domain_id();
 
 // Create a node for a different domain
 rclcpp::Node::SharedPtr create_node_for_domain(size_t domain_id);
+
+// Spin the main node and the nodes of other domains on the calling thread until shutdown.
+// Each domain node has its own context, and an executor accepts only nodes of its own context
+// (rclcpp in ROS 2 Lyrical throws in add_node() otherwise), so each context gets an executor.
+void spin_with_domain_nodes(
+  const rclcpp::Node::SharedPtr & main_node,
+  const std::vector<rclcpp::Node::SharedPtr> & domain_nodes);
 
 /// Spawn a thread whose scheduling policy can be managed through
 /// cie_thread_configurator.
