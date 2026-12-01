@@ -47,7 +47,11 @@ void GenericService::handle_request(
 #endif
 {
   std::shared_ptr<void> response = any_callback_.dispatch(
+#if RCLCPP_VERSION_MAJOR >= 31
+    this->shared_from_this(), request_header, request,
+#else
     this->shared_from_this(), request_header, std::move(request),
+#endif
     [this]() { return create_response(); });
   if (response) {
     send_response(*request_header, response);
