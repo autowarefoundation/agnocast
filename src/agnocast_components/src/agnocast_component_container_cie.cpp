@@ -182,8 +182,10 @@ void ComponentManagerCallbackIsolated::start_executor_for_callback_group(
     executor = std::move(agnocast_executor);
   }
 
-  auto it = node_entries_[node_id].executor_wrappers.begin();
-  it = node_entries_[node_id].executor_wrappers.emplace(it, executor);
+  // at(), not operator[]: the monitor calls this while iterating node_entries_, so an insertion
+  // here could rehash the map. The entry is always created in add_node_to_executor().
+  auto & executor_wrappers = node_entries_.at(node_id).executor_wrappers;
+  auto it = executor_wrappers.emplace(executor_wrappers.begin(), executor);
   auto & executor_wrapper = *it;
 
   executor_wrapper.thread_ =
