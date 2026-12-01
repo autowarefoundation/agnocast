@@ -61,24 +61,28 @@ void spin_with_domain_nodes(
   const std::vector<rclcpp::Node::SharedPtr> & domain_nodes)
 {
   std::vector<std::shared_ptr<rclcpp::executors::SingleThreadedExecutor>> executors;
-  executors.push_back(std::make_shared<rclcpp::executors::SingleThreadedExecutor>());
-  executors.back()->add_node(main_node);
+  const auto add_executor = [&executors](const rclcpp::Node::SharedPtr & node) {
+    rclcpp::ExecutorOptions options;
+    options.context = node->get_node_base_interface()->get_context();
+    executors.push_back(std::make_shared<rclcpp::executors::SingleThreadedExecutor>(options));
+    executors.back()->add_node(node);
+  };
+
+  add_executor(main_node);
   if (domain_nodes.empty()) {
     executors.back()->spin();
     return;
   }
   for (const auto & domain_node : domain_nodes) {
-    rclcpp::ExecutorOptions options;
-    options.context = domain_node->get_node_base_interface()->get_context();
-    executors.push_back(std::make_shared<rclcpp::executors::SingleThreadedExecutor>(options));
-    executors.back()->add_node(domain_node);
+    add_executor(domain_node);
   }
 
   // One thread keeps the callbacks serialized, as with the former single executor. Block only on
   // the main executor, then drain every executor, so that a burst of announcements is not limited
   // to one callback per timeout.
+  const auto main_context = main_node->get_node_base_interface()->get_context();
   constexpr auto timeout = std::chrono::milliseconds(10);
-  while (rclcpp::ok()) {
+  while (rclcpp::ok(main_context)) {
     executors.front()->spin_once(timeout);
     for (const auto & executor : executors) {
       executor->spin_all(timeout);
