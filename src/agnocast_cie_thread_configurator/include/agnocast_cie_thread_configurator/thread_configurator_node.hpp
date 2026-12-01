@@ -29,14 +29,14 @@ class ThreadConfiguratorNode : public rclcpp::Node
   // - callback_group_configs_ / id_to_callback_group_config_ /
   //   node_to_wildcard_config_ (incl. each entry's matched_tids): written by
   //   the subscription callbacks AND the reapply service handler, all on the
-  //   same SingleThreadedExecutor — no mutex needed.
+  //   one thread of spin_with_domain_nodes(), so no mutex is needed.
   // - non_ros_thread_configs_ / id_to_non_ros_thread_config_: written by both
   //   the NonRosThreadInfoListener reader thread and the reapply handler;
   //   all access must hold non_ros_state_mutex_.
   // - kernel_thread_configs_ / irq_configs_: written only by the constructor
   //   (pre-spin) and the reapply handler, so no mutex is needed.
-  // - print_all_unapplied(): called only after stop() + executor return, so
-  //   reads need no lock.
+  // - print_all_unapplied(): called only after stop() + spin_with_domain_nodes()
+  //   return, so reads need no lock.
 
 public:
   explicit ThreadConfiguratorNode(const rclcpp::NodeOptions & options = rclcpp::NodeOptions());
