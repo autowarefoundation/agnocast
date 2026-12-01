@@ -20,8 +20,9 @@ namespace agnocast_cie_thread_configurator
 // The caller spins these nodes (domain_nodes()), for example with
 // spin_with_domain_nodes().
 //
-// on_callback_group runs on the spinning thread. on_non_ros_thread runs on
-// the listener's private thread until stop() joins it.
+// on_callback_group runs on the thread that spins the node of its domain, so
+// calls for different domains can run at the same time. on_non_ros_thread
+// runs on the listener's private thread until stop() joins it.
 class AnnouncementSources
 {
 public:

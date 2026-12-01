@@ -3,10 +3,12 @@
 #include "rcl/error_handling.h"
 #include "rclcpp/rclcpp.hpp"
 
-#include <chrono>
 #include <cstdlib>
+#include <exception>
 #include <memory>
+#include <mutex>
 #include <string>
+#include <thread>
 #include <vector>
 
 namespace agnocast_cie_thread_configurator
@@ -60,33 +62,61 @@ void spin_with_domain_nodes(
   const rclcpp::Node::SharedPtr & main_node,
   const std::vector<rclcpp::Node::SharedPtr> & domain_nodes)
 {
-  std::vector<std::shared_ptr<rclcpp::executors::SingleThreadedExecutor>> executors;
-  const auto add_executor = [&executors](const rclcpp::Node::SharedPtr & node) {
+  const auto make_executor = [](const rclcpp::Node::SharedPtr & node) {
     rclcpp::ExecutorOptions options;
     options.context = node->get_node_base_interface()->get_context();
-    executors.push_back(std::make_shared<rclcpp::executors::SingleThreadedExecutor>(options));
-    executors.back()->add_node(node);
+    auto executor = std::make_shared<rclcpp::executors::SingleThreadedExecutor>(options);
+    executor->add_node(node);
+    return executor;
   };
 
-  add_executor(main_node);
-  if (domain_nodes.empty()) {
-    executors.back()->spin();
-    return;
-  }
-  for (const auto & domain_node : domain_nodes) {
-    add_executor(domain_node);
-  }
+  // On every exit path, including an exception on this thread, the domain threads must stop
+  // before their std::thread objects are destroyed. Shutting down a context ends spin() on it.
+  struct DomainThreads
+  {
+    std::vector<rclcpp::Context::SharedPtr> contexts;
+    std::vector<std::thread> threads;
 
-  // All callbacks run on this one thread, so the nodes need no locks. Block only on the main
-  // executor, then drain every executor, so that a burst of announcements is not limited to one
-  // callback per timeout.
-  const auto main_context = main_node->get_node_base_interface()->get_context();
-  constexpr auto timeout = std::chrono::milliseconds(10);
-  while (rclcpp::ok(main_context)) {
-    executors.front()->spin_once(timeout);
-    for (const auto & executor : executors) {
-      executor->spin_all(timeout);
+    ~DomainThreads()
+    {
+      for (const auto & context : contexts) {
+        context->shutdown("spin_with_domain_nodes() returns");
+      }
+      for (auto & thread : threads) {
+        thread.join();
+      }
     }
+  };
+
+  const auto main_context = main_node->get_node_base_interface()->get_context();
+  const auto main_executor = make_executor(main_node);
+  std::exception_ptr domain_error;
+  std::mutex domain_error_mutex;
+  {
+    DomainThreads domain_threads;
+    for (const auto & domain_node : domain_nodes) {
+      const auto executor = make_executor(domain_node);
+      domain_threads.contexts.push_back(domain_node->get_node_base_interface()->get_context());
+      domain_threads.threads.emplace_back(
+        [executor, main_context, &domain_error, &domain_error_mutex]() {
+          try {
+            executor->spin();
+          } catch (...) {
+            {
+              std::lock_guard<std::mutex> lock(domain_error_mutex);
+              if (!domain_error) {
+                domain_error = std::current_exception();
+              }
+            }
+            // Ends spin() of the main executor, so that the error reaches the caller.
+            main_context->shutdown("exception in a domain thread");
+          }
+        });
+    }
+    main_executor->spin();
+  }
+  if (domain_error) {
+    std::rethrow_exception(domain_error);
   }
 }
 
