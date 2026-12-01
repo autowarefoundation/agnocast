@@ -77,9 +77,9 @@ void spin_with_domain_nodes(
     add_executor(domain_node);
   }
 
-  // One thread keeps the callbacks serialized, as with the former single executor. Block only on
-  // the main executor, then drain every executor, so that a burst of announcements is not limited
-  // to one callback per timeout.
+  // All callbacks run on this one thread, so the nodes need no locks. Block only on the main
+  // executor, then drain every executor, so that a burst of announcements is not limited to one
+  // callback per timeout.
   const auto main_context = main_node->get_node_base_interface()->get_context();
   constexpr auto timeout = std::chrono::milliseconds(10);
   while (rclcpp::ok(main_context)) {
