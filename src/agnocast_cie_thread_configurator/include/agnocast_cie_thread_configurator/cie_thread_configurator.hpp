@@ -28,10 +28,12 @@ size_t get_default_domain_id();
 // Create a node for a different domain
 rclcpp::Node::SharedPtr create_node_for_domain(size_t domain_id);
 
-// Spin the main node and the nodes of other domains on the calling thread until the context of
-// the main node shuts down.
+// Spin the main node on the calling thread and each node of another domain on its own thread,
+// until the context of the main node shuts down. Then shut down the domain contexts and join
+// their threads. An exception from a domain thread is rethrown here.
 // Each domain node has its own context, and an executor accepts only nodes of its own context
 // (rclcpp in ROS 2 Lyrical throws in add_node() otherwise), so each context gets an executor.
+// Callbacks of different domains can run at the same time, so the nodes must lock shared state.
 void spin_with_domain_nodes(
   const rclcpp::Node::SharedPtr & main_node,
   const std::vector<rclcpp::Node::SharedPtr> & domain_nodes);

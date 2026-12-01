@@ -28,13 +28,15 @@ class ThreadConfiguratorNode : public rclcpp::Node
   // Concurrency:
   // - callback_group_configs_ / id_to_callback_group_config_ /
   //   node_to_wildcard_config_ (incl. each entry's matched_tids): written by
-  //   the subscription callbacks AND the reapply service handler, all on the
-  //   one thread of spin_with_domain_nodes(), so no mutex is needed.
+  //   the subscription callbacks (one thread per ROS domain) AND the reapply
+  //   service handler; while the nodes spin, all access must hold
+  //   callback_group_state_mutex_.
   // - non_ros_thread_configs_ / id_to_non_ros_thread_config_: written by both
   //   the NonRosThreadInfoListener reader thread and the reapply handler;
   //   all access must hold non_ros_state_mutex_.
   // - kernel_thread_configs_ / irq_configs_: written only by the constructor
   //   (pre-spin) and the reapply handler, so no mutex is needed.
+  // - Lock order: callback_group_state_mutex_, then non_ros_state_mutex_.
   // - print_all_unapplied(): called only after stop() + spin_with_domain_nodes()
   //   return, so reads need no lock.
 
@@ -104,6 +106,7 @@ private:
 
   const std::string config_file_;
   const size_t default_domain_id_;
+  std::mutex callback_group_state_mutex_;
   std::mutex non_ros_state_mutex_;
   // Declared last so it is destroyed first. The listener thread must be
   // joined before any state its callback touches goes away.
