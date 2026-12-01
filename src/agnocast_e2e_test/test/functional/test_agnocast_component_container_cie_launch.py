@@ -77,11 +77,13 @@ def _output_text(proc_output, process):
 
 
 def _callback_info_count(proc_output, thread_configurator):
+    # Join all chunks before splitting into lines: a line can be split across two chunks.
+    lines = _output_text(proc_output, thread_configurator).splitlines(keepends=True)
+    # The last line may still be incomplete while we are polling.
+    if lines and not lines[-1].endswith('\n'):
+        lines = lines[:-1]
     filtered_output_text = "".join(
-        line
-        for output in proc_output[thread_configurator]
-        for line in output.text.decode('utf-8').splitlines(keepends=True)
-        if 'agnocast_bridge_node' not in line
+        line for line in lines if 'agnocast_bridge_node' not in line
     )
     return filtered_output_text.count('Received CallbackGroupInfo:')
 
@@ -146,8 +148,10 @@ class TestComponentContainerCIE(unittest.TestCase):
             timeout=10.0,
             process=component_container
         )
-        callback_info_count = _wait_for_count(
-            lambda: _callback_info_count(proc_output, thread_configurator), 4)
+        _wait_for_count(lambda: _callback_info_count(proc_output, thread_configurator), 4)
+        # Wait several monitor periods (100 ms each) so that an extra message would show up.
+        time.sleep(1.0)
+        callback_info_count = _callback_info_count(proc_output, thread_configurator)
 
         # Total expected: 4
         # - test_publisher_node: 1 (not 2, because the callback group with
