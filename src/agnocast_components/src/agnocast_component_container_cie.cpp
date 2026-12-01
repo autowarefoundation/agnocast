@@ -84,7 +84,7 @@ private:
   // A loaded node and the executors started for its callback groups.
   struct NodeEntry
   {
-    rclcpp::node_interfaces::NodeBaseInterface::SharedPtr node;
+    rclcpp::node_interfaces::NodeBaseInterface::WeakPtr node;
     std::list<ExecutorWrapper> executor_wrappers;
   };
 
@@ -118,10 +118,6 @@ ComponentManagerCallbackIsolated::~ComponentManagerCallbackIsolated()
     for (auto & executor_wrapper : executor_wrappers) {
       cancel_executor(executor_wrapper);
     }
-
-    // Drop the node base interface here so that each node and its NodeBase are destroyed together
-    // in node_wrappers_.clear() below. The executors are still destroyed after the nodes.
-    p.second.node.reset();
   }
 
   node_wrappers_.clear();
@@ -235,7 +231,10 @@ void ComponentManagerCallbackIsolated::check_for_new_callback_groups()
   std::lock_guard<std::mutex> lock{executor_wrappers_mutex_};
   for (auto & [node_id, node_entry] : node_entries_) {
     const auto nid = node_id;
-    auto node = node_entry.node;
+    auto node = node_entry.node.lock();
+    if (!node) {
+      continue;
+    }
 
     node->for_each_callback_group(
       [nid, &node, this](const rclcpp::CallbackGroup::SharedPtr & callback_group) {
