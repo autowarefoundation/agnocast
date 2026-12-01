@@ -52,7 +52,10 @@ public:
   void for_each_callback_group(const CallbackGroupFunction & func) override;
 
   std::atomic_bool & get_associated_with_executor_atomic() override;
+  // rclcpp 29.6.1 removed this method from NodeBaseInterface.
+#if !RCLCPP_VERSION_GTE(29, 6, 1)
   rclcpp::GuardCondition & get_notify_guard_condition() override;
+#endif
 
   // rclcpp 28+ (Jazzy) added these methods to NodeBaseInterface.
 #if RCLCPP_VERSION_MAJOR >= 28

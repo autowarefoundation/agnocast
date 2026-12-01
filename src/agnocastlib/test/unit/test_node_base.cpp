@@ -505,6 +505,7 @@ TEST_F(TestNodeBase, executor_association_flag_is_mutable)
 //     (rclcpp 28+) are stubs that always throw std::runtime_error.
 // =============================================================================
 
+#if !RCLCPP_VERSION_GTE(29, 6, 1)
 TEST_F(TestNodeBase, get_notify_guard_condition_throws_when_context_is_invalid)
 {
   // Arrange: the default fixture creates the node without rclcpp::init(), so
@@ -534,6 +535,7 @@ TEST_F(TestNodeBase, get_notify_guard_condition_returns_guard_when_context_is_va
   }
   context->shutdown("test cleanup");
 }
+#endif
 
 #if RCLCPP_VERSION_MAJOR >= 28
 TEST_F(TestNodeBase, get_shared_notify_guard_condition_throws_runtime_error)
