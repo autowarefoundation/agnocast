@@ -158,8 +158,9 @@ class TestComponentContainerCIE(unittest.TestCase):
         #   `automatically_add_to_executor = false` should be skipped)
         # - test_subscription_node: 1
         # - test_late_callback_group_node: 2 (the default group and the late group)
-        # test_unload_and_reload_component runs after this test (unittest runs tests in name
-        # order), so the reloaded node is not counted here.
+        # The node reloaded in test_unload_and_reload_component is not counted either way:
+        # prerun_node drops a CallbackGroupInfo whose (domain, callback group ID) it has already
+        # received, and the reloaded node has the same callback group IDs.
         self.assertEqual(
             callback_info_count, 4,
             f"Expected exactly 4 'Received CallbackGroupInfo:' messages, but got {callback_info_count}"
