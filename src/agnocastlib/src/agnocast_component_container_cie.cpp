@@ -246,12 +246,14 @@ void ComponentManagerCallbackIsolated::check_for_new_callback_groups()
           return;
         }
 
-        if (is_clock_callback_group(callback_group) /* workaround */) {
+        // Check has_executor first: it is a single atomic load, while is_clock_callback_group()
+        // walks all entities of the group. Most groups already have an executor on each tick.
+        std::atomic_bool & has_executor = callback_group->get_associated_with_executor_atomic();
+        if (has_executor.load()) {
           return;
         }
 
-        std::atomic_bool & has_executor = callback_group->get_associated_with_executor_atomic();
-        if (has_executor.load()) {
+        if (is_clock_callback_group(callback_group) /* workaround */) {
           return;
         }
 
