@@ -40,8 +40,8 @@ namespace agnocast
 #pragma GCC diagnostic ignored "-Wpedantic"  // anonymous structs inside unions
 #endif
 
-#define MAX_PUBLISHER_NUM 1024   // Maximum number of publishers per topic
-#define MAX_TOPIC_LOCAL_ID 4096  // Bitmap size for per-entry subscriber reference tracking
+#define MAX_PUBLISHER_NUM 1024    // Maximum number of publishers per topic
+#define MAX_TOPIC_LOCAL_ID 16000  // Bitmap size for per-entry subscriber reference tracking
 #define MAX_SUBSCRIBER_NUM \
   (MAX_TOPIC_LOCAL_ID - MAX_PUBLISHER_NUM)  // Maximum number of subscribers per topic
 /* Maximum number of entries that can be received at one ioctl. This value is heuristically set to
@@ -50,10 +50,10 @@ namespace agnocast
 #define MAX_RECEIVE_NUM 10
 #define MAX_RELEASE_NUM 3           // Maximum number of entries that can be released at one ioctl
 #define NODE_NAME_BUFFER_SIZE 256   // Maximum length of node name: 256 characters
-#define MAX_NODE_NUM 1024           // Maximum number of node names returned by GET_NODE_NAMES
+#define MAX_NODE_NUM 4096           // Maximum number of node names returned by GET_NODE_NAMES
 #define TOPIC_NAME_BUFFER_SIZE 256  // Maximum length of topic name: 256 characters
 #define VERSION_BUFFER_LEN 32       // Maximum size of version number represented as a string
-#define MAX_TOPIC_NUM 4096          // Max topics returned by GET_TOPIC_LIST and GET_NODE_*_TOPICS
+#define MAX_TOPIC_NUM 16384         // Max topics returned by GET_TOPIC_LIST and GET_NODE_*_TOPICS
 
 typedef int32_t topic_local_id_t;
 struct publisher_shm_info
