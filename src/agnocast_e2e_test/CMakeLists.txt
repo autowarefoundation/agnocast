@@ -112,6 +112,14 @@ agnocast_components_register_node(agnocast_test_cie_subscription_component
   EXECUTABLE test_cie_subscriber
   EXECUTOR CallbackIsolatedAgnocastExecutor)
 
+add_library(agnocast_test_cie_late_callback_group_component SHARED src/test_late_callback_group_component.cpp)
+ament_target_dependencies(agnocast_test_cie_late_callback_group_component rclcpp rclcpp_components)
+
+agnocast_components_register_node(agnocast_test_cie_late_callback_group_component
+  PLUGIN "agnocast_e2e_test::TestLateCallbackGroupComponent"
+  EXECUTABLE test_cie_late_callback_group
+  EXECUTOR CallbackIsolatedAgnocastExecutor)
+
 ament_export_targets(export_agnocast_test_talker_component)
 install(TARGETS agnocast_test_talker_component
         EXPORT export_agnocast_test_talker_component
@@ -156,6 +164,7 @@ install(TARGETS agnocast_test_client_component
                 agnocast_test_server_component
                 agnocast_test_cie_publisher_component
                 agnocast_test_cie_subscription_component
+                agnocast_test_cie_late_callback_group_component
         ARCHIVE DESTINATION lib
         LIBRARY DESTINATION lib
         RUNTIME DESTINATION bin
