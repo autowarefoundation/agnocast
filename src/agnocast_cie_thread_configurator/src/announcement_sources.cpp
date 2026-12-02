@@ -3,7 +3,11 @@
 #include "agnocast_cie_thread_configurator/cie_thread_configurator.hpp"
 
 #include <cstddef>
+#include <exception>
+#include <memory>
+#include <mutex>
 #include <set>
+#include <thread>
 #include <utility>
 #include <vector>
 
@@ -36,6 +40,68 @@ AnnouncementSources::AnnouncementSources(
     domain_nodes_.push_back(create_node_for_domain(domain_id));
     subscriptions_.push_back(subscribe(*domain_nodes_.back(), domain_id));
     RCLCPP_INFO(node.get_logger(), "Created subscription for domain ID: %zu", domain_id);
+  }
+}
+
+void spin_with_domain_nodes(
+  const rclcpp::Node::SharedPtr & main_node,
+  const std::vector<rclcpp::Node::SharedPtr> & domain_nodes)
+{
+  const auto make_executor = [](const rclcpp::Node::SharedPtr & node) {
+    rclcpp::ExecutorOptions options;
+    options.context = node->get_node_base_interface()->get_context();
+    auto executor = std::make_shared<rclcpp::executors::SingleThreadedExecutor>(options);
+    executor->add_node(node);
+    return executor;
+  };
+
+  // On every exit path, including an exception on this thread, the domain threads must stop
+  // before their std::thread objects are destroyed. Shutting down a context ends spin() on it.
+  struct DomainThreads
+  {
+    std::vector<rclcpp::Context::SharedPtr> contexts;
+    std::vector<std::thread> threads;
+
+    ~DomainThreads()
+    {
+      for (const auto & context : contexts) {
+        context->shutdown("spin_with_domain_nodes() returns");
+      }
+      for (auto & thread : threads) {
+        thread.join();
+      }
+    }
+  };
+
+  const auto main_context = main_node->get_node_base_interface()->get_context();
+  const auto main_executor = make_executor(main_node);
+  std::exception_ptr domain_error;
+  std::mutex domain_error_mutex;
+  {
+    DomainThreads domain_threads;
+    for (const auto & domain_node : domain_nodes) {
+      const auto executor = make_executor(domain_node);
+      domain_threads.contexts.push_back(domain_node->get_node_base_interface()->get_context());
+      domain_threads.threads.emplace_back(
+        [executor, main_context, &domain_error, &domain_error_mutex]() {
+          try {
+            executor->spin();
+          } catch (...) {
+            {
+              std::lock_guard<std::mutex> lock(domain_error_mutex);
+              if (!domain_error) {
+                domain_error = std::current_exception();
+              }
+            }
+            // Ends spin() of the main executor, so that the error reaches the caller.
+            main_context->shutdown("exception in a domain thread");
+          }
+        });
+    }
+    main_executor->spin();
+  }
+  if (domain_error) {
+    std::rethrow_exception(domain_error);
   }
 }
 

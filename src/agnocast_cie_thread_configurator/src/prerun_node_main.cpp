@@ -1,4 +1,4 @@
-#include "agnocast_cie_thread_configurator/cie_thread_configurator.hpp"
+#include "agnocast_cie_thread_configurator/announcement_sources.hpp"
 #include "agnocast_cie_thread_configurator/prerun_node.hpp"
 #include "rclcpp/rclcpp.hpp"
 
