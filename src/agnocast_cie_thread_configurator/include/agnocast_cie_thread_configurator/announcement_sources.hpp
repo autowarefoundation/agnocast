@@ -47,7 +47,8 @@ private:
 
 // Spin the main node on the calling thread and each node of another domain on its own thread,
 // until the context of the main node shuts down. Then shut down the domain contexts and join
-// their threads. An exception from a domain thread is rethrown here.
+// their threads. An exception from a domain thread is rethrown here. When this function returns,
+// the main context has finished its shutdown, so the caller can destroy the nodes.
 // Each domain node has its own context, and an executor accepts only nodes of its own context
 // (rclcpp in ROS 2 Lyrical throws in add_node() otherwise), so each context gets an executor.
 // Callbacks of different domains can run at the same time, so the nodes must lock shared state.
