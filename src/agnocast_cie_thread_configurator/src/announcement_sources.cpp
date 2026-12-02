@@ -57,6 +57,11 @@ void spin_with_domain_nodes(
 
   // On every exit path, including an exception on this thread, the domain threads must stop
   // before their std::thread objects are destroyed. Shutting down a context ends spin() on it.
+  // contexts holds the main context too. If the rclcpp signal handler is shutting it down,
+  // shutdown() waits for that call to finish (Context::shutdown() holds init_mutex_), and that
+  // call ends with rcl_logging_fini(). rcl_logging_fini() destroys the rosout publisher of every
+  // node and so edits the type cache of each node, which has no lock. The caller destroys the
+  // nodes after this function returns, so the two must not overlap.
   struct DomainThreads
   {
     std::vector<rclcpp::Context::SharedPtr> contexts;
@@ -79,6 +84,7 @@ void spin_with_domain_nodes(
   std::mutex domain_error_mutex;
   {
     DomainThreads domain_threads;
+    domain_threads.contexts.push_back(main_context);
     for (const auto & domain_node : domain_nodes) {
       const auto executor = make_executor(domain_node);
       domain_threads.contexts.push_back(domain_node->get_node_base_interface()->get_context());
