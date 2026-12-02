@@ -37,7 +37,7 @@ void AgnocastOnlyCallbackIsolatedExecutor::spin()
     exit(EXIT_FAILURE);
   }
 
-  RCPPUTILS_SCOPE_EXIT(this->spinning_.store(false););
+  RCPPUTILS_SCOPE_EXIT(this->cancel_requested_.store(false); this->spinning_.store(false););
 
   if (cancel_requested_.load()) {
     return;

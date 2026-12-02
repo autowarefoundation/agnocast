@@ -150,6 +150,15 @@ void AgnocastOnlyExecutor::cancel()
   }
 }
 
+// NOLINTNEXTLINE(readability-make-member-function-const): read() changes the eventfd state
+void AgnocastOnlyExecutor::consume_shutdown_event()
+{
+  uint64_t val = 0;
+  if (read(shutdown_event_fd_, &val, sizeof(val)) == -1 && errno != EAGAIN) {
+    RCLCPP_WARN(logger, "Failed to read shutdown eventfd: %s", strerror(errno));
+  }
+}
+
 void AgnocastOnlyExecutor::add_callback_group(
   rclcpp::CallbackGroup::SharedPtr
     group_ptr,  // NOLINT(performance-unnecessary-value-param): align with rclcpp API
