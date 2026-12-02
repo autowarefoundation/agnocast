@@ -35,6 +35,14 @@ AgnocastExecutor::AgnocastExecutor(const rclcpp::ExecutorOptions & options)
 
 AgnocastExecutor::~AgnocastExecutor() = default;
 
+void AgnocastExecutor::cancel()
+{
+  // Set the flag before rclcpp::Executor::cancel() clears `spinning`. A spin() that misses the
+  // flag then sees `spinning` cleared.
+  cancel_requested_.store(true);
+  rclcpp::Executor::cancel();
+}
+
 void AgnocastExecutor::prepare_epoll()
 {
   epoll_manager_->prepare_epoll([this](const rclcpp::CallbackGroup::SharedPtr & group) {

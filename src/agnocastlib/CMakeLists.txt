@@ -243,6 +243,7 @@ if(BUILD_TESTING)
 
   # Integration tests (with ioctl mock, no kernel module required)
   ament_add_gmock(test_integration_${PROJECT_NAME}
+    test/integration/test_agnocast_executor_cancel.cpp
     test/integration/test_agnocast_single_threaded_executor.cpp
     test/integration/test_agnocast_multi_threaded_executor.cpp
     test/integration/src/ioctl_mock.cpp

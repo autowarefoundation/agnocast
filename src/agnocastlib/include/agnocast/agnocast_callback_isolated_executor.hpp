@@ -3,6 +3,7 @@
 #include "agnocast/agnocast_public_api.hpp"
 #include "rclcpp/rclcpp.hpp"
 
+#include <atomic>
 #include <future>
 
 namespace agnocast
@@ -18,6 +19,11 @@ class CallbackIsolatedAgnocastExecutor : public rclcpp::Executor
 
   const int next_exec_timeout_ms_;
   const int monitor_polling_interval_ms_;
+
+  // cancel() sets this flag, so a cancel() that comes before spin() is not lost when spin() sets
+  // `spinning`. spin() clears the flag before `spinning` when it returns, so a cancel() after that
+  // point stops the next spin().
+  std::atomic_bool cancel_requested_{false};
 
   // Nodes associated with this AgnocastCallbackIsolatedExecutor, appended by add_node() and removed
   // by remove_node()
@@ -76,6 +82,8 @@ public:
   void spin() override;
 
   /// Request the executor to stop spinning. Causes the current or next spin() call to return.
+  /// On Humble, rclcpp::Executor::cancel() is not virtual, so a call through an rclcpp::Executor
+  /// pointer only stops a spin() that is already running.
   AGNOCAST_PUBLIC
   void cancel();
 
