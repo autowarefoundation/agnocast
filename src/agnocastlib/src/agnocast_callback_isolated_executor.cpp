@@ -52,7 +52,11 @@ void CallbackIsolatedAgnocastExecutor::spin()
     exit(EXIT_FAILURE);
   }
 
-  RCPPUTILS_SCOPE_EXIT(this->spinning.store(false););
+  RCPPUTILS_SCOPE_EXIT(this->cancel_requested_.store(false); this->spinning.store(false););
+
+  if (cancel_requested_.load()) {
+    return;
+  }
 
   std::vector<std::pair<
     rclcpp::CallbackGroup::SharedPtr, rclcpp::node_interfaces::NodeBaseInterface::SharedPtr>>
@@ -452,6 +456,9 @@ void CallbackIsolatedAgnocastExecutor::remove_node(rclcpp::Node::SharedPtr node_
 
 void CallbackIsolatedAgnocastExecutor::cancel()
 {
+  // Set the flag before clearing `spinning`. A spin() that misses the flag then sees `spinning`
+  // cleared.
+  cancel_requested_.store(true);
   spinning.store(false);
   std::lock_guard<std::mutex> guard{child_resources_mutex_};
   for (auto & weak_child_executor : weak_child_executors_) {
