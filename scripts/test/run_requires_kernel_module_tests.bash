@@ -1,5 +1,5 @@
 #!/bin/bash
-# Any arguments are passed through to `colcon test` (e.g. --retest-until-pass 1).
+# Any arguments are passed through to `colcon test`.
 set -eo pipefail
 
 # Pre-flight check: kernel module must be loaded before anything else

@@ -296,8 +296,7 @@ class Test1To1(unittest.TestCase):
                 timeout=COMPLETION_TIMEOUT_SEC)
         else:
             self.wait_for_publisher(proc_output, test_pub)
-            # Soft wait: incompatible QoS may already be logged before we look.
-            proc_output.waitFor("incompatible QoS", timeout=COMPLETION_TIMEOUT_SEC)
+            proc_output.assertWaitFor("incompatible QoS", timeout=COMPLETION_TIMEOUT_SEC)
             time.sleep(NO_RECEIVE_GRACE_SEC)
 
     def test_pub(self, proc_output, test_pub):
