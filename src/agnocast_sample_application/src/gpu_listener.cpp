@@ -39,6 +39,13 @@ public:
       });
   }
 
+  ~GpuListener()
+  {
+    cudaFree(sum_);
+    cudaFree(peak_);
+    cudaFreeHost(results_);
+  }
+
 private:
   void inspect(const agnocast::ipc_shared_ptr<const agnocast::gpu::PointCloud2> & cloud)
   {

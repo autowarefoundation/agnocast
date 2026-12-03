@@ -41,6 +41,10 @@ namespace
 // ctest's SKIP_RETURN_CODE, so a machine without a GPU reports a skip.
 constexpr int kSkip = 77;
 
+// Period of the test byte pattern. The largest prime below 256, so a copy
+// shifted by a power-of-two offset (a page, a slot) cannot match it.
+constexpr size_t kPatternPeriod = 251;
+
 constexpr const char * kTopic = "/gpu_region_e2e";
 constexpr const char * kNode = "/gpu_region_e2e_node";
 constexpr uint32_t kSlotSize = 1U << 20;
@@ -149,7 +153,7 @@ int run_publisher(int notify_fd)
       pool->region_id(), slot_index, kPayload, publisher_id);
 
     std::vector<uint8_t> pattern(kPayload);
-    for (size_t i = 0; i < kPayload; i++) pattern[i] = static_cast<uint8_t>(i % 251);
+    for (size_t i = 0; i < kPayload; i++) pattern[i] = static_cast<uint8_t>(i % kPatternPeriod);
 
     const cudaError_t copy =
       cudaMemcpy(data.get(), pattern.data(), kPayload, cudaMemcpyHostToDevice);
@@ -237,7 +241,7 @@ int run_subscriber(int notify_fd)
 
   size_t mismatches = 0;
   for (size_t i = 0; i < kPayload; i++) {
-    if (readback[i] != static_cast<uint8_t>(i % 251)) mismatches++;
+    if (readback[i] != static_cast<uint8_t>(i % kPatternPeriod)) mismatches++;
   }
   if (mismatches != 0) {
     std::fprintf(stderr, "%zu byte mismatches: the mappings do not alias\n", mismatches);

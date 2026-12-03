@@ -22,6 +22,9 @@ namespace
 {
 
 constexpr size_t kPayload = 4096;
+// Period of the test byte pattern. The largest prime below 256, so a copy
+// shifted by a power-of-two offset (a page, a slot) cannot match it.
+constexpr size_t kPatternPeriod = 251;
 
 int make_test_fd()
 {
@@ -193,7 +196,7 @@ TEST(VmmBackendGpuTest, ImportedMappingReadsWhatTheExporterWrote)
   ASSERT_TRUE(region.valid());
 
   std::vector<uint8_t> pattern(kPayload);
-  for (size_t i = 0; i < pattern.size(); i++) pattern[i] = static_cast<uint8_t>(i % 251);
+  for (size_t i = 0; i < pattern.size(); i++) pattern[i] = static_cast<uint8_t>(i % kPatternPeriod);
   ASSERT_EQ(
     cudaMemcpy(region.slot_address(1, kPayload), pattern.data(), kPayload, cudaMemcpyHostToDevice),
     cudaSuccess);

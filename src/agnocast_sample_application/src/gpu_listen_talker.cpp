@@ -19,13 +19,20 @@ using agnocast::gpu::TransferOptions;
 using agnocast::gpu::uploads;
 using agnocast::gpu::writes;
 
+namespace
+{
+// Period of the byte pattern: the largest prime below 256, so the pattern
+// never lines up with a power-of-two stride.
+constexpr uint32_t kPatternPeriod = 251;
+}  // namespace
+
 __global__ void filter_kernel(
   const uint8_t * in, uint8_t * out, size_t size, const float * gain, uint32_t * kept)
 {
   const size_t i = blockIdx.x * blockDim.x + threadIdx.x;
   if (i < size) {
     const uint32_t scaled = in[i] * static_cast<uint32_t>(gain[0]);
-    out[i] = static_cast<uint8_t>(scaled % 251);
+    out[i] = static_cast<uint8_t>(scaled % kPatternPeriod);
     if (i == 0) {
       *kept = static_cast<uint32_t>(size);
     }
@@ -48,6 +55,14 @@ public:
       [this](const agnocast::ipc_shared_ptr<const agnocast::gpu::PointCloud2> & in) {
         filter(in);
       });
+  }
+
+  ~GpuListenTalker()
+  {
+    cudaFree(device_gain_);
+    cudaFree(device_kept_);
+    cudaFreeHost(gain_);
+    cudaFreeHost(kept_);
   }
 
 private:

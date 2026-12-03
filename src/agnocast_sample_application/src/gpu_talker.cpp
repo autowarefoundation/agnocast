@@ -22,6 +22,9 @@ namespace
 constexpr uint32_t kWidth = 65536;
 constexpr uint32_t kPointStep = 16;
 constexpr size_t kCapacity = static_cast<size_t>(kWidth) * kPointStep;
+// Period of the byte pattern: the largest prime below 256, so the pattern
+// never lines up with a power-of-two stride.
+constexpr uint32_t kPatternPeriod = 251;
 }  // namespace
 
 __global__ void fill_kernel(
@@ -30,7 +33,7 @@ __global__ void fill_kernel(
   const size_t i = blockIdx.x * blockDim.x + threadIdx.x;
   if (i < size) {
     const size_t offset = static_cast<size_t>(transform[0]) + static_cast<size_t>(calibration[0]);
-    points[i] = static_cast<uint8_t>((i + seq + offset) % 251);
+    points[i] = static_cast<uint8_t>((i + seq + offset) % kPatternPeriod);
   }
 }
 
@@ -51,6 +54,13 @@ public:
       [this] { publish_cloud(); });
   }
 
+  ~GpuTalker()
+  {
+    cudaFree(transform_);
+    cudaFree(calibration_);
+    cudaFreeHost(parameters_);
+  }
+
 private:
   void publish_cloud()
   {
@@ -69,7 +79,7 @@ private:
     cloud->row_step = kWidth * kPointStep;
     cloud->is_dense = true;
 
-    const auto seq = static_cast<uint8_t>(seq_ % 251);
+    const auto seq = static_cast<uint8_t>(seq_ % kPatternPeriod);
 
     // The device buffers start null and are allocated on the dispatch stream, so
     // no synchronous allocation happens inside the callback. Dropping the borrow
