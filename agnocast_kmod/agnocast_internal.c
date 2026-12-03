@@ -51,7 +51,7 @@ struct agnocast_ns * agnocast_ns_write_lock_or_create(const struct ipc_namespace
   struct agnocast_ns * ns = ns_find(ipc_ns);
   if (ns) return ns;
 
-  struct agnocast_ns * new_ns = kvzalloc(sizeof(*new_ns), GFP_KERNEL);
+  struct agnocast_ns * new_ns = agnocast_ns_alloc();
   if (!new_ns) {
     up_write(&global_htables_rwsem);
     return ERR_PTR(-ENOMEM);

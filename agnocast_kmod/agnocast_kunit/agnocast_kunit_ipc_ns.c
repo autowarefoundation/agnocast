@@ -3,6 +3,7 @@
 
 #include "../agnocast.h"
 #include "../agnocast_internal.h"
+#include "agnocast_kunit_eventfd.h"
 #include "agnocast_kunit_helpers.h"
 
 #include <kunit/test.h>
@@ -16,6 +17,38 @@ static const char * NODE_NAME = "/kunit_test_node";
 
 // Only ever used as a key, never dereferenced.
 static struct ipc_namespace other_ipc_ns;
+
+// Keys for namespaces that must share a bucket of the namespace table. Like other_ipc_ns, only
+// their addresses are used.
+static char collision_ns_keys[512];
+
+static bool ns_alloc_fails;
+
+// The KUnit build's agnocast_ns_alloc() (see agnocast_internal.h): fails once after
+// fail_next_ns_alloc(), so a test can reach the -ENOMEM paths of the namespace state.
+struct agnocast_ns * agnocast_ns_alloc(void)
+{
+  if (ns_alloc_fails) {
+    ns_alloc_fails = false;
+    return NULL;
+  }
+  struct agnocast_ns * ns = kvzalloc(sizeof(*ns), GFP_KERNEL);
+  return ns;
+}
+
+static void fail_next_ns_alloc(struct kunit * test)
+{
+  KUNIT_ASSERT_NULL(test, agnocast_ns_peek(&other_ipc_ns));
+  ns_alloc_fails = true;
+}
+
+// Asserts the armed failure was the one consumed, then disarms it for the next test.
+static void expect_ns_alloc_failed(struct kunit * test)
+{
+  KUNIT_EXPECT_FALSE(test, ns_alloc_fails);
+  ns_alloc_fails = false;
+  KUNIT_EXPECT_NULL(test, agnocast_ns_peek(&other_ipc_ns));
+}
 
 static void setup_process_in(
   struct kunit * test, const struct ipc_namespace * ipc_ns, const pid_t pid,
@@ -449,4 +482,256 @@ void test_case_ipc_ns_bridge_shutdown_notify_after_retirement(struct kunit * tes
   // Assert
   KUNIT_EXPECT_EQ(test, ret, 0);
   KUNIT_EXPECT_NULL(test, agnocast_ns_peek(&other_ipc_ns));
+}
+
+void test_case_ipc_ns_add_process_without_memory(struct kunit * test)
+{
+  // Arrange
+  fail_next_ns_alloc(test);
+
+  // Act
+  union ioctl_add_process_args args;
+  const int ret =
+    agnocast_ioctl_add_process(OTHER_PID, &other_ipc_ns, PROCESS_ROLE_APPLICATION, 0, &args);
+
+  // Assert
+  KUNIT_EXPECT_EQ(test, ret, -ENOMEM);
+  expect_ns_alloc_failed(test);
+  KUNIT_EXPECT_FALSE(test, is_agnocast_pid(OTHER_PID));
+}
+
+void test_case_ipc_ns_add_subscriber_without_memory(struct kunit * test)
+{
+  // Arrange
+  agnocast_kunit_eventfd_reset();
+  fail_next_ns_alloc(test);
+
+  // Act
+  union ioctl_add_subscriber_args args;
+  const int ret = agnocast_ioctl_add_subscriber(
+    TOPIC_NAME, &other_ipc_ns, NODE_NAME, OTHER_PID, 1, false, true, false, false, false, 0, &args);
+
+  // Assert
+  KUNIT_EXPECT_EQ(test, ret, -ENOMEM);
+  expect_ns_alloc_failed(test);
+  // The eventfd context taken before the namespace lock is released on the failure path.
+  KUNIT_EXPECT_EQ(test, agnocast_kunit_eventfd_slot_of(0)->get_count, 1);
+  KUNIT_EXPECT_EQ(test, agnocast_kunit_eventfd_outstanding(), 0);
+}
+
+void test_case_ipc_ns_add_publisher_without_memory(struct kunit * test)
+{
+  // Arrange
+  fail_next_ns_alloc(test);
+
+  // Act
+  union ioctl_add_publisher_args args;
+  const int ret = agnocast_ioctl_add_publisher(
+    TOPIC_NAME, &other_ipc_ns, NODE_NAME, OTHER_PID, 1, false, false, &args);
+
+  // Assert
+  KUNIT_EXPECT_EQ(test, ret, -ENOMEM);
+  expect_ns_alloc_failed(test);
+}
+
+void test_case_ipc_ns_add_bridge_without_memory(struct kunit * test)
+{
+  // Arrange
+  fail_next_ns_alloc(test);
+
+  // Act
+  struct ioctl_add_bridge_args args = {};
+  const int ret = agnocast_ioctl_add_bridge(TOPIC_NAME, OTHER_PID, true, &other_ipc_ns, &args);
+
+  // Assert
+  KUNIT_EXPECT_EQ(test, ret, -ENOMEM);
+  expect_ns_alloc_failed(test);
+}
+
+void test_case_ipc_ns_add_domain_bridge_without_memory(struct kunit * test)
+{
+  // Arrange
+  fail_next_ns_alloc(test);
+
+  // Act
+  const int ret = agnocast_ioctl_add_domain_bridge(TOPIC_NAME, TOPIC_NAME, 1, 2, &other_ipc_ns);
+
+  // Assert
+  KUNIT_EXPECT_EQ(test, ret, -ENOMEM);
+  expect_ns_alloc_failed(test);
+}
+
+void test_case_ipc_ns_add_domain_bridge_prefix_without_memory(struct kunit * test)
+{
+  // Arrange
+  fail_next_ns_alloc(test);
+
+  // Act
+  const int ret =
+    agnocast_ioctl_add_domain_bridge_prefix("/kunit_test_prefix_", 1, 2, &other_ipc_ns);
+
+  // Assert
+  KUNIT_EXPECT_EQ(test, ret, -ENOMEM);
+  expect_ns_alloc_failed(test);
+}
+
+void test_case_ipc_ns_add_discovery_agent_without_memory(struct kunit * test)
+{
+  // Arrange
+  fail_next_ns_alloc(test);
+
+  // Act
+  struct ioctl_add_discovery_agent_args args = {};
+  const int ret = agnocast_ioctl_add_discovery_agent(AGENT_PID, &other_ipc_ns, 0, &args);
+
+  // Assert
+  KUNIT_EXPECT_EQ(test, ret, -ENOMEM);
+  expect_ns_alloc_failed(test);
+  KUNIT_EXPECT_FALSE(test, args.ret_owned_by_caller);
+  KUNIT_EXPECT_EQ(test, agnocast_get_discovery_agent_num(), 0);
+}
+
+// Two namespaces whose keys share a bucket of the namespace table stay separate.
+void test_case_ipc_ns_colliding_namespaces_are_separate(struct kunit * test)
+{
+  // Arrange
+  const struct ipc_namespace * ns_a = (const struct ipc_namespace *)&collision_ns_keys[0];
+  const struct ipc_namespace * ns_b = NULL;
+  for (size_t i = 1; i < sizeof(collision_ns_keys); i++) {
+    const struct ipc_namespace * key = (const struct ipc_namespace *)&collision_ns_keys[i];
+    if (
+      hash_min((unsigned long)key, AGNOCAST_NS_HASH_BITS) ==
+      hash_min((unsigned long)ns_a, AGNOCAST_NS_HASH_BITS)) {
+      ns_b = key;
+      break;
+    }
+  }
+  KUNIT_ASSERT_NOT_NULL(test, ns_b);
+  // ns_b is added last, so looking up ns_a walks past it first.
+  setup_publisher_in(test, ns_a, PID);
+  const topic_local_id_t b_id = setup_publisher_in(test, ns_b, OTHER_PID);
+
+  // Act
+  const int ret = agnocast_ioctl_remove_publisher(TOPIC_NAME, ns_b, b_id);
+
+  // Assert
+  KUNIT_EXPECT_EQ(test, ret, 0);
+  KUNIT_EXPECT_EQ(test, agnocast_get_topic_num(ns_b), 0);
+  KUNIT_EXPECT_EQ(test, agnocast_get_topic_num(ns_a), 1);
+  KUNIT_ASSERT_NOT_NULL(test, agnocast_ns_peek(ns_a));
+  KUNIT_EXPECT_PTR_EQ(test, agnocast_ns_peek(ns_a)->ipc_ns, ns_a);
+}
+
+// Two discovery agents whose pids share a bucket: the exit of one removes only that one.
+void test_case_ipc_ns_colliding_agent_pids_exit_separately(struct kunit * test)
+{
+  // Arrange
+  pid_t other_agent_pid = -1;
+  for (pid_t candidate = AGENT_PID + 1; candidate < AGENT_PID + 1000; candidate++) {
+    if (
+      hash_min(candidate, DISCOVERY_AGENT_HASH_BITS) ==
+      hash_min(AGENT_PID, DISCOVERY_AGENT_HASH_BITS)) {
+      other_agent_pid = candidate;
+      break;
+    }
+  }
+  KUNIT_ASSERT_GT(test, other_agent_pid, 0);
+  struct ioctl_add_discovery_agent_args args = {};
+  KUNIT_ASSERT_EQ(test, agnocast_ioctl_add_discovery_agent(AGENT_PID, &other_ipc_ns, 0, &args), 0);
+  // Added last, so the lookups for AGENT_PID walk past it first.
+  KUNIT_ASSERT_EQ(
+    test, agnocast_ioctl_add_discovery_agent(other_agent_pid, &other_ipc_ns, 1, &args), 0);
+
+  // Act
+  agnocast_process_exit_cleanup(AGENT_PID);
+
+  // Assert
+  bool exists = true;
+  KUNIT_EXPECT_EQ(test, agnocast_ioctl_discovery_agent_exists(&other_ipc_ns, 0, &exists), 0);
+  KUNIT_EXPECT_FALSE(test, exists);
+  KUNIT_EXPECT_EQ(test, agnocast_ioctl_discovery_agent_exists(&other_ipc_ns, 1, &exists), 0);
+  KUNIT_EXPECT_TRUE(test, exists);
+  KUNIT_EXPECT_EQ(test, agnocast_get_discovery_agent_num(), 1);
+}
+
+// Two topics whose names share a bucket of the topic table stay separate.
+void test_case_ipc_ns_colliding_topic_names_are_separate(struct kunit * test)
+{
+  // Arrange
+  static char colliding_name[64];
+  // Same key as get_topic_hash(): the name hash widened to unsigned long.
+  const unsigned long bucket =
+    hash_min((unsigned long)full_name_hash(NULL, TOPIC_NAME, strlen(TOPIC_NAME)), TOPIC_HASH_BITS);
+  bool found = false;
+  for (int i = 0; i < 100000 && !found; i++) {
+    snprintf(colliding_name, sizeof(colliding_name), "%s_%d", TOPIC_NAME, i);
+    found = hash_min(
+              (unsigned long)full_name_hash(NULL, colliding_name, strlen(colliding_name)),
+              TOPIC_HASH_BITS) == bucket;
+  }
+  KUNIT_ASSERT_TRUE(test, found);
+  setup_publisher_in(test, current->nsproxy->ipc_ns, PID);
+  union ioctl_add_publisher_args add_publisher_args;
+  KUNIT_ASSERT_EQ(
+    test,
+    agnocast_ioctl_add_publisher(
+      colliding_name, current->nsproxy->ipc_ns, NODE_NAME, PID, 1, false, false,
+      &add_publisher_args),
+    0);
+
+  // Act
+  union ioctl_get_publisher_num_args args;
+  const int ret = agnocast_ioctl_get_publisher_num(TOPIC_NAME, current->nsproxy->ipc_ns, &args);
+
+  // Assert
+  KUNIT_EXPECT_EQ(test, ret, 0);
+  KUNIT_EXPECT_EQ(test, args.ret_publisher_num, 1);
+  KUNIT_EXPECT_EQ(test, agnocast_get_topic_num(current->nsproxy->ipc_ns), 2);
+}
+
+// Two bridges whose topic names share a bucket of the bridge table stay separate.
+void test_case_ipc_ns_colliding_bridge_names_are_separate(struct kunit * test)
+{
+  // Arrange
+  static char colliding_name[64];
+  // Same key as find_bridge_info(): the 32-bit name hash.
+  const u32 bucket =
+    hash_min(full_name_hash(NULL, TOPIC_NAME, strlen(TOPIC_NAME)), TOPIC_HASH_BITS);
+  bool found = false;
+  for (int i = 0; i < 100000 && !found; i++) {
+    snprintf(colliding_name, sizeof(colliding_name), "%s_%d", TOPIC_NAME, i);
+    found =
+      hash_min(full_name_hash(NULL, colliding_name, strlen(colliding_name)), TOPIC_HASH_BITS) ==
+      bucket;
+  }
+  KUNIT_ASSERT_TRUE(test, found);
+  struct ioctl_add_bridge_args args = {};
+  KUNIT_ASSERT_EQ(
+    test, agnocast_ioctl_add_bridge(TOPIC_NAME, PID, true, current->nsproxy->ipc_ns, &args), 0);
+  // Added last, so the lookup for TOPIC_NAME walks past it first.
+  KUNIT_ASSERT_EQ(
+    test,
+    agnocast_ioctl_add_bridge(colliding_name, OTHER_PID, true, current->nsproxy->ipc_ns, &args), 0);
+
+  // Act
+  const pid_t owner = agnocast_get_bridge_owner_pid(TOPIC_NAME, current->nsproxy->ipc_ns);
+
+  // Assert
+  KUNIT_EXPECT_EQ(test, owner, PID);
+}
+
+// An unlink daemon draining a pid that has no entry changes nothing.
+void test_case_ipc_ns_daemon_drain_of_unknown_pid_is_noop(struct kunit * test)
+{
+  // Arrange
+  setup_process_in(test, current->nsproxy->ipc_ns, DAEMON_PID, PROCESS_ROLE_UNLINK_DAEMON);
+
+  // Act
+  bool daemon_should_exit = false;
+  agnocast_commit_exit_process(current->nsproxy->ipc_ns, OTHER_PID, -1, &daemon_should_exit);
+
+  // Assert
+  KUNIT_EXPECT_TRUE(test, daemon_should_exit);
+  KUNIT_EXPECT_TRUE(test, is_agnocast_pid(DAEMON_PID));
+  KUNIT_EXPECT_NOT_NULL(test, agnocast_ns_peek(current->nsproxy->ipc_ns));
 }

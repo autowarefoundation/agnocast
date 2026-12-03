@@ -267,6 +267,18 @@ struct agnocast_ns
   DECLARE_HASHTABLE(domain_rule_htable, TOPIC_HASH_BITS);
 };
 
+// The namespace state is allocated through this wrapper so the KUnit build can make it fail; see
+// agnocast_kunit/agnocast_kunit_ipc_ns.c.
+#ifdef KUNIT_BUILD
+struct agnocast_ns * agnocast_ns_alloc(void);
+#else
+static inline struct agnocast_ns * agnocast_ns_alloc(void)
+{
+  struct agnocast_ns * ns = kvzalloc(sizeof(*ns), GFP_KERNEL);
+  return ns;
+}
+#endif
+
 // Look up the namespace and lock it. Return NULL when it has no state yet, so a read-only caller
 // can report "nothing" without creating any.
 struct agnocast_ns * agnocast_ns_read_lock(const struct ipc_namespace * ipc_ns);

@@ -23,7 +23,19 @@
     KUNIT_CASE(test_case_ipc_ns_bridge_shutdown_without_state),                 \
     KUNIT_CASE(test_case_ipc_ns_agent_without_state_should_exit),               \
     KUNIT_CASE(test_case_ipc_ns_idle_poll_of_unregistered_caller),              \
-    KUNIT_CASE(test_case_ipc_ns_bridge_shutdown_notify_after_retirement)
+    KUNIT_CASE(test_case_ipc_ns_bridge_shutdown_notify_after_retirement),       \
+    KUNIT_CASE(test_case_ipc_ns_add_process_without_memory),                    \
+    KUNIT_CASE(test_case_ipc_ns_add_subscriber_without_memory),                 \
+    KUNIT_CASE(test_case_ipc_ns_add_publisher_without_memory),                  \
+    KUNIT_CASE(test_case_ipc_ns_add_bridge_without_memory),                     \
+    KUNIT_CASE(test_case_ipc_ns_add_domain_bridge_without_memory),              \
+    KUNIT_CASE(test_case_ipc_ns_add_domain_bridge_prefix_without_memory),       \
+    KUNIT_CASE(test_case_ipc_ns_add_discovery_agent_without_memory),            \
+    KUNIT_CASE(test_case_ipc_ns_colliding_namespaces_are_separate),             \
+    KUNIT_CASE(test_case_ipc_ns_colliding_agent_pids_exit_separately),          \
+    KUNIT_CASE(test_case_ipc_ns_colliding_topic_names_are_separate),            \
+    KUNIT_CASE(test_case_ipc_ns_colliding_bridge_names_are_separate),           \
+    KUNIT_CASE(test_case_ipc_ns_daemon_drain_of_unknown_pid_is_noop)
 
 void test_case_ipc_ns_same_topic_name_is_separate(struct kunit * test);
 void test_case_ipc_ns_exit_cleans_up_only_own_namespace(struct kunit * test);
@@ -46,3 +58,15 @@ void test_case_ipc_ns_bridge_shutdown_without_state(struct kunit * test);
 void test_case_ipc_ns_agent_without_state_should_exit(struct kunit * test);
 void test_case_ipc_ns_idle_poll_of_unregistered_caller(struct kunit * test);
 void test_case_ipc_ns_bridge_shutdown_notify_after_retirement(struct kunit * test);
+void test_case_ipc_ns_add_process_without_memory(struct kunit * test);
+void test_case_ipc_ns_add_subscriber_without_memory(struct kunit * test);
+void test_case_ipc_ns_add_publisher_without_memory(struct kunit * test);
+void test_case_ipc_ns_add_bridge_without_memory(struct kunit * test);
+void test_case_ipc_ns_add_domain_bridge_without_memory(struct kunit * test);
+void test_case_ipc_ns_add_domain_bridge_prefix_without_memory(struct kunit * test);
+void test_case_ipc_ns_add_discovery_agent_without_memory(struct kunit * test);
+void test_case_ipc_ns_colliding_namespaces_are_separate(struct kunit * test);
+void test_case_ipc_ns_colliding_agent_pids_exit_separately(struct kunit * test);
+void test_case_ipc_ns_colliding_topic_names_are_separate(struct kunit * test);
+void test_case_ipc_ns_colliding_bridge_names_are_separate(struct kunit * test);
+void test_case_ipc_ns_daemon_drain_of_unknown_pid_is_noop(struct kunit * test);
