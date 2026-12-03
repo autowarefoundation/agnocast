@@ -315,3 +315,16 @@ void test_case_get_subscriber_num_same_domain_bridge_still_counted(struct kunit 
   KUNIT_EXPECT_EQ(test, subscriber_num_args.ret_other_domain_subscriber_num, 1);
   KUNIT_EXPECT_TRUE(test, subscriber_num_args.ret_a2r_bridge_exist);
 }
+
+void test_case_get_subscriber_num_unknown_topic(struct kunit * test)
+{
+  char * topic_name = "/kunit_test_topic";
+  setup_one_subscriber(test, topic_name);
+
+  union ioctl_get_subscriber_num_args subscriber_num_args;
+  int ret = agnocast_ioctl_get_subscriber_num(
+    "/kunit_unknown_topic", current->nsproxy->ipc_ns, current->tgid, &subscriber_num_args);
+
+  KUNIT_EXPECT_EQ(test, ret, 0);
+  KUNIT_EXPECT_EQ(test, subscriber_num_args.ret_other_process_subscriber_num, 0);
+}

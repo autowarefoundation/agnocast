@@ -47,9 +47,9 @@ static struct agnocast_ns * ns_get_or_create(const struct ipc_namespace * ipc_ns
   struct agnocast_ns * ns = ns_get(ipc_ns);
   if (ns) return ns;
 
-  // Allocated before taking the mutex: kvzalloc() may sleep in reclaim, and the mutex also orders
-  // every other namespace's creation and retirement.
-  struct agnocast_ns * new_ns = kvzalloc(sizeof(*new_ns), GFP_KERNEL);
+  // Allocated before taking the mutex: the allocation may sleep in reclaim, and the mutex also
+  // orders every other namespace's creation and retirement.
+  struct agnocast_ns * new_ns = agnocast_ns_alloc();
   if (!new_ns) {
     // Another task may have created it meanwhile.
     ns = ns_get(ipc_ns);
@@ -778,7 +778,7 @@ void agnocast_process_exit_cleanup(const pid_t pid)
 {
   // The discovery agent is tracked outside proc_info and has no proc_info entry, so drain it
   // first, in its own namespace: the same pid may also have a stale exited proc_info left in
-  // another namespace, whose unlink daemon died before draining it.
+  // another namespace, whose unlink daemon died before draining it. See #1685.
   const struct ipc_namespace * agent_ipc_ns = agnocast_find_discovery_agent_ipc_ns(pid);
   if (agent_ipc_ns) {
     struct agnocast_ns * agent_ns = agnocast_ns_write_lock(agent_ipc_ns);
