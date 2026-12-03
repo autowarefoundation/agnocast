@@ -310,28 +310,33 @@ inline bool prepare(const Download & d, cudaStream_t s)
   return allocate_if_requested(d.device_src, d.bytes, d.options, s);
 }
 
+// One template rather than an Upload overload beside a catch-all: a type derived
+// from Upload would bind to the catch-all and its copy would be skipped silently.
 template <typename T>
-bool issue_upload(const T &, cudaStream_t)
+bool issue_upload(const T & part, cudaStream_t s)
 {
-  return true;
-}
-inline bool issue_upload(const Upload & u, cudaStream_t s)
-{
-  warn_if_pageable(u.host_src, "uploads()");
-  return check(
-    cudaMemcpyAsync(*u.device_dst, u.host_src, u.bytes, cudaMemcpyHostToDevice, s), "upload");
+  if constexpr (std::is_base_of_v<Upload, T>) {
+    warn_if_pageable(part.host_src, "uploads()");
+    return check(
+      cudaMemcpyAsync(*part.device_dst, part.host_src, part.bytes, cudaMemcpyHostToDevice, s),
+      "upload");
+  } else {
+    return true;
+  }
 }
 
+// One template for the same reason as issue_upload().
 template <typename T>
-bool issue_download(const T &, cudaStream_t)
+bool issue_download(const T & part, cudaStream_t s)
 {
-  return true;
-}
-inline bool issue_download(const Download & d, cudaStream_t s)
-{
-  warn_if_pageable(d.host_dst, "downloads()");
-  return check(
-    cudaMemcpyAsync(d.host_dst, *d.device_src, d.bytes, cudaMemcpyDeviceToHost, s), "download");
+  if constexpr (std::is_base_of_v<Download, T>) {
+    warn_if_pageable(part.host_dst, "downloads()");
+    return check(
+      cudaMemcpyAsync(part.host_dst, *part.device_src, part.bytes, cudaMemcpyDeviceToHost, s),
+      "download");
+  } else {
+    return true;
+  }
 }
 
 template <typename Tuple, size_t... I>
@@ -379,11 +384,11 @@ bool run(Tuple && parts, std::index_sequence<I...>)
   // Folded so that every declaration is prepared even once one has failed:
   // allocations made here are the caller's from then on.
   bool ready = true;
-  ((ready = prepare(std::get<I>(parts), s) && ready), ...);
+  ((ready &= prepare(std::get<I>(parts), s)), ...);
   if (!ready) return false;
 
   bool ok = true;
-  ((ok = issue_upload(std::get<I>(parts), s) && ok), ...);
+  ((ok &= issue_upload(std::get<I>(parts), s)), ...);
 
   if (!ok) {
     // Running the work anyway would compute over a buffer an upload failed to
@@ -402,17 +407,17 @@ bool run(Tuple && parts, std::index_sequence<I...>)
   // with the window as it found it.
   suspended.reset();
   std::get<kWork>(parts)(s);
-  ok = check(cudaGetLastError(), "work submission") && ok;
+  ok &= check(cudaGetLastError(), "work submission");
 
   // Reopened for the driver calls below, which allocate host memory of their own.
   suspended.emplace();
-  ok = check(cudaEventRecord(done, s), "event record") && ok;
-  ok = check(cudaEventSynchronize(done), "event synchronize") && ok;
+  ok &= check(cudaEventRecord(done, s), "event record");
+  ok &= check(cudaEventSynchronize(done), "event synchronize");
 
   // Downloads follow completion, so they read results rather than a buffer the
   // work is still writing.
-  ((ok = issue_download(std::get<I>(parts), s) && ok), ...);
-  ok = check(cudaStreamSynchronize(s), "stream synchronize") && ok;
+  ((ok &= issue_download(std::get<I>(parts), s)), ...);
+  ok &= check(cudaStreamSynchronize(s), "stream synchronize");
   drain.cancel();
   return ok;
 }
