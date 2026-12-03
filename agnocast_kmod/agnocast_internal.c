@@ -445,7 +445,7 @@ void agnocast_process_exit_cleanup(const pid_t pid)
 {
   // The discovery agent is tracked outside proc_info and has no proc_info entry, so drain it
   // first, in its own namespace: the same pid may also have a stale exited proc_info left in
-  // another namespace, whose unlink daemon died before draining it.
+  // another namespace, whose unlink daemon died before draining it. See #1685.
   const struct ipc_namespace * agent_ipc_ns = agnocast_find_discovery_agent_ipc_ns(pid);
   if (agent_ipc_ns) {
     struct agnocast_ns * agent_ns = agnocast_ns_write_lock(agent_ipc_ns);
