@@ -162,3 +162,16 @@ void test_case_get_publisher_num_a2r_bridge_exist(struct kunit * test)
   KUNIT_EXPECT_EQ(test, ret3, 0);
   KUNIT_EXPECT_TRUE(test, publisher_num_args.ret_a2r_bridge_exist);
 }
+
+void test_case_get_publisher_num_unknown_topic(struct kunit * test)
+{
+  char * topic_name = "/kunit_test_topic";
+  setup_one_publisher(test, topic_name);
+
+  union ioctl_get_publisher_num_args publisher_num_args;
+  int ret = agnocast_ioctl_get_publisher_num(
+    "/kunit_unknown_topic", current->nsproxy->ipc_ns, &publisher_num_args);
+
+  KUNIT_EXPECT_EQ(test, ret, 0);
+  KUNIT_EXPECT_EQ(test, publisher_num_args.ret_publisher_num, 0);
+}
