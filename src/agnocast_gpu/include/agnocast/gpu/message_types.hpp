@@ -74,7 +74,8 @@ inline size_t bounded_extent(std::initializer_list<uint64_t> factors, const uint
 
 inline size_t gpu_data_size(const PointCloud2 & msg)
 {
-  return detail::bounded_extent({msg.width, msg.point_step, msg.height}, msg.data.size());
+  // row_step, not width * point_step: a row can end in padding.
+  return detail::bounded_extent({msg.height, msg.row_step}, msg.data.size());
 }
 
 inline size_t gpu_data_size(const Image & msg)

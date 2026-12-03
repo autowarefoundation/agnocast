@@ -519,7 +519,6 @@ union ioctl_reclaim_msgs_args {
   };
 };
 
-
 // ================================================
 // ioctl commands
 
