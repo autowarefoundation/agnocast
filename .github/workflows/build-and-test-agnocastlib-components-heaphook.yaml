@@ -37,7 +37,7 @@ jobs:
       with:
         fetch-depth: ${{ github.event_name == 'pull_request' && env.PR_FETCH_DEPTH || 1 }}
 
-    - name: Check for .cpp or .hpp file changes
+    - name: Check for source file changes
       if: github.event_name == 'pull_request'
       id: check_diff
       run: |
@@ -50,9 +50,9 @@ jobs:
         echo "EOF" >> "$GITHUB_OUTPUT"
 
         if echo "$CHANGED_FILES" | grep -qE '(agnocastlib|agnocast_components|agnocast_ioctl_wrapper|agnocast_cie_thread_configurator)/.*\.(c|cpp|h|hpp)$'; then
-          echo "cpp_changed=true" >> "$GITHUB_OUTPUT"
+          echo "code_changed=true" >> "$GITHUB_OUTPUT"
         else
-          echo "cpp_changed=false" >> "$GITHUB_OUTPUT"
+          echo "code_changed=false" >> "$GITHUB_OUTPUT"
         fi
 
         if echo "$CHANGED_FILES" | grep -qE '^agnocast_heaphook/|test_agnocast_heaphook\.cpp$'; then
@@ -68,7 +68,7 @@ jobs:
         fi
 
     - name: Setup ROS 2 environment
-      if: github.event_name == 'push' || (steps.check_diff.outputs.cpp_changed == 'true' || steps.check_diff.outputs.heaphook_changed == 'true')
+      if: github.event_name == 'push' || (steps.check_diff.outputs.code_changed == 'true' || steps.check_diff.outputs.heaphook_changed == 'true')
       run: |
         # Nothing here installs from Chrome's repo, and its broken index makes apt-get update exit 100.
         grep -rl 'dl\.google\.com' /etc/apt/sources.list.d/ 2>/dev/null | sudo xargs -r rm -f || true
@@ -81,7 +81,7 @@ jobs:
         sudo apt-get install -y --no-install-recommends ros-${{ env.ROS_DISTRO }}-desktop python3-colcon-common-extensions ros-${{ env.ROS_DISTRO }}-ament-cmake python3-colcon-mixin ros-${{ env.ROS_DISTRO }}-ament-package
 
     - name: Cache rosdep
-      if: github.event_name == 'push' || (steps.check_diff.outputs.cpp_changed == 'true' || steps.check_diff.outputs.heaphook_changed == 'true')
+      if: github.event_name == 'push' || (steps.check_diff.outputs.code_changed == 'true' || steps.check_diff.outputs.heaphook_changed == 'true')
       uses: actions/cache@v4
       with:
         path: |
@@ -91,7 +91,7 @@ jobs:
           ${{ runner.os }}-rosdep-${{ env.ROS_DISTRO }}-
 
     - name: Install dependencies
-      if: github.event_name == 'push' || (steps.check_diff.outputs.cpp_changed == 'true' || steps.check_diff.outputs.heaphook_changed == 'true')
+      if: github.event_name == 'push' || (steps.check_diff.outputs.code_changed == 'true' || steps.check_diff.outputs.heaphook_changed == 'true')
       run: |
         source /opt/ros/${{ env.ROS_DISTRO }}/setup.bash
         sudo apt-get install -y --no-install-recommends python3-rosdep
@@ -101,7 +101,7 @@ jobs:
         rosdep install -y --from-paths src --ignore-src --rosdistro $ROS_DISTRO --skip-keys glog
 
     - name: Cache ccache
-      if: github.event_name == 'push' || (steps.check_diff.outputs.cpp_changed == 'true' || steps.check_diff.outputs.heaphook_changed == 'true')
+      if: github.event_name == 'push' || (steps.check_diff.outputs.code_changed == 'true' || steps.check_diff.outputs.heaphook_changed == 'true')
       uses: actions/cache@v4
       with:
         path: ~/.ccache
@@ -112,7 +112,7 @@ jobs:
           ${{ runner.os }}-${{ env.ROS_DISTRO }}-ccache-
 
     - name: Configure ccache
-      if: github.event_name == 'push' || (steps.check_diff.outputs.cpp_changed == 'true' || steps.check_diff.outputs.heaphook_changed == 'true')
+      if: github.event_name == 'push' || (steps.check_diff.outputs.code_changed == 'true' || steps.check_diff.outputs.heaphook_changed == 'true')
       run: |
         mkdir -p ~/.ccache
         ccache --version
@@ -127,7 +127,7 @@ jobs:
     #   - Root cause: CMake invokes /usr/bin/python3 directly without passing
     #     environment variables. Why Humble works despite this is unclear.
     - name: Setup ROS Python packages for system Python
-      if: github.event_name == 'push' || (steps.check_diff.outputs.cpp_changed == 'true' || steps.check_diff.outputs.heaphook_changed == 'true')
+      if: github.event_name == 'push' || (steps.check_diff.outputs.code_changed == 'true' || steps.check_diff.outputs.heaphook_changed == 'true')
       run: |
         # Get the ROS Python site-packages path
         ROS_PYTHON_PATH=$(python3 -c "import sys; print(f'/opt/ros/${{ env.ROS_DISTRO }}/lib/python{sys.version_info.major}.{sys.version_info.minor}/site-packages')")
@@ -141,7 +141,7 @@ jobs:
         python3 -c "import ament_package; print('ament_package found at:', ament_package.__file__)"
 
     - name: Build src
-      if: github.event_name == 'push' || (steps.check_diff.outputs.cpp_changed == 'true' || steps.check_diff.outputs.heaphook_changed == 'true')
+      if: github.event_name == 'push' || (steps.check_diff.outputs.code_changed == 'true' || steps.check_diff.outputs.heaphook_changed == 'true')
       env:
         CCACHE_COMPRESS: "true"
         CCACHE_COMPRESSLEVEL: "6"
@@ -164,7 +164,7 @@ jobs:
     # These produce many false positives with ROS/rclcpp code.
     # Until we can align the checks across versions, we only run clang-tidy on Humble.
     - name: Run clang-tidy for agnocastlib and agnocast_components
-      if: github.event_name == 'pull_request' && steps.check_diff.outputs.cpp_changed == 'true' && env.ROS_DISTRO == 'humble'
+      if: github.event_name == 'pull_request' && steps.check_diff.outputs.code_changed == 'true' && env.ROS_DISTRO == 'humble'
       run: |
         set -euo pipefail
         export FILES=($(echo "${{ steps.check_diff.outputs.changed_files }}" | grep -E '^src/(agnocastlib|agnocast_components)/.*\.(cpp|hpp)$' | grep -v '/test/' || true))
@@ -175,7 +175,7 @@ jobs:
         fi
 
     - name: Test for agnocastlib and agnocast_components
-      if: github.event_name == 'pull_request' && steps.check_diff.outputs.cpp_changed == 'true'
+      if: github.event_name == 'pull_request' && steps.check_diff.outputs.code_changed == 'true'
       id: test
       run: |
         source /opt/ros/${{ env.ROS_DISTRO }}/setup.bash
@@ -183,7 +183,7 @@ jobs:
         colcon test --merge-install --event-handlers console_direct+ --return-code-on-test-failure --ctest-args -LE "requires_kernel_module|requires_heaphook"
 
     - name: Generate coverage report
-      if: github.event_name == 'pull_request' && steps.check_diff.outputs.cpp_changed == 'true'
+      if: github.event_name == 'pull_request' && steps.check_diff.outputs.code_changed == 'true'
       run: |
         # Jazzy (Ubuntu 24.04, GCC 13) needs --gcov-ignore-parse-errors=negative_hits.warn
         # as a workaround for GCC Bug 68080 where gcov produces negative branch counts
@@ -197,7 +197,7 @@ jobs:
         echo "${{ github.event.pull_request.number }}" > pr_number.txt
 
     - name: Upload coverage report
-      if: github.event_name == 'pull_request' && steps.check_diff.outputs.cpp_changed == 'true'
+      if: github.event_name == 'pull_request' && steps.check_diff.outputs.code_changed == 'true'
       uses: actions/upload-artifact@v4
       with:
         name: coverage-report-${{ matrix.ros_distro }}
