@@ -1241,13 +1241,13 @@ static int receive_msg_core(
     return 0;
   }
 
-  // node ends up on the qos_depth-th newest entry the subscriber can be handed, on its oldest
-  // unreceived deliverable entry when fewer than qos_depth of them are, and NULL when none are.
+  // Retain the oldest MAX_RECEIVE_NUM entries in the deliverable QoS window.
+  // Both read locks held by the caller keep these entry pointers valid.
   const int64_t oldest_wanted_entry_id = sub_info->latest_received_entry_id + 1;
-  struct rb_node * node = NULL;
+  struct entry_node * entries[MAX_RECEIVE_NUM];
   uint32_t deliverable_num = 0;
   for (struct rb_node * back = newest_node; back; back = rb_prev(back)) {
-    const struct entry_node * en = container_of(back, struct entry_node, node);
+    struct entry_node * en = container_of(back, struct entry_node, node);
     if (en->entry_id < oldest_wanted_entry_id) {
       break;
     }
@@ -1259,29 +1259,17 @@ static int receive_msg_core(
       continue;
     }
 
-    node = back;
+    entries[deliverable_num % MAX_RECEIVE_NUM] = en;
     if (++deliverable_num >= sub_info->qos_depth) {
       break;
     }
   }
 
-  for (; node; node = rb_next(node)) {
-    struct entry_node * en = container_of(node, struct entry_node, node);
-
-    if (ioctl_ret->ret_entry_num == MAX_RECEIVE_NUM) {
-      ioctl_ret->ret_call_again = ioctl_ret->ret_entry_num < deliverable_num;
-      break;
-    }
-
-    int ret = is_entry_deliverable(wrapper, sub_info, en);
-    if (ret < 0) {
-      return ret;
-    }
-    if (ret == 0) {
-      continue;
-    }
-
-    ret = add_subscriber_reference(en, subscriber_id, false);
+  // Reverse insertion order preserves oldest-first delivery and the ABI.
+  const uint32_t receive_num = min_t(uint32_t, deliverable_num, MAX_RECEIVE_NUM);
+  for (uint32_t i = 0; i < receive_num; ++i) {
+    struct entry_node * en = entries[(deliverable_num - 1 - i) % MAX_RECEIVE_NUM];
+    int ret = add_subscriber_reference(en, subscriber_id, false);
     if (ret < 0) {
       return ret;
     }
@@ -1290,6 +1278,7 @@ static int receive_msg_core(
     ioctl_ret->ret_entry_addrs[ioctl_ret->ret_entry_num] = en->msg_virtual_address;
     ioctl_ret->ret_entry_num++;
   }
+  ioctl_ret->ret_call_again = deliverable_num > receive_num;
 
   if (ioctl_ret->ret_entry_num > 0) {
     sub_info->latest_received_entry_id = ioctl_ret->ret_entry_ids[ioctl_ret->ret_entry_num - 1];
