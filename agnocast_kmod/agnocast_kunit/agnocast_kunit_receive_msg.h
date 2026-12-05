@@ -12,6 +12,7 @@
     KUNIT_CASE(test_case_receive_msg_sub_qos_smaller_than_pub_qos_smaller_than_publish_num),       \
     KUNIT_CASE(test_case_receive_msg_publish_num_and_sub_qos_and_pub_qos_are_all_max_receive_num), \
     KUNIT_CASE(test_case_receive_msg_qos_depth_larger_than_max_receive_num),                       \
+    KUNIT_CASE(test_case_receive_msg_qos_window_wraps_twice),                                     \
     KUNIT_CASE(test_case_receive_msg_transient_sub_qos_and_pub_qos_and_publish_num_are_all_equal), \
     KUNIT_CASE(                                                                                    \
       test_case_receive_msg_transient_sub_qos_smaller_than_pub_qos_smaller_than_publish_num),      \
@@ -49,6 +50,7 @@ void test_case_receive_msg_sub_qos_smaller_than_pub_qos_smaller_than_publish_num
 void test_case_receive_msg_publish_num_and_sub_qos_and_pub_qos_are_all_max_receive_num(
   struct kunit * test);
 void test_case_receive_msg_qos_depth_larger_than_max_receive_num(struct kunit * test);
+void test_case_receive_msg_qos_window_wraps_twice(struct kunit * test);
 void test_case_receive_msg_transient_sub_qos_and_pub_qos_and_publish_num_are_all_equal(
   struct kunit * test);
 void test_case_receive_msg_transient_sub_qos_smaller_than_pub_qos_smaller_than_publish_num(
