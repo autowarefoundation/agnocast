@@ -431,6 +431,55 @@ void test_case_receive_msg_qos_depth_larger_than_max_receive_num(struct kunit * 
     last_entry_id);
 }
 
+void test_case_receive_msg_qos_window_wraps_twice(struct kunit * test)
+{
+  const uint32_t qos_depth = MAX_RECEIVE_NUM * 2 + 3;
+  const uint32_t publish_num = qos_depth + 2;
+  topic_local_id_t publisher_id, subscriber_id;
+  uint64_t ret_addr;
+  setup_one_publisher(test, 1000, publish_num, false, &publisher_id, &ret_addr);
+  setup_one_subscriber(test, 2000, qos_depth, false, &subscriber_id);
+
+  int64_t first_entry_id = -1;
+  for (uint32_t i = 0; i < publish_num; ++i) {
+    union ioctl_publish_msg_args publish_ret;
+    KUNIT_ASSERT_EQ(
+      test, agnocast_ioctl_publish_msg(
+        TOPIC_NAME, current->nsproxy->ipc_ns, publisher_id, ret_addr + i, &publish_ret), 0);
+    if (i == 0) {
+      first_entry_id = publish_ret.ret_entry_id;
+    }
+  }
+
+  // The two oldest publications are outside the subscriber's QoS window.
+  uint32_t received = 0;
+  while (received < qos_depth) {
+    union ioctl_receive_msg_args receive_ret;
+    struct publisher_shm_info pub_shm_infos[KUNIT_PUB_SHM_BUF_SIZE] = {0};
+    KUNIT_ASSERT_EQ(
+      test, agnocast_ioctl_receive_msg(
+        TOPIC_NAME, current->nsproxy->ipc_ns, subscriber_id, pub_shm_infos,
+        KUNIT_PUB_SHM_BUF_SIZE, &receive_ret), 0);
+    const uint32_t expected = min_t(uint32_t, qos_depth - received, MAX_RECEIVE_NUM);
+    KUNIT_ASSERT_EQ(test, receive_ret.ret_entry_num, expected);
+    for (uint32_t i = 0; i < expected; ++i) {
+      KUNIT_EXPECT_EQ(test, receive_ret.ret_entry_ids[i], first_entry_id + 2 + received + i);
+      KUNIT_EXPECT_EQ(test, receive_ret.ret_entry_addrs[i], ret_addr + 2 + received + i);
+    }
+    received += expected;
+    KUNIT_EXPECT_EQ(test, receive_ret.ret_call_again, received < qos_depth);
+  }
+
+  union ioctl_receive_msg_args receive_ret;
+  struct publisher_shm_info pub_shm_infos[KUNIT_PUB_SHM_BUF_SIZE] = {0};
+  KUNIT_ASSERT_EQ(
+    test, agnocast_ioctl_receive_msg(
+      TOPIC_NAME, current->nsproxy->ipc_ns, subscriber_id, pub_shm_infos,
+      KUNIT_PUB_SHM_BUF_SIZE, &receive_ret), 0);
+  KUNIT_EXPECT_EQ(test, receive_ret.ret_entry_num, 0);
+  KUNIT_EXPECT_FALSE(test, receive_ret.ret_call_again);
+}
+
 void test_case_receive_msg_transient_sub_qos_and_pub_qos_and_publish_num_are_all_equal(
   struct kunit * test)
 {
