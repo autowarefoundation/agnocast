@@ -35,6 +35,15 @@ from ros2agnocast_discovery_agent.domain_bridge_config import CONFIG_ENV
 from ros2agnocast_discovery_msgs.msg import AgnocastDaemonState
 
 
+def _make_mock_logger() -> MagicMock:
+    """Mock only the logger methods that the agent calls.
+
+    rclpy in ROS 2 Lyrical has no ``warn()``. With this spec, a ``warn()`` call raises
+    AttributeError on every distro.
+    """
+    return MagicMock(spec=['debug', 'info', 'warning', 'error'])
+
+
 def _make_info(node_name: str, qos_depth: int = 10,
                qos_is_transient_local: bool = False,
                qos_is_reliable: bool = True,
@@ -358,7 +367,7 @@ def _idle_gate_self(should_exit_ret, commit_ret):
     lib.agnocast_discovery_agent_should_exit.return_value = should_exit_ret
     lib.agnocast_discovery_agent_commit_exit.return_value = commit_ret
     return SimpleNamespace(
-        _lib=lib, _domain_id=0, _ipc_ns_inode=1, get_logger=lambda: MagicMock())
+        _lib=lib, _domain_id=0, _ipc_ns_inode=1, get_logger=_make_mock_logger)
 
 
 def test_idle_exit_commits_then_exits_when_domain_stays_empty():
@@ -400,7 +409,7 @@ def test_dispatch_issues_domain_rule_bridges_without_any_remote_agent(monkeypatc
 
     fake_self = SimpleNamespace(
         _remote_states={}, _domain_rules=[('/x', '/x', 1, 2)], _ipc_ns_inode=7,
-        _unforced_reasons={}, _domain_id=1, get_logger=lambda: MagicMock())
+        _unforced_reasons={}, _domain_id=1, get_logger=_make_mock_logger)
     DiscoveryAgent._dispatch_bridge_requests(fake_self, AgnocastDaemonState())
 
     assert sent == [forced]
@@ -418,7 +427,7 @@ def test_dispatch_passes_the_loaded_rules_through_to_the_decider(monkeypatch):
     rules = [('/x', '/x', 1, 2)]
     fake_self = SimpleNamespace(
         _remote_states={}, _domain_rules=rules, _ipc_ns_inode=7, _unforced_reasons={},
-        _domain_id=1, get_logger=lambda: MagicMock())
+        _domain_id=1, get_logger=_make_mock_logger)
     DiscoveryAgent._dispatch_bridge_requests(fake_self, AgnocastDaemonState())
 
     assert seen == [rules]
@@ -434,7 +443,7 @@ def test_dispatch_hands_the_decider_everything_it_needs(monkeypatch):
         lambda state, rules, **kw: seen.update(kw) or [])
     monkeypatch.setattr(bd, 'dispatch_requests', lambda reqs, ns, logger=None: None)
 
-    logger = MagicMock()
+    logger = _make_mock_logger()
     reasons = {}
     fake_self = SimpleNamespace(
         _remote_states={}, _domain_rules=[('/x', '/x', 1, 2)], _ipc_ns_inode=7,
@@ -456,7 +465,7 @@ def test_dispatch_sends_nothing_when_no_request_is_produced(monkeypatch):
 
     fake_self = SimpleNamespace(
         _remote_states={}, _domain_rules=[], _ipc_ns_inode=7, _unforced_reasons={},
-        _domain_id=1, get_logger=lambda: MagicMock())
+        _domain_id=1, get_logger=_make_mock_logger)
     DiscoveryAgent._dispatch_bridge_requests(fake_self, AgnocastDaemonState())
 
     assert sent == []
@@ -473,11 +482,11 @@ def test_load_domain_rules_returns_empty_when_no_config_exists(monkeypatch, tmp_
     monkeypatch.delenv(CONFIG_ENV, raising=False)
     monkeypatch.setattr(
         domain_bridge_config, 'DEFAULT_CONFIG_PATH', str(tmp_path / 'absent.yaml'))
-    logger = MagicMock()
+    logger = _make_mock_logger()
 
     assert _load_domain_rules(logger) == []
     logger.info.assert_called_once()
-    logger.warn.assert_not_called()
+    logger.warning.assert_not_called()
 
 
 def test_load_domain_rules_falls_back_to_the_default_path(monkeypatch, tmp_path):
@@ -492,17 +501,17 @@ def test_load_domain_rules_falls_back_to_the_default_path(monkeypatch, tmp_path)
 def test_load_domain_rules_warns_when_the_configured_path_is_absent(monkeypatch, tmp_path):
     """An env var pointing at nothing is a misconfiguration; a missing default is not."""
     monkeypatch.setenv(CONFIG_ENV, str(tmp_path / 'absent.yaml'))
-    logger = MagicMock()
+    logger = _make_mock_logger()
 
     assert _load_domain_rules(logger) == []
-    logger.warn.assert_called_once()
+    logger.warning.assert_called_once()
 
 
 def test_load_domain_rules_logs_what_it_loaded(monkeypatch, tmp_path):
     config = tmp_path / 'domain_bridge.yaml'
     config.write_text('from_domain: 1\nto_domain: 2\ntopics:\n  /x:\n')
     monkeypatch.setenv(CONFIG_ENV, str(config))
-    logger = MagicMock()
+    logger = _make_mock_logger()
 
     _load_domain_rules(logger)
 
@@ -533,17 +542,17 @@ def test_load_domain_rules_warns_about_topics_without_a_domain_pair(monkeypatch,
         '  /y:\n'
         '    type: std_msgs/msg/Int32\n')
     monkeypatch.setenv(CONFIG_ENV, str(config))
-    logger = MagicMock()
+    logger = _make_mock_logger()
 
     assert _load_domain_rules(logger) == [('/x', '/x', 1, 2)]
-    assert '/y' in logger.warn.call_args[0][0]
+    assert '/y' in logger.warning.call_args[0][0]
 
 
 def test_load_domain_rules_errors_and_returns_empty_on_a_broken_config(monkeypatch, tmp_path):
     config = tmp_path / 'domain_bridge.yaml'
     config.write_text('topics: [not, a, mapping]\n')
     monkeypatch.setenv(CONFIG_ENV, str(config))
-    logger = MagicMock()
+    logger = _make_mock_logger()
 
     assert _load_domain_rules(logger) == []
     logger.error.assert_called_once()
@@ -568,10 +577,10 @@ def test_load_domain_rules_warns_that_the_env_var_shadows_the_drop_ins(monkeypat
     drop_in_dir = tmp_path / 'domain_bridge.d'
     drop_in_dir.mkdir()
     (drop_in_dir / '10-base.yaml').write_text('from_domain: 3\nto_domain: 4\ntopics:\n  /y:\n')
-    logger = MagicMock()
+    logger = _make_mock_logger()
 
     assert _load_domain_rules(logger) == [('/x', '/x', 1, 2)]
-    warning = logger.warn.call_args[0][0]
+    warning = logger.warning.call_args[0][0]
     assert domain_bridge_config.SHADOWED_DROP_INS_NOTICE in warning
     assert str(drop_in_dir / '10-base.yaml') in warning
 
@@ -581,10 +590,10 @@ def test_load_domain_rules_is_quiet_when_the_drop_in_directory_is_empty(monkeypa
     config.write_text('from_domain: 1\nto_domain: 2\ntopics:\n  /x:\n')
     monkeypatch.setenv(CONFIG_ENV, str(config))
     (tmp_path / 'domain_bridge.d').mkdir()
-    logger = MagicMock()
+    logger = _make_mock_logger()
 
     assert _load_domain_rules(logger) == [('/x', '/x', 1, 2)]
-    logger.warn.assert_not_called()
+    logger.warning.assert_not_called()
 
 
 def test_load_domain_rules_keeps_the_configs_that_load_around_a_broken_one(monkeypatch, tmp_path):
@@ -595,7 +604,7 @@ def test_load_domain_rules_keeps_the_configs_that_load_around_a_broken_one(monke
     monkeypatch.setenv(
         CONFIG_ENV,
         f'{broken}{domain_bridge_config.CONFIG_PATH_SEP}{good}')
-    logger = MagicMock()
+    logger = _make_mock_logger()
 
     assert _load_domain_rules(logger) == [('/x', '/x', 1, 2)]
     logger.error.assert_called_once()

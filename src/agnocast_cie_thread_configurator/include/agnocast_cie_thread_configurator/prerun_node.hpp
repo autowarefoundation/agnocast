@@ -34,7 +34,7 @@ private:
   // non-ROS thread names. Written from the NonRosThreadInfoListener's
   // private reader thread; read by dump_yaml_config() only after
   // main.cpp calls node->stop() (which joins the listener) and after
-  // executor->spin() returns, so no mutex is needed.
+  // spin_with_domain_nodes() returns, so no mutex is needed.
   std::set<std::string> non_ros_thread_names_;
   // Declared last so it is destroyed first. The listener thread must be
   // joined before any state its callback touches goes away.
