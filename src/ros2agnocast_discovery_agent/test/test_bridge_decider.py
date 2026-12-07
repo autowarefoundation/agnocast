@@ -36,6 +36,15 @@ from ros2agnocast_discovery_msgs.msg import (
 )
 
 
+def _make_mock_logger() -> MagicMock:
+    """Mock only the logger methods that the agent calls.
+
+    rclpy in ROS 2 Lyrical has no ``warn()``. With this spec, a ``warn()`` call raises
+    AttributeError on every distro.
+    """
+    return MagicMock(spec=['debug', 'info', 'warning', 'error'])
+
+
 def _endpoint(node, depth=10, transient=False, reliable=True, is_bridge=False):
     ep = AgnocastEndpoint()
     ep.node_name = node
@@ -204,7 +213,7 @@ def test_domain_rule_leaves_the_to_side_to_the_on_demand_path():
 
 def test_domain_rule_ignores_a_rule_belonging_to_another_domain():
     """bidirectional splits an entry per direction, so one of each pair is always someone else's."""
-    logger = MagicMock()
+    logger = _make_mock_logger()
     reported = {}
     # Both domains present, so without the guard the 2->1 tuple would force a second request.
     local = _state(topics=[
@@ -225,7 +234,7 @@ def test_domain_rule_ignores_a_rule_belonging_to_another_domain():
 
 def test_domain_rule_reports_each_reason_it_forced_nothing():
     """Skipping in silence is the symptom this forcing exists to remove."""
-    logger = MagicMock()
+    logger = _make_mock_logger()
     for topics in (
             [],
             [_topic('/x', type_name='', pubs=[_endpoint('/lp')], domain=1)],
@@ -244,7 +253,7 @@ def test_domain_rule_reports_each_reason_it_forced_nothing():
 
 def test_domain_rule_reports_one_reason_once_across_ticks():
     """The decider runs every tick; an unchanged reason must not be repeated."""
-    logger = MagicMock()
+    logger = _make_mock_logger()
     reported = {}
     local = _state(topics=[])
     for _ in range(3):
@@ -256,7 +265,7 @@ def test_domain_rule_reports_one_reason_once_across_ticks():
 
 def test_domain_rule_warns_once_after_the_reason_persists():
     """The agent ticks before the first publisher exists, so only a lasting gap is a warning."""
-    logger = MagicMock()
+    logger = _make_mock_logger()
     reported = {}
     local = _state(topics=[])
     rules = [('/x', '/x', 1, 2)]
@@ -276,7 +285,7 @@ def test_domain_rule_warns_once_after_the_reason_persists():
 
 def test_domain_rule_counts_one_tick_when_two_rules_name_one_cell():
     """Two rules can name one cell, and the warn text states the count, so it must not double."""
-    logger = MagicMock()
+    logger = _make_mock_logger()
     reported = {}
     local = _state(topics=[])
     rules = [('/x', '/x', 1, 2), ('/x', '/y', 1, 3)]
@@ -290,7 +299,7 @@ def test_domain_rule_counts_one_tick_when_two_rules_name_one_cell():
 
 def test_domain_rule_keeps_counting_when_the_reason_changes():
     """A fault that alternates is still a fault; resetting would leave it at info forever."""
-    logger = MagicMock()
+    logger = _make_mock_logger()
     reported = {}
     rules = [('/x', '/x', 1, 2)]
     absent = _state(topics=[])
@@ -306,7 +315,7 @@ def test_domain_rule_keeps_counting_when_the_reason_changes():
 
 def test_domain_rule_stays_quiet_when_a_rule_forces_from_the_start():
     """`now forced` is the other half of a reported gap, not a line for every forcing rule."""
-    logger = MagicMock()
+    logger = _make_mock_logger()
     reported = {}
     local = _state(topics=[_topic('/x', pubs=[_endpoint('/lp')], domain=1)])
 
@@ -320,7 +329,7 @@ def test_domain_rule_stays_quiet_when_a_rule_forces_from_the_start():
 
 def test_domain_rule_says_when_forcing_starts_and_can_report_again():
     """A reported gap that closes is said so, and a later one is reported afresh."""
-    logger = MagicMock()
+    logger = _make_mock_logger()
     reported = {}
     absent = _state(topics=[])
     present = _state(topics=[_topic('/x', pubs=[_endpoint('/lp')], domain=1)])
