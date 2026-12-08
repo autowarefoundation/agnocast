@@ -21,7 +21,6 @@ from ros2agnocast.discovery import (
     topics_of_node,
     warn_if_using_fallback,
 )
-
 from ros2agnocast_discovery_msgs.msg import (
     AgnocastDaemonState,
     AgnocastEndpoint,

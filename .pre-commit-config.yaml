@@ -11,11 +11,11 @@ repos:
       - id: markdownlint
         language_version: 20.11.0
         args: [-c, .markdownlint.yaml, --fix]
-  
+
   - repo: https://github.com/astral-sh/ruff-pre-commit
     rev: v0.17.6
     hooks:
-      - id: ruff
+      - id: ruff-check
         args: [--fix]
       - id: ruff-format
 

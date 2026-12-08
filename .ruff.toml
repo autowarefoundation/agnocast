@@ -1,6 +1,6 @@
 line-length = 100
 target-version = "py310"
-src = ["*"]
+src = ["src", "src/*"]
 extend-exclude = ["build", "install", "log"]
 
 [format]
@@ -17,3 +17,6 @@ ignore = [
 
 [lint.pydocstyle]
 convention = "pep257"
+
+[lint.isort]
+known-third-party = ["launch"]

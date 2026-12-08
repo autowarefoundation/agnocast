@@ -1,5 +1,3 @@
-# ruff: noqa: UP031
-
 from ros2cli.node.strategy import NodeStrategy
 from ros2cli.node.strategy import add_arguments as add_strategy_node_arguments
 from ros2node.verb import VerbExtension
@@ -56,41 +54,41 @@ class TopicInfoAgnocastVerb(VerbExtension):
         agnocast_pub_count = len(pub_topic_info_rets)
         ros2_pub_count = len(ros2_pub_infos)
 
-        print('ROS 2 Publisher count: %d' % ros2_pub_count)
-        print('Agnocast Publisher count: %d' % agnocast_pub_count, end=line_end)
+        print(f'ROS 2 Publisher count: {ros2_pub_count}')
+        print(f'Agnocast Publisher count: {agnocast_pub_count}', end=line_end)
 
         if args.verbose:
             try:
                 for info in ros2_pub_infos:
-                    print('Node name: %s' % info.node_name)
-                    print('Node namespace: %s' % info.node_namespace)
-                    print('Topic type: %s' % info.topic_type)
-                    print('Endpoint type: %s' % info.endpoint_type.name)
-                    print('GID: %s' % '.'.join(format(b, '02x') for b in info.endpoint_gid))
+                    print(f'Node name: {info.node_name}')
+                    print(f'Node namespace: {info.node_namespace}')
+                    print(f'Topic type: {info.topic_type}')
+                    print(f'Endpoint type: {info.endpoint_type.name}')
+                    print(f'GID: {".".join(format(b, "02x") for b in info.endpoint_gid)}')
                     print('QoS profile:')
-                    print('  Reliability: %s' % info.qos_profile.reliability.name)
+                    print(f'  Reliability: {info.qos_profile.reliability.name}')
                     print(
-                        '  History (Depth): %s (%d)'
-                        % (info.qos_profile.history.name, info.qos_profile.depth)
+                        f'  History (Depth): {info.qos_profile.history.name} '
+                        f'({info.qos_profile.depth})'
                     )
-                    print('  Durability: %s' % info.qos_profile.durability.name)
-                    print('  Lifespan: %s' % info.qos_profile.lifespan)
-                    print('  Deadline: %s' % info.qos_profile.deadline)
-                    print('  Liveliness: %s' % info.qos_profile.liveliness.name)
+                    print(f'  Durability: {info.qos_profile.durability.name}')
+                    print(f'  Lifespan: {info.qos_profile.lifespan}')
+                    print(f'  Deadline: {info.qos_profile.deadline}')
+                    print(f'  Liveliness: {info.qos_profile.liveliness.name}')
                     print(
-                        '  Liveliness lease duration: %s'
-                        % info.qos_profile.liveliness_lease_duration,
+                        '  Liveliness lease duration: '
+                        f'{info.qos_profile.liveliness_lease_duration}',
                         end=line_end,
                     )
 
                 for info in pub_topic_info_rets:
                     nodespace, node_name = self.split_full_node_name(info['node_name'])
-                    print('Node name: %s' % node_name)
-                    print('Node namespace: %s' % nodespace)
-                    print('Topic type: %s' % topic_types)
+                    print(f'Node name: {node_name}')
+                    print(f'Node namespace: {nodespace}')
+                    print(f'Topic type: {topic_types}')
                     print('Endpoint type: PUBLISHER (Agnocast enabled)')
                     print('QoS profile:')
-                    print('  History (Depth): KEEP_LAST (%d)' % info['qos_depth'])
+                    print(f'  History (Depth): KEEP_LAST ({info["qos_depth"]})')
                     if info['qos_is_transient_local']:
                         print('  Durability: TRANSIENT_LOCAL', end=line_end)
                     else:
@@ -107,41 +105,41 @@ class TopicInfoAgnocastVerb(VerbExtension):
         agnocast_sub_count = len(sub_topic_info_rets)
         ros2_sub_count = len(ros2_sub_infos)
 
-        print('ROS 2 Subscription count: %d' % ros2_sub_count)
-        print('Agnocast Subscription count: %d' % agnocast_sub_count, end=line_end)
+        print(f'ROS 2 Subscription count: {ros2_sub_count}')
+        print(f'Agnocast Subscription count: {agnocast_sub_count}', end=line_end)
 
         if args.verbose:
             try:
                 for info in ros2_sub_infos:
-                    print('Node name: %s' % info.node_name)
-                    print('Node namespace: %s' % info.node_namespace)
-                    print('Topic type: %s' % info.topic_type)
-                    print('Endpoint type: %s' % info.endpoint_type.name)
-                    print('GID: %s' % '.'.join(format(b, '02x') for b in info.endpoint_gid))
+                    print(f'Node name: {info.node_name}')
+                    print(f'Node namespace: {info.node_namespace}')
+                    print(f'Topic type: {info.topic_type}')
+                    print(f'Endpoint type: {info.endpoint_type.name}')
+                    print(f'GID: {".".join(format(b, "02x") for b in info.endpoint_gid)}')
                     print('QoS profile:')
-                    print('  Reliability: %s' % info.qos_profile.reliability.name)
+                    print(f'  Reliability: {info.qos_profile.reliability.name}')
                     print(
-                        '  History (Depth): %s (%d)'
-                        % (info.qos_profile.history.name, info.qos_profile.depth)
+                        f'  History (Depth): {info.qos_profile.history.name} '
+                        f'({info.qos_profile.depth})'
                     )
-                    print('  Durability: %s' % info.qos_profile.durability.name)
-                    print('  Lifespan: %s' % info.qos_profile.lifespan)
-                    print('  Deadline: %s' % info.qos_profile.deadline)
-                    print('  Liveliness: %s' % info.qos_profile.liveliness.name)
+                    print(f'  Durability: {info.qos_profile.durability.name}')
+                    print(f'  Lifespan: {info.qos_profile.lifespan}')
+                    print(f'  Deadline: {info.qos_profile.deadline}')
+                    print(f'  Liveliness: {info.qos_profile.liveliness.name}')
                     print(
-                        '  Liveliness lease duration: %s'
-                        % info.qos_profile.liveliness_lease_duration,
+                        '  Liveliness lease duration: '
+                        f'{info.qos_profile.liveliness_lease_duration}',
                         end=line_end,
                     )
 
                 for info in sub_topic_info_rets:
                     nodespace, node_name = self.split_full_node_name(info['node_name'])
-                    print('Node name: %s' % node_name)
-                    print('Node namespace: %s' % nodespace)
-                    print('Topic type: %s' % topic_types)
+                    print(f'Node name: {node_name}')
+                    print(f'Node namespace: {nodespace}')
+                    print(f'Topic type: {topic_types}')
                     print('Endpoint type: SUBSCRIPTION (Agnocast enabled)')
                     print('QoS profile:')
-                    print('  History (Depth): KEEP_LAST (%d)' % info['qos_depth'])
+                    print(f'  History (Depth): KEEP_LAST ({info["qos_depth"]})')
                     if info['qos_is_transient_local']:
                         print('  Durability: TRANSIENT_LOCAL', end=line_end)
                     else:
@@ -220,7 +218,7 @@ class TopicInfoAgnocastVerb(VerbExtension):
             # check if topic exists
             if not topic_types:
                 if not pub_topic_info_rets and not sub_topic_info_rets:
-                    return 'Unknown topic: %s' % topic_name
+                    return f'Unknown topic: {topic_name}'
                 else:
                     topic_types = [gossip_type_name] if gossip_type_name else ['<UNKNOWN>']
 
@@ -231,7 +229,7 @@ class TopicInfoAgnocastVerb(VerbExtension):
             if args.verbose:
                 line_end = '\n\n'
             type_str = topic_types[0] if len(topic_types) == 1 else topic_types
-            print('Type: %s' % type_str, end=line_end)
+            print(f'Type: {type_str}', end=line_end)
 
             print_publishers_info_ret = self.print_publishers_info(
                 ros2_pub_infos, type_str, pub_topic_info_rets, args, line_end

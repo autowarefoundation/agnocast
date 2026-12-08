@@ -11,6 +11,7 @@ from unittest.mock import MagicMock
 
 import pytest
 from rclpy.impl.rcutils_logger import RcutilsLogger
+
 from ros2agnocast_discovery_agent.bridge_decider import (
     DIRECTION_AGNOCAST_TO_ROS2,
     DIRECTION_ROS2_TO_AGNOCAST,
@@ -27,7 +28,6 @@ from ros2agnocast_discovery_agent.bridge_decider import (
     serialize_request,
     serialize_service_request,
 )
-
 from ros2agnocast_discovery_msgs.msg import (
     AgnocastDaemonState,
     AgnocastEndpoint,

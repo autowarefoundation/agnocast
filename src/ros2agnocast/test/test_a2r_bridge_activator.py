@@ -8,7 +8,6 @@ logic under test can be driven in pure Python.
 from unittest.mock import MagicMock, patch
 
 from ros2agnocast._a2r_bridge_activator import A2rBridgeActivator
-
 from ros2agnocast_discovery_msgs.msg import AgnocastDaemonState, AgnocastEndpoint, AgnocastTopic
 
 # ---------------------------------------------------------------------------

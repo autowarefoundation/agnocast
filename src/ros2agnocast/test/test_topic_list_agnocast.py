@@ -22,8 +22,9 @@ import argparse
 from unittest.mock import patch
 
 import pytest
-from ros2agnocast.verb import topic_list_agnocast as tl
 from ros2cli.node.direct import DEFAULT_TIMEOUT as ROS2_DEFAULT_SPIN_TIME
+
+from ros2agnocast.verb import topic_list_agnocast as tl
 
 ROS2_TOPICS = [('/ros2_only_topic', ['std_msgs/msg/String'])]
 START = 1000.0

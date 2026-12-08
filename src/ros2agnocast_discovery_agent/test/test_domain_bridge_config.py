@@ -5,9 +5,9 @@ is involved.
 """
 
 import pytest
-from ros2agnocast_discovery_agent.domain_bridge_config import parse_domain_bridge_config
 
 from ros2agnocast_discovery_agent import domain_bridge_config
+from ros2agnocast_discovery_agent.domain_bridge_config import parse_domain_bridge_config
 
 
 def test_top_level_domains_apply_to_each_topic():

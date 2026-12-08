@@ -12,6 +12,8 @@ from unittest.mock import MagicMock
 
 import pytest
 from rclpy.executors import ExternalShutdownException
+
+from ros2agnocast_discovery_agent import domain_bridge_config
 from ros2agnocast_discovery_agent.agent import (
     EXIT_WHEN_IDLE_ENV,
     EXIT_WHEN_IDLE_FLAG,
@@ -29,8 +31,6 @@ from ros2agnocast_discovery_agent.bridge_decider import (
     BridgeRequest,
 )
 from ros2agnocast_discovery_agent.domain_bridge_config import CONFIG_ENV
-
-from ros2agnocast_discovery_agent import domain_bridge_config
 from ros2agnocast_discovery_msgs.msg import AgnocastDaemonState
 
 

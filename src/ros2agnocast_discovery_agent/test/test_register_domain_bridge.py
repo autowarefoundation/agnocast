@@ -1,9 +1,9 @@
 """Tests for the standalone domain bridge rule injector."""
 
 import pytest
-from ros2agnocast_discovery_agent.domain_bridge_config import CONFIG_ENV
 
 from ros2agnocast_discovery_agent import domain_bridge_config, register_domain_bridge
+from ros2agnocast_discovery_agent.domain_bridge_config import CONFIG_ENV
 
 
 class FakeAddRule:
