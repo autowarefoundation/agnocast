@@ -19,14 +19,11 @@ skipping a zero-length sleep stays a free implementation choice.
 """
 
 import argparse
-
 from unittest.mock import patch
 
-from ros2cli.node.direct import DEFAULT_TIMEOUT as ROS2_DEFAULT_SPIN_TIME
-
 import pytest
-
 from ros2agnocast.verb import topic_list_agnocast as tl
+from ros2cli.node.direct import DEFAULT_TIMEOUT as ROS2_DEFAULT_SPIN_TIME
 
 ROS2_TOPICS = [('/ros2_only_topic', ['std_msgs/msg/String'])]
 START = 1000.0
@@ -63,7 +60,7 @@ class FakeNodeStrategy:
     def __init__(self, args, *, clock, daemon_node, construction_cost):
         self.daemon_node = daemon_node
         clock.advance(construction_cost)  # rclpy.init, create_node, spawn_daemon
-        clock.advance(args.spin_time)     # DirectNode's own fixed spin
+        clock.advance(args.spin_time)  # DirectNode's own fixed spin
 
     def __enter__(self):
         return self
@@ -89,8 +86,11 @@ def _run_main(spin_time=None, gossip_elapsed=0.0, daemon=False, construction_cos
 
     def fake_node_strategy(args):
         return FakeNodeStrategy(
-            args, clock=clock, daemon_node=object() if daemon else None,
-            construction_cost=construction_cost)
+            args,
+            clock=clock,
+            daemon_node=object() if daemon else None,
+            construction_cost=construction_cost,
+        )
 
     def fake_collect(node, timeout_sec):
         gossip_timeout.append(timeout_sec)
@@ -100,11 +100,13 @@ def _run_main(spin_time=None, gossip_elapsed=0.0, daemon=False, construction_cos
     args = argparse.Namespace(debug=False)
     args.spin_time = ROS2_DEFAULT_SPIN_TIME if spin_time is None else spin_time
 
-    with patch.object(tl, 'time', clock), \
-            patch.object(tl, 'NodeStrategy', fake_node_strategy), \
-            patch.object(tl, 'collect_announcements_with_fallback', fake_collect), \
-            patch.object(tl, 'warn_if_using_fallback', lambda *a, **k: None), \
-            patch.object(tl, 'get_topic_names_and_types', lambda node: ROS2_TOPICS):
+    with (
+        patch.object(tl, 'time', clock),
+        patch.object(tl, 'NodeStrategy', fake_node_strategy),
+        patch.object(tl, 'collect_announcements_with_fallback', fake_collect),
+        patch.object(tl, 'warn_if_using_fallback', lambda *a, **k: None),
+        patch.object(tl, 'get_topic_names_and_types', lambda node: ROS2_TOPICS),
+    ):
         tl.ListAgnocastVerb().main(args=args)
 
     return clock, gossip_timeout[0]
@@ -124,8 +126,7 @@ def test_node_setup_is_added_to_the_run_not_taken_out_of_the_wait():
     """
     # Gossip returns early, so the graph-wait top-up is non-zero and the run
     # length below covers the ROS 2 half of the budget as well.
-    clock, gossip_timeout = _run_main(
-        spin_time=3.0, construction_cost=0.4, gossip_elapsed=0.2)
+    clock, gossip_timeout = _run_main(spin_time=3.0, construction_cost=0.4, gossip_elapsed=0.2)
     assert gossip_timeout == pytest.approx(3.0)
     assert clock.elapsed == pytest.approx(3.4)
 

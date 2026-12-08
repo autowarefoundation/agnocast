@@ -8,12 +8,13 @@ logic under test can be driven in pure Python.
 from unittest.mock import MagicMock, patch
 
 from ros2agnocast._a2r_bridge_activator import A2rBridgeActivator
-from ros2agnocast_discovery_msgs.msg import AgnocastDaemonState, AgnocastEndpoint, AgnocastTopic
 
+from ros2agnocast_discovery_msgs.msg import AgnocastDaemonState, AgnocastEndpoint, AgnocastTopic
 
 # ---------------------------------------------------------------------------
 # Helpers
 # ---------------------------------------------------------------------------
+
 
 def _make_activator() -> A2rBridgeActivator:
     """Return an A2rBridgeActivator with a mock node (no rclpy required)."""
@@ -57,6 +58,7 @@ def _state(*topics: AgnocastTopic) -> AgnocastDaemonState:
 # ---------------------------------------------------------------------------
 # _on_discovery tests
 # ---------------------------------------------------------------------------
+
 
 def test_on_discovery_adds_topic_to_awaiting():
     act = _make_activator()
@@ -108,10 +110,12 @@ def test_on_discovery_activates_only_matching_topics_based_on_should_activate():
     act = _make_activator()
     act._should_activate = lambda topic_name, type_name: topic_name == '/allowed'
     with patch('ros2agnocast._a2r_bridge_activator.load_msg_class', return_value=MagicMock()):
-        act._on_discovery(_state(
-            _topic('/allowed', pubs=[_endpoint()]),
-            _topic('/blocked', pubs=[_endpoint()]),
-        ))
+        act._on_discovery(
+            _state(
+                _topic('/allowed', pubs=[_endpoint()]),
+                _topic('/blocked', pubs=[_endpoint()]),
+            )
+        )
     assert '/allowed' in act._awaiting_bridge_topics
     assert '/blocked' not in act._awaiting_bridge_topics
 
@@ -128,6 +132,7 @@ def test_on_discovery_activates_when_should_activate_raises():
 # ---------------------------------------------------------------------------
 # _check_bridges tests
 # ---------------------------------------------------------------------------
+
 
 def test_check_bridges_removes_confirmed_topic_silently():
     act = _make_activator()
@@ -185,9 +190,9 @@ def test_check_bridges_handles_multiple_topics_independently():
         mock_time.monotonic.return_value = 1000.0
         act._check_bridges()
 
-    assert '/ok' not in act._awaiting_bridge_topics       # confirmed -> removed
+    assert '/ok' not in act._awaiting_bridge_topics  # confirmed -> removed
     assert '/missing' not in act._awaiting_bridge_topics  # timed out -> removed with warning
-    assert '/pending' in act._awaiting_bridge_topics      # still within timeout -> kept
+    assert '/pending' in act._awaiting_bridge_topics  # still within timeout -> kept
 
     warning_msg = act._node.get_logger.return_value.warning.call_args[0][0]
     assert '/missing' in warning_msg

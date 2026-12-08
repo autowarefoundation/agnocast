@@ -13,6 +13,7 @@ standalone and idempotent (the kmod folds duplicate rules), so it can run from
 a boot-time one-shot, a launch file, or by hand. It is independent of the
 discovery agent, which is observability-only and never registers rules.
 """
+
 import argparse
 import ctypes
 import sys
@@ -23,14 +24,19 @@ from . import domain_bridge_config
 # external domain_bridge node needs.
 UNSUPPORTED_NOTICE = (
     'registering Agnocast domain bridge rules (kmod cross-domain zero-copy) is incomplete and '
-    'unsupported; use the external domain_bridge node instead')
+    'unsupported; use the external domain_bridge node instead'
+)
 
 
 def _load_add_rule_symbol():
     """Load the ioctl wrapper and return the bound add_agnocast_domain_bridge_rule."""
     lib = ctypes.CDLL('libagnocast_ioctl_wrapper.so')
     lib.add_agnocast_domain_bridge_rule.argtypes = [
-        ctypes.c_char_p, ctypes.c_char_p, ctypes.c_uint32, ctypes.c_uint32]
+        ctypes.c_char_p,
+        ctypes.c_char_p,
+        ctypes.c_uint32,
+        ctypes.c_uint32,
+    ]
     lib.add_agnocast_domain_bridge_rule.restype = ctypes.c_int
     return lib.add_agnocast_domain_bridge_rule
 
@@ -39,16 +45,18 @@ def main(argv=None) -> int:
     """Register every rule in the configs; return non-zero if any rule or config is rejected."""
     parser = argparse.ArgumentParser(
         description='Register Agnocast domain bridge rules with the kernel module. '
-                    f'Unsupported: {UNSUPPORTED_NOTICE}.')
+        f'Unsupported: {UNSUPPORTED_NOTICE}.'
+    )
     parser.add_argument(
         '--config',
         nargs='+',
         default=domain_bridge_config.resolve_config_paths()[0],
         help='paths to the domain_bridge YAMLs, applied in order '
-             f'(default: ${domain_bridge_config.CONFIG_ENV}, a '
-             f"'{domain_bridge_config.CONFIG_PATH_SEP}'-separated list, "
-             f'else {domain_bridge_config.DEFAULT_CONFIG_PATH} and '
-             f'{domain_bridge_config.default_config_dir()}/*.yaml)')
+        f'(default: ${domain_bridge_config.CONFIG_ENV}, a '
+        f"'{domain_bridge_config.CONFIG_PATH_SEP}'-separated list, "
+        f'else {domain_bridge_config.DEFAULT_CONFIG_PATH} and '
+        f'{domain_bridge_config.default_config_dir()}/*.yaml)',
+    )
     args = parser.parse_args(argv)
 
     # Before the configs are read, so an operator sees it even on a run that registers nothing.
@@ -63,8 +71,11 @@ def main(argv=None) -> int:
             continue
         rules.extend(result.rules)
         for topic in result.skipped:
-            print(f'warning: skipping {topic}: no from_domain/to_domain resolved '
-                  '(set them at the top level or on the topic)', file=sys.stderr)
+            print(
+                f'warning: skipping {topic}: no from_domain/to_domain resolved '
+                '(set them at the top level or on the topic)',
+                file=sys.stderr,
+            )
 
     failures = 0
     # Nothing to register: leave the wrapper unloaded so an unreadable config is what gets
@@ -73,9 +84,12 @@ def main(argv=None) -> int:
         add_rule = _load_add_rule_symbol()
         for from_topic, to_topic, from_domain, to_domain in rules:
             label = f'{from_topic}@{from_domain} -> {to_topic}@{to_domain}'
-            if add_rule(
-                    from_topic.encode('utf-8'), to_topic.encode('utf-8'),
-                    from_domain, to_domain) == 0:
+            if (
+                add_rule(
+                    from_topic.encode('utf-8'), to_topic.encode('utf-8'), from_domain, to_domain
+                )
+                == 0
+            ):
                 print(f'registered: {label}')
                 continue
             # The wrapper prints the specific errno to stderr just above; the usual

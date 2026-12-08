@@ -1,3 +1,5 @@
+# ruff: noqa: E501
+
 from setuptools import find_packages, setup
 
 package_name = 'ros2agnocast'
@@ -8,8 +10,7 @@ setup(
     packages=find_packages(),
     data_files=[
         ('share/' + package_name, ['package.xml']),
-        ('share/ament_index/resource_index/packages',
-            ['resource/' + package_name]),
+        ('share/ament_index/resource_index/packages', ['resource/' + package_name]),
     ],
     package_data={
         'ros2agnocast.templates': [

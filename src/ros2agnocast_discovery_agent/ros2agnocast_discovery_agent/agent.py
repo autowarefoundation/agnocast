@@ -27,11 +27,17 @@ import uuid
 
 import rclpy
 from rclpy.clock import Clock, ClockType
+from rclpy.duration import Duration
 from rclpy.executors import ExternalShutdownException
 from rclpy.node import Node
 from rclpy.parameter import Parameter
-from rclpy.qos import DurabilityPolicy, HistoryPolicy, LivelinessPolicy, QoSProfile, ReliabilityPolicy
-from rclpy.duration import Duration
+from rclpy.qos import (
+    DurabilityPolicy,
+    HistoryPolicy,
+    LivelinessPolicy,
+    QoSProfile,
+    ReliabilityPolicy,
+)
 
 from ros2agnocast_discovery_msgs.msg import (
     AgnocastDaemonState,
@@ -39,10 +45,8 @@ from ros2agnocast_discovery_msgs.msg import (
     AgnocastTopic,
 )
 
-from . import bridge_decider
-from . import domain_bridge_config
+from . import bridge_decider, domain_bridge_config
 from .type_registry import TypeRegistryReader
-
 
 GOSSIP_TOPIC = '/_agnocast_discovery'
 SCHEMA_VERSION = 1
@@ -106,10 +110,16 @@ def _load_ioctl_wrapper():
     lib.free_agnocast_topic_domains.restype = None
 
     lib.get_agnocast_sub_nodes.argtypes = [
-        ctypes.c_char_p, ctypes.POINTER(ctypes.c_int), ctypes.c_uint32]
+        ctypes.c_char_p,
+        ctypes.POINTER(ctypes.c_int),
+        ctypes.c_uint32,
+    ]
     lib.get_agnocast_sub_nodes.restype = ctypes.POINTER(TopicInfoRet)
     lib.get_agnocast_pub_nodes.argtypes = [
-        ctypes.c_char_p, ctypes.POINTER(ctypes.c_int), ctypes.c_uint32]
+        ctypes.c_char_p,
+        ctypes.POINTER(ctypes.c_int),
+        ctypes.c_uint32,
+    ]
     lib.get_agnocast_pub_nodes.restype = ctypes.POINTER(TopicInfoRet)
     lib.free_agnocast_topic_info_ret.argtypes = [ctypes.POINTER(TopicInfoRet)]
     lib.free_agnocast_topic_info_ret.restype = None
@@ -125,8 +135,8 @@ def _load_ioctl_wrapper():
 
 
 def _ioctl_to_endpoint(
-        info: TopicInfoRet, topic_name: str, role: str,
-        registry: TypeRegistryReader | None = None) -> AgnocastEndpoint:
+    info: TopicInfoRet, topic_name: str, role: str, registry: TypeRegistryReader | None = None
+) -> AgnocastEndpoint:
     """Convert one ``topic_info_ret`` row to an AgnocastEndpoint msg.
 
     ``pid`` is looked up from the tmpfs type registry (written by agnocastlib
@@ -150,8 +160,8 @@ def _ioctl_to_endpoint(
 
 
 def read_local_topics(
-        lib, registry: TypeRegistryReader | None = None,
-        own_domain_id: int | None = None) -> list:
+    lib, registry: TypeRegistryReader | None = None, own_domain_id: int | None = None
+) -> list:
     """Snapshot the current namespace's Agnocast topics via the ioctl wrapper.
 
     Returns a list of AgnocastTopic msgs. The ioctl returns only the caller's
@@ -170,7 +180,8 @@ def read_local_topics(
     # returns it here; we own it and free it below.
     domain_ids_ptr = ctypes.POINTER(ctypes.c_uint32)()
     topic_names_ptr = lib.get_agnocast_topics(
-        ctypes.byref(topic_count), ctypes.pointer(domain_ids_ptr))
+        ctypes.byref(topic_count), ctypes.pointer(domain_ids_ptr)
+    )
     topics = []
     if not topic_names_ptr:
         return topics
@@ -190,11 +201,23 @@ def read_local_topics(
             agnocast_topic.type_name = ''
             agnocast_topic.domain_id = domain_id
             agnocast_topic.publishers = _collect_endpoints(
-                lib.get_agnocast_pub_nodes, lib, topic_name_b, topic_name, domain_id, 'pub',
-                registry)
+                lib.get_agnocast_pub_nodes,
+                lib,
+                topic_name_b,
+                topic_name,
+                domain_id,
+                'pub',
+                registry,
+            )
             agnocast_topic.subscribers = _collect_endpoints(
-                lib.get_agnocast_sub_nodes, lib, topic_name_b, topic_name, domain_id, 'sub',
-                registry)
+                lib.get_agnocast_sub_nodes,
+                lib,
+                topic_name_b,
+                topic_name,
+                domain_id,
+                'sub',
+                registry,
+            )
             # Type name comes from the tmpfs registry; any registered
             # endpoint on this topic carries the same type (ROS 2
             # invariant), so the first non-empty one wins.
@@ -210,8 +233,7 @@ def read_local_topics(
     return topics
 
 
-def _resolve_topic_type(
-        agnocast_topic: AgnocastTopic, registry: TypeRegistryReader) -> str:
+def _resolve_topic_type(agnocast_topic: AgnocastTopic, registry: TypeRegistryReader) -> str:
     for ep in agnocast_topic.publishers:
         entry = registry.lookup(agnocast_topic.topic_name, 'pub', ep.node_name)
         if entry is not None and entry.type_name:
@@ -224,8 +246,14 @@ def _resolve_topic_type(
 
 
 def _collect_endpoints(
-        getter, lib, topic_name_b: bytes, topic_name: str, domain_id: int, role: str,
-        registry: TypeRegistryReader | None = None) -> list:
+    getter,
+    lib,
+    topic_name_b: bytes,
+    topic_name: str,
+    domain_id: int,
+    role: str,
+    registry: TypeRegistryReader | None = None,
+) -> list:
     count = ctypes.c_int()
     array = getter(topic_name_b, ctypes.byref(count), domain_id)
     endpoints = []
@@ -247,9 +275,11 @@ def _read_host_uuid() -> str:
     except (OSError, ValueError) as exc:
         fallback = str(uuid.uuid4())
         logging.warning(
-            'agnocast_discovery_agent: failed to read %s (%s); '
-            'falling back to random host_uuid=%s',
-            BOOT_ID_PATH, exc, fallback)
+            'agnocast_discovery_agent: failed to read %s (%s); falling back to random host_uuid=%s',
+            BOOT_ID_PATH,
+            exc,
+            fallback,
+        )
         return fallback
 
 
@@ -262,7 +292,8 @@ def _read_ros_domain_id() -> int:
     """Return ROS_DOMAIN_ID from the environment (0 if unset, empty,
     unparsable, or outside the uint32 range), matching ROS 2's default and
     the kmod's get_ros_domain_id. An out-of-range value must not slip through:
-    it would wrap into an unintended domain when passed via the uint32 ioctl."""
+    it would wrap into an unintended domain when passed via the uint32 ioctl.
+    """
     raw = os.environ.get('ROS_DOMAIN_ID')
     if not raw:
         return 0
@@ -281,17 +312,20 @@ def _report_unloaded_config(logger, path, error, from_env) -> None:
         if from_env:
             logger.warning(
                 f'{domain_bridge_config.CONFIG_ENV} lists {path}, which does not '
-                'exist; no cross-domain bridge will be forced for the topics it names')
+                'exist; no cross-domain bridge will be forced for the topics it names'
+            )
         else:
             logger.info(
                 f'no domain bridge config at {path}; cross-domain bridge forcing '
-                f'is off (set {domain_bridge_config.CONFIG_ENV} to use another path)')
+                f'is off (set {domain_bridge_config.CONFIG_ENV} to use another path)'
+            )
         return
     # One bad entry disables the whole file, not just its topic, and domain_bridge refuses the
     # same file for anything yaml-cpp cannot convert. Hence error level.
     logger.error(
         f'cannot load {path} ({error}); cross-domain bridge forcing is off for every topic '
-        'it names, so any of them split across an IPC namespace and a ROS domain will not flow')
+        'it names, so any of them split across an IPC namespace and a ROS domain will not flow'
+    )
 
 
 def _load_domain_rules(logger=None) -> list:
@@ -307,7 +341,8 @@ def _load_domain_rules(logger=None) -> list:
         shadowed = domain_bridge_config.shadowed_drop_ins()
         if shadowed:
             logger.warning(
-                f'{domain_bridge_config.SHADOWED_DROP_INS_NOTICE}: {", ".join(shadowed)}')
+                f'{domain_bridge_config.SHADOWED_DROP_INS_NOTICE}: {", ".join(shadowed)}'
+            )
 
     rules = []
     for result in domain_bridge_config.load_domain_bridge_rules(paths):
@@ -320,7 +355,8 @@ def _load_domain_rules(logger=None) -> list:
             logger.info(f'{result.path}: {len(result.rules)} domain bridge rule(s) loaded')
             if result.skipped:
                 logger.warning(
-                    f'{result.path}: no from_domain/to_domain for {", ".join(result.skipped)}')
+                    f'{result.path}: no from_domain/to_domain for {", ".join(result.skipped)}'
+                )
     return rules
 
 
@@ -379,8 +415,11 @@ class DiscoveryAgent(Node):
         # Independent wall-clock for prune / receive timestamps so they stay
         # consistent even if a future change accidentally enables sim time.
         self._clock = Clock(clock_type=ClockType.SYSTEM_TIME)
-        self._registry = registry if registry is not None else TypeRegistryReader(
-            self._ipc_ns_inode, logger=self.get_logger())
+        self._registry = (
+            registry
+            if registry is not None
+            else TypeRegistryReader(self._ipc_ns_inode, logger=self.get_logger())
+        )
         self._domain_rules = _load_domain_rules(self.get_logger())
         # (topic, domain) -> (reason, ticks unforced); the decider escalates from info to warn
         # off this, so it has to outlive the tick.
@@ -389,7 +428,8 @@ class DiscoveryAgent(Node):
         qos = _gossip_qos()
         self._pub = self.create_publisher(AgnocastDaemonState, GOSSIP_TOPIC, qos)
         self._sub = self.create_subscription(
-            AgnocastDaemonState, GOSSIP_TOPIC, self._on_remote_state, qos)
+            AgnocastDaemonState, GOSSIP_TOPIC, self._on_remote_state, qos
+        )
         self._remote_states = {}
 
         if exit_when_idle is None:
@@ -401,7 +441,8 @@ class DiscoveryAgent(Node):
         self.get_logger().info(
             f'agnocast_discovery_agent up: host_uuid={self._host_uuid} '
             f'hostname={self._host_hostname} ipc_ns_inode={self._ipc_ns_inode} '
-            f'version={self._agnocast_version}')
+            f'version={self._agnocast_version}'
+        )
 
     def _on_tick(self) -> None:
         self._registry.rebuild()
@@ -424,12 +465,13 @@ class DiscoveryAgent(Node):
         if self._lib.agnocast_discovery_agent_commit_exit(self._domain_id) == 1:
             self.get_logger().debug(
                 f'no Agnocast node in (ipc_ns={self._ipc_ns_inode}, domain={self._domain_id}); '
-                'exiting.')
+                'exiting.'
+            )
             raise ExternalShutdownException()
 
     def _prune_stale_remote_states(
-            self, now_sec: float | None = None,
-            stale_after_sec: float = REMOTE_STATE_STALE_SEC) -> None:
+        self, now_sec: float | None = None, stale_after_sec: float = REMOTE_STATE_STALE_SEC
+    ) -> None:
         """Drop ``_remote_states`` entries whose local arrival time is too old.
 
         Mirrors the DDS Liveliness lease so dead-peer snapshots don't leak
@@ -439,7 +481,8 @@ class DiscoveryAgent(Node):
         if now_sec is None:
             now_sec = self._clock.now().nanoseconds / 1e9
         stale_keys = [
-            key for key, (_msg, received_at) in self._remote_states.items()
+            key
+            for key, (_msg, received_at) in self._remote_states.items()
             if now_sec - received_at > stale_after_sec
         ]
         for key in stale_keys:
@@ -455,16 +498,20 @@ class DiscoveryAgent(Node):
         remote_states = {key: msg for key, (msg, _received_at) in self._remote_states.items()}
         requests = bridge_decider.decide_bridges(local_state, remote_states)
         requests += bridge_decider.decide_domain_rule_bridges(
-            local_state, self._domain_rules, domain_id=self._domain_id,
-            logger=self.get_logger(), reported=self._unforced_reasons)
+            local_state,
+            self._domain_rules,
+            domain_id=self._domain_id,
+            logger=self.get_logger(),
+            reported=self._unforced_reasons,
+        )
         if requests:
-            bridge_decider.dispatch_requests(
-                requests, self._ipc_ns_inode, logger=self.get_logger())
+            bridge_decider.dispatch_requests(requests, self._ipc_ns_inode, logger=self.get_logger())
 
         service_requests = bridge_decider.decide_service_bridges(local_state, remote_states)
         if service_requests:
             bridge_decider.dispatch_service_requests(
-                service_requests, self._ipc_ns_inode, logger=self.get_logger())
+                service_requests, self._ipc_ns_inode, logger=self.get_logger()
+            )
 
     def build_state(self) -> AgnocastDaemonState:
         msg = AgnocastDaemonState()
@@ -516,7 +563,8 @@ def main(argv=None) -> int:
     if claim == 1:
         sys.stderr.write(
             'agnocast_discovery_agent: another instance is already running in this '
-            f'(IPC namespace, domain={domain_id}); exiting.\n')
+            f'(IPC namespace, domain={domain_id}); exiting.\n'
+        )
         return 0
     if claim < 0:
         # Don't masquerade as "already running" — propagate failure so supervisors can detect it.
@@ -543,7 +591,8 @@ def main_deprecated_alias(argv=None) -> int:
     """
     sys.stderr.write(
         'agnocast_discovery_agent: the `discovery_agent` executable is deprecated; '
-        'use `agnocast_discovery_agent` instead.\n')
+        'use `agnocast_discovery_agent` instead.\n'
+    )
     return main(argv)
 
 

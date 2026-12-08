@@ -7,28 +7,35 @@ from ros2topic.api import get_topic_names_and_types
 from ros2topic.verb import VerbExtension
 
 from ros2agnocast.discovery import (
-    all_topic_names,
-    bridge_label_from_roles,
     BRIDGE_LABEL_TEXT,
     CIE_THREAD_CONFIGURATOR_NAMESPACE,
+    all_topic_names,
+    bridge_label_from_roles,
     collect_announcements_with_fallback,
     collect_bridge_roles,
     warn_if_using_fallback,
 )
 
+
 class ListAgnocastVerb(VerbExtension):
-    "Output a list of available topics including Agnocast"
+    """Output a list of available topics including Agnocast."""
 
     def add_arguments(self, parser, cli_name):
         parser.add_argument(
-            '-d', '--debug', action='store_true',
-            help='Include internal topics (CIE thread configurator) in the output')
+            '-d',
+            '--debug',
+            action='store_true',
+            help='Include internal topics (CIE thread configurator) in the output',
+        )
         parser.add_argument(
-            '--spin-time', type=float, default=DEFAULT_SPIN_TIME,
+            '--spin-time',
+            type=float,
+            default=DEFAULT_SPIN_TIME,
             help='Spin time in seconds to wait for discovery, covering both the '
-                 'ROS 2 graph and the Agnocast endpoints. Unlike the ros2 core '
-                 'flag it also applies when the ros2 daemon is running, because '
-                 'Agnocast discovery always runs in this process')
+            'ROS 2 graph and the Agnocast endpoints. Unlike the ros2 core '
+            'flag it also applies when the ros2 daemon is running, because '
+            'Agnocast discovery always runs in this process',
+        )
 
     def main(self, *, args):
         spin_time = max(0.0, args.spin_time)
@@ -42,7 +49,8 @@ class ListAgnocastVerb(VerbExtension):
             # participant exists, not from process start.
             deadline = time.monotonic() + spin_time
             snapshots, used_fallback = collect_announcements_with_fallback(
-                node, timeout_sec=spin_time)
+                node, timeout_sec=spin_time
+            )
             warn_if_using_fallback(node, used_fallback, spin_time, snapshots)
             bridge_roles = collect_bridge_roles(snapshots)
 
@@ -54,8 +62,16 @@ class ListAgnocastVerb(VerbExtension):
                     subs_info = node.get_subscriptions_info_by_topic(name)
 
                     # Remove Agnocast bridge nodes from the list
-                    pubs_info = [info for info in pubs_info if not info.node_name.startswith("agnocast_bridge_node_")]
-                    subs_info = [info for info in subs_info if not info.node_name.startswith("agnocast_bridge_node_")]
+                    pubs_info = [
+                        info
+                        for info in pubs_info
+                        if not info.node_name.startswith('agnocast_bridge_node_')
+                    ]
+                    subs_info = [
+                        info
+                        for info in subs_info
+                        if not info.node_name.startswith('agnocast_bridge_node_')
+                    ]
 
                     if pubs_info:
                         pub_topics.append(name)
@@ -76,7 +92,7 @@ class ListAgnocastVerb(VerbExtension):
                 # long before this process started.
                 time.sleep(max(0.0, deadline - time.monotonic()))
             ros2_topics_data = get_topic_names_and_types(node=node)
-            ros2_all_topics = set(name for name, _ in ros2_topics_data)
+            ros2_all_topics = {name for name, _ in ros2_topics_data}
 
             ########################################################################
             # Print topic list
@@ -95,15 +111,17 @@ class ListAgnocastVerb(VerbExtension):
             merged_topics = agnocast_topics_set | ros2_topics_set
             if not args.debug:
                 merged_topics = {
-                    topic for topic in merged_topics
+                    topic
+                    for topic in merged_topics
                     if not topic.startswith(CIE_THREAD_CONFIGURATOR_NAMESPACE)
                 }
 
             for topic in sorted(merged_topics):
                 if topic in agnocast_topics_set:
                     status = bridge_label_from_roles(
-                        bridge_roles.get(topic, []), topic in ros2_pub_set, topic in ros2_sub_set)
-                    suffix = f" ({BRIDGE_LABEL_TEXT[status]})"
+                        bridge_roles.get(topic, []), topic in ros2_pub_set, topic in ros2_sub_set
+                    )
+                    suffix = f' ({BRIDGE_LABEL_TEXT[status]})'
                 else:
-                    suffix = ""
-                print(f"{topic}{suffix}")
+                    suffix = ''
+                print(f'{topic}{suffix}')

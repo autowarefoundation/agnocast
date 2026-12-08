@@ -22,6 +22,7 @@ from ros2agnocast.verb.agnocast_bridge_daemon_status import (
 # BridgeControlSocket.recv_msg  (real UNIX socket)
 # ---------------------------------------------------------------------------
 
+
 def _start_server(abstract_addr: str, payload: bytes | None) -> threading.Thread:
     """Start a minimal one-shot server on an abstract socket that accepts one connection."""
     ready = threading.Event()
@@ -66,8 +67,10 @@ def test_recv_msg_returns_not_running_when_no_server():
 def test_recv_msg_returns_unresponsive_when_backlog_is_full():
     addr = _unique_abstract_addr('_backlog')
 
-    with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as srv, \
-         socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as filler:
+    with (
+        socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as srv,
+        socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as filler,
+    ):
         # A server that never accepts, like a hung daemon.
         srv.bind(addr)
         srv.listen(0)
@@ -108,6 +111,7 @@ def test_recv_msg_returns_parse_error_for_missing_pid():
 # ---------------------------------------------------------------------------
 # BridgeDaemonStatusVerb.main
 # ---------------------------------------------------------------------------
+
 
 def _make_verb(result) -> BridgeDaemonStatusVerb:
     """Build a verb whose _socket_class returns a pre-set recv result."""

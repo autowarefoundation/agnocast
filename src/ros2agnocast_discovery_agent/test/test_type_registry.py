@@ -30,13 +30,16 @@ def test_rebuild_parses_well_formed_lines():
         _write(
             os.path.join(reader.ns_dir, '1111.txt'),
             '/chatter\tstd_msgs/msg/Int32\tpub\t/talker_node\n'
-            '/echo\tstd_msgs/msg/String\tsub\t/listener_node\n')
+            '/echo\tstd_msgs/msg/String\tsub\t/listener_node\n',
+        )
         reader.rebuild()
 
         assert reader.lookup('/chatter', 'pub', '/talker_node') == RegistryEntry(
-            pid=1111, type_name='std_msgs/msg/Int32')
+            pid=1111, type_name='std_msgs/msg/Int32'
+        )
         assert reader.lookup('/echo', 'sub', '/listener_node') == RegistryEntry(
-            pid=1111, type_name='std_msgs/msg/String')
+            pid=1111, type_name='std_msgs/msg/String'
+        )
 
 
 def test_rebuild_replaces_previous_table():
@@ -60,13 +63,13 @@ def test_rebuild_handles_missing_ns_dir():
 
 
 def test_rebuild_skips_unterminated_tail():
-    """A writer dying mid-write leaves a tail without `\\n`. Skip it."""
+    r"""A writer dying mid-write leaves a tail without `\n`. Skip it."""
     with tempfile.TemporaryDirectory() as tmpdir:
         reader = _make_reader(tmpdir)
         _write(
             os.path.join(reader.ns_dir, '1.txt'),
-            '/good\tstd_msgs/msg/Int32\tpub\t/node_a\n'
-            '/partial\tstd_msgs/msg/Float64\tpub')
+            '/good\tstd_msgs/msg/Int32\tpub\t/node_a\n/partial\tstd_msgs/msg/Float64\tpub',
+        )
         reader.rebuild()
 
         assert reader.lookup('/good', 'pub', '/node_a') is not None
@@ -80,8 +83,8 @@ def test_rebuild_skips_lines_with_too_few_fields(caplog):
         reader = _make_reader(tmpdir)
         _write(
             os.path.join(reader.ns_dir, '1.txt'),
-            '/good\tstd_msgs/msg/Int32\tpub\t/node_a\n'
-            '/bad\tonly_two_fields\n')
+            '/good\tstd_msgs/msg/Int32\tpub\t/node_a\n/bad\tonly_two_fields\n',
+        )
         reader.rebuild()
         assert reader.lookup('/good', 'pub', '/node_a') is not None
         # No assertion on warning text since logger is optional.
@@ -93,7 +96,8 @@ def test_rebuild_accepts_extra_fields_forward_compat():
         reader = _make_reader(tmpdir)
         _write(
             os.path.join(reader.ns_dir, '7.txt'),
-            '/topic\tstd_msgs/msg/Int32\tpub\t/node_a\tfuture_field_v2\tand_one_more\n')
+            '/topic\tstd_msgs/msg/Int32\tpub\t/node_a\tfuture_field_v2\tand_one_more\n',
+        )
         reader.rebuild()
         entry = reader.lookup('/topic', 'pub', '/node_a')
         assert entry == RegistryEntry(pid=7, type_name='std_msgs/msg/Int32')
@@ -104,7 +108,8 @@ def test_rebuild_skips_lines_with_unknown_role():
         reader = _make_reader(tmpdir)
         _write(
             os.path.join(reader.ns_dir, '1.txt'),
-            '/topic\tstd_msgs/msg/Int32\tunknown_role\t/node_a\n')
+            '/topic\tstd_msgs/msg/Int32\tunknown_role\t/node_a\n',
+        )
         reader.rebuild()
         assert reader.lookup('/topic', 'unknown_role', '/node_a') is None
         assert reader.lookup('/topic', 'pub', '/node_a') is None
@@ -124,18 +129,22 @@ def test_rebuild_records_each_endpoint_independently_for_same_topic():
         # Two processes registering the same topic with conflicting types.
         _write(
             os.path.join(reader.ns_dir, '1.txt'),
-            '/conflict_topic\tstd_msgs/msg/Int32\tpub\t/node_a\n')
+            '/conflict_topic\tstd_msgs/msg/Int32\tpub\t/node_a\n',
+        )
         _write(
             os.path.join(reader.ns_dir, '2.txt'),
-            '/conflict_topic\tstd_msgs/msg/String\tpub\t/node_b\n')
+            '/conflict_topic\tstd_msgs/msg/String\tpub\t/node_b\n',
+        )
         reader.rebuild()
 
         # Each endpoint keeps its own announced type — keyed by node_name,
         # the table is per-endpoint, not per-topic.
         assert reader.lookup('/conflict_topic', 'pub', '/node_a') == RegistryEntry(
-            pid=1, type_name='std_msgs/msg/Int32')
+            pid=1, type_name='std_msgs/msg/Int32'
+        )
         assert reader.lookup('/conflict_topic', 'pub', '/node_b') == RegistryEntry(
-            pid=2, type_name='std_msgs/msg/String')
+            pid=2, type_name='std_msgs/msg/String'
+        )
 
 
 def test_cleanup_dead_pids_removes_files_for_dead_pids():
@@ -162,8 +171,9 @@ def test_cleanup_dead_pids_handles_missing_ns_dir():
 def test_rebuild_skips_non_numeric_filenames():
     with tempfile.TemporaryDirectory() as tmpdir:
         reader = _make_reader(tmpdir)
-        _write(os.path.join(reader.ns_dir, 'README.txt'),
-               '/topic\tstd_msgs/msg/Int32\tpub\t/node_a\n')
+        _write(
+            os.path.join(reader.ns_dir, 'README.txt'), '/topic\tstd_msgs/msg/Int32\tpub\t/node_a\n'
+        )
         reader.rebuild()
         # File ignored because its name doesn't parse as int.
         assert reader.table == {}

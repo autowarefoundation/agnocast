@@ -1,7 +1,7 @@
-"""Check that this (IPC namespace, ROS_DOMAIN_ID)'s bridge daemon is alive.
+r"""Check that this (IPC namespace, ROS_DOMAIN_ID)'s bridge daemon is alive.
 
 The bridge manager binds an abstract status socket named after that pair
-(``\\0agnocast_bridge_status_<ipc_ns_inode>[_d<domain>]``). This verb, like
+(``\0agnocast_bridge_status_<ipc_ns_inode>[_d<domain>]``). This verb, like
 other ``ros2`` commands, only inspects the **current** namespace and domain (the
 ones the command itself runs in); run it inside the namespace and with the
 ROS_DOMAIN_ID you want to check.
@@ -58,19 +58,24 @@ def _bridge_status_socket_addr(ipc_ns_inode: int, domain_id: int) -> str:
 class RecvMsgOk:
     pid: int
 
+
 @dataclass
 class RecvMsgNotRunning:
     pass
+
 
 @dataclass
 class RecvMsgUnresponsive:
     pass
 
+
 @dataclass
 class RecvMsgParseError:
     pass
 
+
 RecvMsgResult = RecvMsgOk | RecvMsgNotRunning | RecvMsgUnresponsive | RecvMsgParseError
+
 
 class BridgeControlSocket:
     """Wraps a UNIX domain socket path to the bridge status socket."""
@@ -134,7 +139,8 @@ class BridgeDaemonStatusVerb(VerbExtension):
             help=f'Timeout in seconds for each ping (default: {DEFAULT_TIMEOUT_SEC})',
         )
         parser.add_argument(
-            '--verbose', '-v',
+            '--verbose',
+            '-v',
             action='store_true',
             default=False,
             help='Print the IPC namespace inode and the ROS_DOMAIN_ID',
@@ -160,5 +166,8 @@ class BridgeDaemonStatusVerb(VerbExtension):
         elif isinstance(recv_result, RecvMsgUnresponsive):
             print('NG. The bridge daemon is running but not responsive.')
         elif isinstance(recv_result, RecvMsgParseError):
-            print('NG. The bridge daemon is running but incompatible. Ensure the CLI and agnocastlib versions match.')
+            print(
+                'NG. The bridge daemon is running but incompatible. '
+                'Ensure the CLI and agnocastlib versions match.'
+            )
         return 1
