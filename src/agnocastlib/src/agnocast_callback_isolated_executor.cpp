@@ -52,7 +52,11 @@ void CallbackIsolatedAgnocastExecutor::spin()
     exit(EXIT_FAILURE);
   }
 
-  RCPPUTILS_SCOPE_EXIT(this->spinning.store(false););
+  RCPPUTILS_SCOPE_EXIT(this->cancel_requested_.store(false); this->spinning.store(false););
+
+  if (cancel_requested_.load()) {
+    return;
+  }
 
   std::vector<std::pair<
     rclcpp::CallbackGroup::SharedPtr, rclcpp::node_interfaces::NodeBaseInterface::SharedPtr>>
@@ -246,8 +250,7 @@ void CallbackIsolatedAgnocastExecutor::spin()
 }
 
 void CallbackIsolatedAgnocastExecutor::add_callback_group(
-  rclcpp::CallbackGroup::SharedPtr group_ptr,
-  rclcpp::node_interfaces::NodeBaseInterface::SharedPtr node_ptr, bool notify)
+  CallbackGroupArg group_ptr, NodeBaseArg node_ptr, bool notify)
 {
   (void)notify;
 
@@ -359,7 +362,7 @@ CallbackIsolatedAgnocastExecutor::get_automatically_added_callback_groups_from_n
 }
 
 void CallbackIsolatedAgnocastExecutor::remove_callback_group(
-  rclcpp::CallbackGroup::SharedPtr group_ptr, bool notify)
+  CallbackGroupArg group_ptr, bool notify)
 {
   (void)notify;
 
@@ -378,8 +381,7 @@ void CallbackIsolatedAgnocastExecutor::remove_callback_group(
   }
 }
 
-void CallbackIsolatedAgnocastExecutor::add_node(
-  rclcpp::node_interfaces::NodeBaseInterface::SharedPtr node_ptr, bool notify)
+void CallbackIsolatedAgnocastExecutor::add_node(NodeBaseArg node_ptr, bool notify)
 {
   (void)notify;
 
@@ -417,14 +419,13 @@ void CallbackIsolatedAgnocastExecutor::add_node(
   }
 }
 
-void CallbackIsolatedAgnocastExecutor::add_node(rclcpp::Node::SharedPtr node_ptr, bool notify)
+void CallbackIsolatedAgnocastExecutor::add_node(NodeArg node_ptr, bool notify)
 {
   (void)notify;
   add_node(node_ptr->get_node_base_interface(), notify);
 }
 
-void CallbackIsolatedAgnocastExecutor::remove_node(
-  rclcpp::node_interfaces::NodeBaseInterface::SharedPtr node_ptr, bool notify)
+void CallbackIsolatedAgnocastExecutor::remove_node(NodeBaseArg node_ptr, bool notify)
 {
   (void)notify;
 
@@ -445,13 +446,16 @@ void CallbackIsolatedAgnocastExecutor::remove_node(
   }
 }
 
-void CallbackIsolatedAgnocastExecutor::remove_node(rclcpp::Node::SharedPtr node_ptr, bool notify)
+void CallbackIsolatedAgnocastExecutor::remove_node(NodeArg node_ptr, bool notify)
 {
   remove_node(node_ptr->get_node_base_interface(), notify);
 }
 
 void CallbackIsolatedAgnocastExecutor::cancel()
 {
+  // Set the flag before clearing `spinning`. A spin() that misses the flag then sees `spinning`
+  // cleared.
+  cancel_requested_.store(true);
   spinning.store(false);
   std::lock_guard<std::mutex> guard{child_resources_mutex_};
   for (auto & weak_child_executor : weak_child_executors_) {

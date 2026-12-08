@@ -2,7 +2,9 @@
 #include "agnocast/agnocast_executor.hpp"
 #include "agnocast/agnocast_public_api.hpp"
 #include "rclcpp/rclcpp.hpp"
+#include "rclcpp/version.h"
 
+#include <atomic>
 #include <future>
 
 namespace agnocast
@@ -16,8 +18,26 @@ class CallbackIsolatedAgnocastExecutor : public rclcpp::Executor
 {
   RCLCPP_DISABLE_COPY(CallbackIsolatedAgnocastExecutor)
 
+public:
+  // rclcpp 31 takes the shared pointers of the Executor API by const reference.
+#if RCLCPP_VERSION_MAJOR >= 31
+  using CallbackGroupArg = const rclcpp::CallbackGroup::SharedPtr &;
+  using NodeBaseArg = const rclcpp::node_interfaces::NodeBaseInterface::SharedPtr &;
+  using NodeArg = const rclcpp::Node::SharedPtr &;
+#else
+  using CallbackGroupArg = rclcpp::CallbackGroup::SharedPtr;
+  using NodeBaseArg = rclcpp::node_interfaces::NodeBaseInterface::SharedPtr;
+  using NodeArg = rclcpp::Node::SharedPtr;
+#endif
+
+private:
   const int next_exec_timeout_ms_;
   const int monitor_polling_interval_ms_;
+
+  // cancel() sets this flag, so a cancel() that comes before spin() is not lost when spin() sets
+  // `spinning`. spin() clears the flag before `spinning` when it returns, so a cancel() after that
+  // point stops the next spin().
+  std::atomic_bool cancel_requested_{false};
 
   // Nodes associated with this AgnocastCallbackIsolatedExecutor, appended by add_node() and removed
   // by remove_node()
@@ -76,6 +96,8 @@ public:
   void spin() override;
 
   /// Request the executor to stop spinning. Causes the current or next spin() call to return.
+  /// On Humble, rclcpp::Executor::cancel() is not virtual, so a call through an rclcpp::Executor
+  /// pointer only stops a spin() that is already running.
   AGNOCAST_PUBLIC
   void cancel();
 
@@ -89,8 +111,7 @@ public:
   /// @param notify If true, wake the executor so it picks up the change immediately.
   AGNOCAST_PUBLIC
   void add_callback_group(
-    rclcpp::CallbackGroup::SharedPtr group_ptr,
-    rclcpp::node_interfaces::NodeBaseInterface::SharedPtr node_ptr, bool notify = true) override;
+    CallbackGroupArg group_ptr, NodeBaseArg node_ptr, bool notify = true) override;
 
   /// Return all callback groups known to this executor.
   /// @return Vector of weak pointers to callback groups.
@@ -112,34 +133,31 @@ public:
   /// @param group_ptr Callback group to remove.
   /// @param notify If true, wake the executor so it picks up the change immediately.
   AGNOCAST_PUBLIC
-  void remove_callback_group(
-    rclcpp::CallbackGroup::SharedPtr group_ptr, bool notify = true) override;
+  void remove_callback_group(CallbackGroupArg group_ptr, bool notify = true) override;
 
   /// Add a node to this executor.
   /// @param node_ptr Node to add.
   /// @param notify If true, wake the executor so it picks up the change immediately.
   AGNOCAST_PUBLIC
-  void add_node(
-    rclcpp::node_interfaces::NodeBaseInterface::SharedPtr node_ptr, bool notify = true) override;
+  void add_node(NodeBaseArg node_ptr, bool notify = true) override;
 
   /// Add a node to this executor.
   /// @param node_ptr Node to add.
   /// @param notify If true, wake the executor so it picks up the change immediately.
   AGNOCAST_PUBLIC
-  void add_node(rclcpp::Node::SharedPtr node_ptr, bool notify = true) override;
+  void add_node(NodeArg node_ptr, bool notify = true) override;
 
   /// Remove a node from this executor.
   /// @param node_ptr Node to remove.
   /// @param notify If true, wake the executor so it picks up the change immediately.
   AGNOCAST_PUBLIC
-  void remove_node(
-    rclcpp::node_interfaces::NodeBaseInterface::SharedPtr node_ptr, bool notify = true) override;
+  void remove_node(NodeBaseArg node_ptr, bool notify = true) override;
 
   /// Remove a node from this executor.
   /// @param node_ptr Node to remove.
   /// @param notify If true, wake the executor so it picks up the change immediately.
   AGNOCAST_PUBLIC
-  void remove_node(rclcpp::Node::SharedPtr node_ptr, bool notify = true) override;
+  void remove_node(NodeArg node_ptr, bool notify = true) override;
 };
 
 }  // namespace agnocast

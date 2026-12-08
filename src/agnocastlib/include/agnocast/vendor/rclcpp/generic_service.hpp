@@ -29,6 +29,7 @@
 
 #include <rcl/node.h>
 #include <rcl/service.h>
+#include <rclcpp/version.h>
 #include <rmw/types.h>
 
 #include <memory>
@@ -177,8 +178,15 @@ public:
   // --- rclcpp::ServiceBase overrides (driven by the executor) ---
   std::shared_ptr<void> create_request() override;
   std::shared_ptr<rmw_request_id_t> create_request_header() override;
+  // rclcpp 31 takes the shared pointers by const reference.
+#if RCLCPP_VERSION_MAJOR >= 31
+  void handle_request(
+    const std::shared_ptr<rmw_request_id_t> & request_header,
+    const std::shared_ptr<void> & request) override;
+#else
   void handle_request(
     std::shared_ptr<rmw_request_id_t> request_header, std::shared_ptr<void> request) override;
+#endif
 
   std::shared_ptr<void> create_response();
 
