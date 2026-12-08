@@ -28,7 +28,9 @@ void AgnocastOnlyMultiThreadedExecutor::spin()
     exit(EXIT_FAILURE);
   }
 
-  RCPPUTILS_SCOPE_EXIT(this->spinning_.store(false););
+  RCPPUTILS_SCOPE_EXIT(this->cancel_requested_.store(false); this->spinning_.store(false););
+
+  consume_shutdown_event();
 
   if (cancel_requested_.load()) {
     return;
