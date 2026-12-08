@@ -88,7 +88,7 @@ private:
   void request_shutdown();
 
   void on_signal();
-  std::string on_socket_request() const;
+  static std::string on_socket_request();
 
   void register_daemon_pubsub_request(const BridgeMsgDaemonPubSubPayload & req);
   void register_daemon_service_request(const BridgeMsgDaemonServicePayload & req);
