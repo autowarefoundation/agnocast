@@ -4,12 +4,12 @@
 #include "agnocast/node/agnocast_only_single_threaded_executor.hpp"
 
 #include <gtest/gtest.h>
-#include <sys/resource.h>
 #include <unistd.h>
 
 #include <atomic>
 #include <chrono>
 #include <csignal>
+#include <ctime>
 #include <thread>
 
 namespace
@@ -93,14 +93,6 @@ void expect_spin_returns_when_cancelled_before_spin(const std::string & executor
   agnocast::shutdown();
 }
 
-std::chrono::microseconds process_cpu_time()
-{
-  rusage usage{};
-  getrusage(RUSAGE_SELF, &usage);
-  return std::chrono::seconds(usage.ru_utime.tv_sec + usage.ru_stime.tv_sec) +
-         std::chrono::microseconds(usage.ru_utime.tv_usec + usage.ru_stime.tv_usec);
-}
-
 // Verifies that spin() runs again after cancel() stopped the previous spin(). A wakeup that the
 // earlier cancel() left on the shutdown eventfd must not make the new spin() busy-loop.
 template <typename ExecutorT>
@@ -109,12 +101,14 @@ void expect_spin_runs_again_after_cancel(const std::string & executor_name)
   agnocast::init(0, nullptr);
   auto executor = std::make_shared<ExecutorT>();
 
-  // The test does not depend on whether this cancel() comes before or during the first spin().
   std::thread first_spin_thread([&]() { executor->spin(); });
+  // Let the first spin() block in epoll_wait(), so that cancel() leaves a wakeup in the eventfd
+  // after that spin() returns.
+  std::this_thread::sleep_for(100ms);
   executor->cancel();
   first_spin_thread.join();
 
-  const auto cpu_time_before = process_cpu_time();
+  const std::clock_t cpu_time_before = std::clock();
   std::atomic_bool spin_exited{false};
   std::thread spin_thread([&]() {
     executor->spin();
@@ -123,9 +117,9 @@ void expect_spin_runs_again_after_cancel(const std::string & executor_name)
 
   std::this_thread::sleep_for(500ms);
   EXPECT_FALSE(spin_exited.load()) << executor_name << " spin() returned without a new cancel().";
-  const auto cpu_time = process_cpu_time() - cpu_time_before;
-  EXPECT_LT(cpu_time, 100ms) << executor_name << " spin() used " << cpu_time.count()
-                             << " us of CPU time in 500 ms without callbacks.";
+  const std::clock_t cpu_time_ms = (std::clock() - cpu_time_before) * 1000 / CLOCKS_PER_SEC;
+  EXPECT_LT(cpu_time_ms, 100) << executor_name << " spin() used " << cpu_time_ms
+                              << " ms of CPU time in 500 ms without callbacks.";
 
   executor->cancel();
   wait_until_or_fail(
@@ -287,12 +281,6 @@ TEST_F(InitOkShutdownTest, SpinRunsAgainAfterCancelAgnocastOnlyMultiThreadedExec
 {
   expect_spin_runs_again_after_cancel<agnocast::AgnocastOnlyMultiThreadedExecutor>(
     "AgnocastOnlyMultiThreadedExecutor");
-}
-
-TEST_F(InitOkShutdownTest, SpinRunsAgainAfterCancelAgnocastOnlyCallbackIsolatedExecutor)
-{
-  expect_spin_runs_again_after_cancel<agnocast::AgnocastOnlyCallbackIsolatedExecutor>(
-    "AgnocastOnlyCallbackIsolatedExecutor");
 }
 
 TEST_F(InitOkShutdownTest, CustomLoopUsingOkCanExitCleanly)

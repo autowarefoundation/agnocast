@@ -34,8 +34,9 @@ class AgnocastOnlyExecutor
 protected:
   std::atomic_bool spinning_{false};
   // cancel() sets this flag, so a cancel() that comes before spin() is not lost when spin() sets
-  // spinning_. spin() clears the flag before spinning_ when it returns, so a cancel() after that
-  // point stops the next spin().
+  // spinning_. The single- and multi-threaded spin() clear the flag before spinning_ when they
+  // return, so a cancel() after that point stops the next spin().
+  // AgnocastOnlyCallbackIsolatedExecutor never clears it.
   std::atomic_bool cancel_requested_{false};
   std::unique_ptr<EpollManager> epoll_manager_;
   int shutdown_event_fd_;

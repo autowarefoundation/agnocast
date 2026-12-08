@@ -142,12 +142,14 @@ void AgnocastOnlyExecutor::execute_agnocast_executable(AgnocastExecutable & agno
 
 void AgnocastOnlyExecutor::cancel()
 {
-  cancel_requested_.store(true);
-  spinning_.store(false);
+  // Write before the flag store. A spin() that returns on the flag then leaves the wakeup in the
+  // eventfd, and consume_shutdown_event() in the next spin() removes it. cancel() does not clear
+  // spinning_, so a cancel() that ends after its spin() returned cannot stop the next spin().
   uint64_t val = 1;
   if (write(shutdown_event_fd_, &val, sizeof(val)) == -1) {
     RCLCPP_WARN(logger, "Failed to write to shutdown eventfd: %s", strerror(errno));
   }
+  cancel_requested_.store(true);
 }
 
 // NOLINTNEXTLINE(readability-make-member-function-const): read() changes the eventfd state
