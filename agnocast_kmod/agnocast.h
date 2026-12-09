@@ -87,6 +87,40 @@ int agnocast_ioctl_remove_subscriber(
 int agnocast_ioctl_remove_publisher(
   const char * topic_name, const struct ipc_namespace * ipc_ns, topic_local_id_t publisher_id);
 
+// `handle_file` is consumed on success and left untouched on failure, so the
+// caller retains its reference only when this returns non-zero. `pid` must own
+// the publisher.
+int agnocast_ioctl_add_gpu_region(
+  const char * topic_name, const struct ipc_namespace * ipc_ns, const pid_t pid,
+  union ioctl_add_gpu_region_args * args, struct file * handle_file);
+
+// On success `*out_handle_file` holds a new reference for the caller to install
+// or release. Authorizes on `subscriber_id` belonging to `pid`.
+int agnocast_ioctl_get_gpu_region(
+  const char * topic_name, const struct ipc_namespace * ipc_ns, const pid_t pid,
+  const topic_local_id_t publisher_id, const topic_local_id_t subscriber_id,
+  const uint32_t wanted_region_id, union ioctl_get_gpu_region_args * ioctl_ret,
+  struct file ** out_handle_file);
+
+// Which of `region_ids` the module still holds, as a bitmap. Needs no
+// authorization: a region id names nothing a caller could not already have seen
+// in a message, and the answer is one bit.
+int agnocast_ioctl_gpu_region_exists(
+  const uint32_t * region_ids, const uint32_t region_num,
+  union ioctl_gpu_region_exists_args * ioctl_ret);
+
+// Drops the module's reference on one region of a publisher owned by `pid`. The
+// memory itself goes away once every importer has closed its own descriptor.
+int agnocast_ioctl_remove_gpu_region(
+  const char * topic_name, const struct ipc_namespace * ipc_ns, const pid_t pid,
+  const topic_local_id_t publisher_id, const uint32_t region_id);
+
+// Runs the same QoS-depth release a publish does, without publishing anything.
+// `pid` must own the publisher.
+int agnocast_ioctl_reclaim_msgs(
+  const char * topic_name, const struct ipc_namespace * ipc_ns, const pid_t pid,
+  const topic_local_id_t publisher_id, union ioctl_reclaim_msgs_args * ioctl_ret);
+
 int agnocast_ioctl_add_bridge(
   const char * topic_name, const pid_t pid, bool is_r2a, const struct ipc_namespace * ipc_ns,
   struct ioctl_add_bridge_args * ioctl_ret);
