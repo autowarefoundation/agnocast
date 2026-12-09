@@ -128,7 +128,7 @@ public:
   ///
   /// If this function returns true, the user should pass message contents when calling the
   /// publish_*_event() functions.
-  bool want_contents();
+  bool want_contents() const;
 };
 
 }  // namespace agnocast
@@ -157,7 +157,7 @@ public:
   void publish_response_received_event(
     const void * payload, int64_t seqno, const uint8_t (&client_gid)[RMW_GID_STORAGE_SIZE]);
 
-  bool want_contents();
+  bool want_contents() const;
 };
 
 }  // namespace agnocast

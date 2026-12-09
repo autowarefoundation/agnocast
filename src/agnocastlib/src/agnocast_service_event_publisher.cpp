@@ -264,7 +264,7 @@ void ServiceIntrospection::publish_response_received_event(
     ServiceEventInfo::RESPONSE_RECEIVED, payload, seqno, client_gid);
 }
 
-bool ServiceIntrospection::want_contents()
+bool ServiceIntrospection::want_contents() const
 {
   return event_pub_->introspection_state() == RCL_SERVICE_INTROSPECTION_CONTENTS;
 }
@@ -301,7 +301,7 @@ void ServiceIntrospection::publish_response_received_event(
 {
 }
 
-bool ServiceIntrospection::want_contents()
+bool ServiceIntrospection::want_contents() const
 {
   return false;
 }

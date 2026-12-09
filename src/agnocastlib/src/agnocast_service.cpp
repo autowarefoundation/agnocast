@@ -89,16 +89,10 @@ void GenericService::send_response(
   auto req_wrapper =
     GenericRequestWrapper(this->service_ts_bundle_.request_members, std::move(request));
 
-  typename TypeErasedPublisher::SharedPtr publisher;
-  try {
-    publisher = publisher_manager_.get_or_create_publisher_for(
-      node_, qos_, role_, req_wrapper.response_topic_name());
-  } catch (const std::exception & e) {
-    RCLCPP_ERROR(
-      this->get_logger(), "Dropping a request for service %s: response topic name %s: %s",
-      service_name_.c_str(), req_wrapper.response_topic_name().c_str(), e.what());
-    return;
-  }
+  // borrow_loaned_response() already created the publisher for this response topic, so this call
+  // only looks it up. Name resolution, the only step that can throw, happened there.
+  auto publisher = publisher_manager_.get_or_create_publisher_for(
+    node_, qos_, role_, req_wrapper.response_topic_name());
 
   send_response_impl(std::move(response), req_wrapper.seqno(), req_wrapper.client_gid(), publisher);
 }
