@@ -12,16 +12,14 @@ import launch_ros.actions
 import launch_testing
 import launch_testing.actions
 import launch_testing.asserts
+import rclpy
 import yaml
 from ament_index_python.packages import get_package_prefix
-
-import rclpy
-from agnocast_cie_config_msgs.srv import ReapplyConfig
 from rclpy.executors import SingleThreadedExecutor
 
-CONFIG_DIR = os.path.join(
-    tempfile.gettempdir(), 'agnocast_test_thread_configurator_multi_domain'
-)
+from agnocast_cie_config_msgs.srv import ReapplyConfig
+
+CONFIG_DIR = os.path.join(tempfile.gettempdir(), 'agnocast_test_thread_configurator_multi_domain')
 CONFIG_FILE = os.path.join(CONFIG_DIR, 'template.yaml')
 
 REAPPLY_SERVICE = '/thread_configurator_node/reapply_config'
@@ -45,25 +43,20 @@ def _run_prerun():
     os.makedirs(CONFIG_DIR)
 
     tc_prefix = get_package_prefix('agnocast_cie_thread_configurator')
-    prerun_exe = os.path.join(
-        tc_prefix, 'lib', 'agnocast_cie_thread_configurator', 'prerun_node'
-    )
+    prerun_exe = os.path.join(tc_prefix, 'lib', 'agnocast_cie_thread_configurator', 'prerun_node')
 
     e2e_prefix = get_package_prefix('agnocast_e2e_test')
-    publisher_exe = os.path.join(
-        e2e_prefix, 'lib', 'agnocast_e2e_test', 'test_cie_publisher'
-    )
+    publisher_exe = os.path.join(e2e_prefix, 'lib', 'agnocast_e2e_test', 'test_cie_publisher')
 
-    prerun_log = tempfile.NamedTemporaryFile(
-        mode='w', suffix='.log', delete=False
-    )
-    prerun_proc = subprocess.Popen(
-        [prerun_exe, '--ros-args', '-p', f'domains:=[{MAIN_DOMAIN}, {EXTRA_DOMAIN}]'],
-        cwd=CONFIG_DIR,
-        env=_env_with_domain(MAIN_DOMAIN),
-        stdout=prerun_log,
-        stderr=subprocess.STDOUT,
-    )
+    with tempfile.NamedTemporaryFile(mode='w', suffix='.log', delete=False) as prerun_log:
+        prerun_proc = subprocess.Popen(
+            [prerun_exe, '--ros-args', '-p', f'domains:=[{MAIN_DOMAIN}, {EXTRA_DOMAIN}]'],
+            cwd=CONFIG_DIR,
+            env=_env_with_domain(MAIN_DOMAIN),
+            stdout=prerun_log,
+            stderr=subprocess.STDOUT,
+        )
+        prerun_log_name = prerun_log.name
     publisher_procs = [
         subprocess.Popen(
             [publisher_exe],
@@ -83,19 +76,17 @@ def _run_prerun():
         prerun_proc.send_signal(signal.SIGINT)
         prerun_proc.wait(timeout=10)
     finally:
-        for proc in publisher_procs + [prerun_proc]:
+        for proc in [*publisher_procs, prerun_proc]:
             if proc.poll() is None:
                 proc.kill()
                 proc.wait()
 
-    prerun_log.close()
-    with open(prerun_log.name) as f:
+    with open(prerun_log_name) as f:
         prerun_output = f.read()
-    os.unlink(prerun_log.name)
+    os.unlink(prerun_log_name)
     if not os.path.exists(CONFIG_FILE):
         raise RuntimeError(
-            f'prerun_node failed to generate {CONFIG_FILE}.\n'
-            f'Output:\n{prerun_output}'
+            f'prerun_node failed to generate {CONFIG_FILE}.\nOutput:\n{prerun_output}'
         )
     with open(CONFIG_FILE) as f:
         domains = {e['domain_id'] for e in yaml.safe_load(f).get('callback_groups', [])}
@@ -151,24 +142,21 @@ def generate_test_description():
     ]
 
     return (
-        launch.LaunchDescription([
-            launch.actions.SetEnvironmentVariable(
-                'RCUTILS_LOGGING_BUFFERED_STREAM', '0'
-            ),
-
-            thread_configurator,
-
-            # Start the target apps after DDS discovery has time to settle.
-            launch.actions.TimerAction(
-                period=2.0,
-                actions=apps,
-            ),
-
-            launch.actions.TimerAction(
-                period=8.0,
-                actions=[launch_testing.actions.ReadyToTest()],
-            ),
-        ]),
+        launch.LaunchDescription(
+            [
+                launch.actions.SetEnvironmentVariable('RCUTILS_LOGGING_BUFFERED_STREAM', '0'),
+                thread_configurator,
+                # Start the target apps after DDS discovery has time to settle.
+                launch.actions.TimerAction(
+                    period=2.0,
+                    actions=apps,
+                ),
+                launch.actions.TimerAction(
+                    period=8.0,
+                    actions=[launch_testing.actions.ReadyToTest()],
+                ),
+            ]
+        ),
         {
             'thread_configurator': thread_configurator,
         },
@@ -176,7 +164,6 @@ def generate_test_description():
 
 
 class TestThreadConfiguratorMultiDomain(unittest.TestCase):
-
     def _wait_for_both_domains(self, proc_output, thread_configurator):
         for domain_id in (MAIN_DOMAIN, EXTRA_DOMAIN):
             proc_output.assertWaitFor(
@@ -186,7 +173,8 @@ class TestThreadConfiguratorMultiDomain(unittest.TestCase):
             )
 
     def test_configurator_receives_registration_from_both_domains(
-            self, proc_output, thread_configurator):
+        self, proc_output, thread_configurator
+    ):
         self._wait_for_both_domains(proc_output, thread_configurator)
 
     def test_reapply_applies_entries_of_both_domains(self, proc_output, thread_configurator):
@@ -208,11 +196,10 @@ class TestThreadConfiguratorMultiDomain(unittest.TestCase):
             response.success,
             f'reapply failed unexpectedly: error_message={response.error_message!r}',
         )
-        applied_domains = {
-            int(key.split(':', 1)[0]) for key in response.applied_callback_groups
-        }
+        applied_domains = {int(key.split(':', 1)[0]) for key in response.applied_callback_groups}
         self.assertEqual(
-            applied_domains, {MAIN_DOMAIN, EXTRA_DOMAIN},
+            applied_domains,
+            {MAIN_DOMAIN, EXTRA_DOMAIN},
             f'applied_callback_groups={list(response.applied_callback_groups)}',
         )
 
@@ -225,13 +212,10 @@ class TestThreadConfiguratorMultiDomain(unittest.TestCase):
 
 @launch_testing.post_shutdown_test()
 class TestThreadConfiguratorMultiDomainShutdown(unittest.TestCase):
-
     # SIGINT must end the thread of the extra domain too, or the node hangs
     # in the join and launch kills it with SIGKILL.
     def test_exit_codes(self, proc_info):
-        launch_testing.asserts.assertExitCodes(
-            proc_info, allowable_exit_codes=[0, -signal.SIGINT]
-        )
+        launch_testing.asserts.assertExitCodes(proc_info, allowable_exit_codes=[0, -signal.SIGINT])
 
     @classmethod
     def tearDownClass(cls):

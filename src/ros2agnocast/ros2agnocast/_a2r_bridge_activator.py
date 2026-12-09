@@ -2,7 +2,7 @@ import os
 import sys
 import threading
 import time
-from typing import Callable
+from collections.abc import Callable
 
 import rclpy
 from rclpy.executors import SingleThreadedExecutor
@@ -30,8 +30,8 @@ class A2rBridgeActivator:
             # ... record or otherwise consume Agnocast topics via ROS2 ...
     """
 
-    BRIDGE_CHECK_INTERVAL = 2.0   # seconds between diagnostic checks
-    BRIDGE_SPAWN_TIMEOUT = 5.0    # seconds to wait before warning about missing bridge
+    BRIDGE_CHECK_INTERVAL = 2.0  # seconds between diagnostic checks
+    BRIDGE_SPAWN_TIMEOUT = 5.0  # seconds to wait before warning about missing bridge
 
     def __init__(
         self,
@@ -46,15 +46,16 @@ class A2rBridgeActivator:
         self._thread = None
         self._gossip_sub = None
         self._timer = None
-        self._active_subs: dict = {}             # topic_name -> Subscription
-        self._awaiting_bridge_topics: dict = {}   # topic_name -> monotonic time, until confirmed or timed out
+        self._active_subs: dict = {}  # topic_name -> Subscription
+        # topic_name -> monotonic time, until confirmed or timed out
+        self._awaiting_bridge_topics: dict = {}
         self._log_level = log_level
 
     def start(self) -> None:
         """Initialize rclpy context, create node, subscribe to gossip, and start spin thread."""
         rclpy.init(context=self._ctx)
         self._node = rclpy.create_node(
-            '_ros2agnocast_a2r_activator_%d' % os.getpid(),
+            f'_ros2agnocast_a2r_activator_{os.getpid()}',
             context=self._ctx,
         )
         severity = getattr(LoggingSeverity, self._log_level.upper(), LoggingSeverity.INFO)
@@ -81,7 +82,8 @@ class A2rBridgeActivator:
         except Exception as e:
             if rclpy.ok(context=self._ctx):
                 self._node.get_logger().error(
-                    f'A2rBridgeActivator spin thread exited with error: {e}')
+                    f'A2rBridgeActivator spin thread exited with error: {e}'
+                )
         finally:
             executor.remove_node(self._node)
             try:
@@ -100,8 +102,8 @@ class A2rBridgeActivator:
                     continue
             except Exception as e:
                 self._node.get_logger().warning(
-                    "should_activate raised an exception for topic '%s' (%s): %s; activating anyway"
-                    % (topic.topic_name, topic.type_name, e)
+                    f"should_activate raised an exception for topic '{topic.topic_name}' "
+                    f'({topic.type_name}): {e}; activating anyway'
                 )
             if topic.publishers and topic.topic_name not in self._active_subs:
                 self._spawn_subscription(topic.topic_name, topic.type_name)
@@ -114,7 +116,7 @@ class A2rBridgeActivator:
         sub = create_dummy_subscription(self._node, topic_name, msg_type)
         self._active_subs[topic_name] = sub
         self._awaiting_bridge_topics[topic_name] = time.monotonic()
-        self._node.get_logger().debug("A2R bridge requested: '%s' (%s)" % (topic_name, type_name))
+        self._node.get_logger().debug(f"A2R bridge requested: '{topic_name}' ({type_name})")
 
     def _check_bridges(self) -> None:
         """Timer callback: warn if A2R bridge publishers have not appeared within the timeout."""
@@ -125,9 +127,8 @@ class A2rBridgeActivator:
                 to_remove.append(topic_name)
             elif now - created_at >= self.BRIDGE_SPAWN_TIMEOUT:
                 self._node.get_logger().warning(
-                    "A2R bridge has not been created for topic '%s' "
-                    "(%d seconds elapsed since subscription was created)"
-                    % (topic_name, int(now - created_at))
+                    f"A2R bridge has not been created for topic '{topic_name}' "
+                    f'({int(now - created_at)} seconds elapsed since subscription was created)'
                 )
                 to_remove.append(topic_name)
 
@@ -141,7 +142,8 @@ class A2rBridgeActivator:
             self._thread.join(timeout=5.0)
             if self._thread.is_alive():
                 print(
-                    '[WARN] [ros2agnocast]: A2rBridgeActivator spin thread did not stop within 5 seconds',
+                    '[WARN] [ros2agnocast]: A2rBridgeActivator spin thread did not stop within 5 '
+                    'seconds',
                     file=sys.stderr,
                 )
 

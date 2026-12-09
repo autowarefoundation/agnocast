@@ -45,9 +45,9 @@ from ros2cli.node.strategy import NodeStrategy
 from ros2cli.verb import VerbExtension
 
 from ros2agnocast.discovery import (
+    GOSSIP_TOPIC,
     add_gossip_timeout_arg,
     collect_announcements,
-    GOSSIP_TOPIC,
     warn_if_gossip_timeout_overridden,
 )
 
@@ -122,7 +122,8 @@ def _check_gossip(my_ns_inode, timeout_sec):
     if snapshots:
         return False, (
             f'no snapshot from this namespace within {timeout_sec}s '
-            f'({len(snapshots)} from other namespace(s))')
+            f'({len(snapshots)} from other namespace(s))'
+        )
 
     return False, f'no snapshot on {GOSSIP_TOPIC} within {timeout_sec}s'
 
@@ -147,7 +148,7 @@ def _describe_type_registry(my_ns_inode) -> str:
         if not name.endswith('.txt'):
             continue
 
-        pid_str = name[:-len('.txt')]
+        pid_str = name[: -len('.txt')]
         if not pid_str.isdigit():
             continue
 
@@ -171,9 +172,12 @@ class DiscoveryDaemonStatusVerb(VerbExtension):
     def add_arguments(self, parser, cli_name):
         add_gossip_timeout_arg(parser)
         parser.add_argument(
-            '-v', '--verbose', action='store_true',
+            '-v',
+            '--verbose',
+            action='store_true',
             help='also print the IPC namespace inode, each internal check, and '
-                 'the type_registry info line (none affect the exit code)')
+            'the type_registry info line (none affect the exit code)',
+        )
 
     def main(self, *, args):
         warn_if_gossip_timeout_overridden(args)

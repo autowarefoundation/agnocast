@@ -1,6 +1,6 @@
-"""Read agnocastlib's per-process tmpfs type announcements.
+r"""Read agnocastlib's per-process tmpfs type announcements.
 
-Each Agnocast process appends `<topic>\\t<type>\\t<role>\\t<node>\\n` lines to
+Each Agnocast process appends `<topic>\t<type>\t<role>\t<node>\n` lines to
 ``/dev/shm/agnocast_type_registry/<ipc_ns_inode>/<pid>.txt`` on each
 ``Publisher<T>`` / ``Subscription<T>`` construction (see
 ``agnocastlib::internal::TypeRegistryWriter``). The daemon walks the per-NS
@@ -11,7 +11,7 @@ publication can carry both pieces of information.
 
 Forward-compatibility rules (parser contract):
 
-* Lines must terminate in ``\\n``. A trailing unterminated tail (writer
+* Lines must terminate in ``\n``. A trailing unterminated tail (writer
   died mid-write) is silently dropped.
 * Each line is tab-split. The first four fields are required —
   ``topic``, ``type``, ``role``, ``node_name`` — and any extra fields
@@ -24,7 +24,7 @@ Forward-compatibility rules (parser contract):
 
 import os
 from dataclasses import dataclass
-from typing import Dict, Optional, Tuple
+
 
 def _default_base_dir() -> str:
     """Return the tmpfs root the writer agreed on.
@@ -49,7 +49,7 @@ class RegistryEntry:
 
 # Match key (topic_name, role, node_name) -> (pid, type_name).
 # role is "pub" or "sub".
-RegistryTable = Dict[Tuple[str, str, str], RegistryEntry]
+RegistryTable = dict[tuple[str, str, str], RegistryEntry]
 
 
 class TypeRegistryReader:
@@ -97,7 +97,7 @@ class TypeRegistryReader:
             if not entry.is_file() or not entry.name.endswith('.txt'):
                 continue
             try:
-                pid = int(entry.name[:-len('.txt')])
+                pid = int(entry.name[: -len('.txt')])
             except ValueError:
                 # Unexpected filename; skip silently.
                 continue
@@ -126,7 +126,8 @@ class TypeRegistryReader:
                 if path not in self._warned_malformed_files and self._logger is not None:
                     self._logger.warning(
                         f'type_registry: malformed line in {path}: '
-                        f'expected at least 4 tab-separated fields, got {len(fields)}')
+                        f'expected at least 4 tab-separated fields, got {len(fields)}'
+                    )
                     self._warned_malformed_files.add(path)
                 continue
             topic, type_name, role, node_name = fields[0], fields[1], fields[2], fields[3]
@@ -149,14 +150,16 @@ class TypeRegistryReader:
             return
         except PermissionError as exc:
             if self._logger is not None:
-                self._logger.warning(f'type_registry: cannot list {self._ns_dir} for cleanup: {exc}')
+                self._logger.warning(
+                    f'type_registry: cannot list {self._ns_dir} for cleanup: {exc}'
+                )
             return
 
         for entry in entries:
             if not entry.is_file() or not entry.name.endswith('.txt'):
                 continue
             try:
-                pid = int(entry.name[:-len('.txt')])
+                pid = int(entry.name[: -len('.txt')])
             except ValueError:
                 continue
             if os.path.exists(f'/proc/{pid}'):
@@ -168,10 +171,9 @@ class TypeRegistryReader:
             except PermissionError as exc:
                 if self._logger is not None:
                     self._logger.warning(
-                        f'type_registry: failed to unlink stale {entry.path}: {exc}')
+                        f'type_registry: failed to unlink stale {entry.path}: {exc}'
+                    )
 
-    def lookup(
-        self, topic_name: str, role: str, node_name: str
-    ) -> Optional[RegistryEntry]:
+    def lookup(self, topic_name: str, role: str, node_name: str) -> RegistryEntry | None:
         """Return ``(pid, type_name)`` for the matching endpoint or ``None``."""
         return self._table.get((topic_name, role, node_name))

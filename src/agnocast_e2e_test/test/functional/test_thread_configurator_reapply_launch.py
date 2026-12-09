@@ -12,15 +12,13 @@ import launch_ros.actions
 import launch_testing
 import launch_testing.actions
 import launch_testing.asserts
+import rclpy
 import yaml
 from ament_index_python.packages import get_package_prefix
 
-import rclpy
 from agnocast_cie_config_msgs.srv import ReapplyConfig
 
-CONFIG_DIR = os.path.join(
-    tempfile.gettempdir(), 'agnocast_test_thread_configurator_reapply'
-)
+CONFIG_DIR = os.path.join(tempfile.gettempdir(), 'agnocast_test_thread_configurator_reapply')
 CONFIG_FILE = os.path.join(CONFIG_DIR, 'template.yaml')
 
 REAPPLY_SERVICE = '/thread_configurator_node/reapply_config'
@@ -33,24 +31,19 @@ def _run_prerun():
     os.makedirs(CONFIG_DIR)
 
     tc_prefix = get_package_prefix('agnocast_cie_thread_configurator')
-    prerun_exe = os.path.join(
-        tc_prefix, 'lib', 'agnocast_cie_thread_configurator', 'prerun_node'
-    )
+    prerun_exe = os.path.join(tc_prefix, 'lib', 'agnocast_cie_thread_configurator', 'prerun_node')
 
     e2e_prefix = get_package_prefix('agnocast_e2e_test')
-    publisher_exe = os.path.join(
-        e2e_prefix, 'lib', 'agnocast_e2e_test', 'test_cie_publisher'
-    )
+    publisher_exe = os.path.join(e2e_prefix, 'lib', 'agnocast_e2e_test', 'test_cie_publisher')
 
-    prerun_log = tempfile.NamedTemporaryFile(
-        mode='w', suffix='.log', delete=False
-    )
-    prerun_proc = subprocess.Popen(
-        [prerun_exe],
-        cwd=CONFIG_DIR,
-        stdout=prerun_log,
-        stderr=subprocess.STDOUT,
-    )
+    with tempfile.NamedTemporaryFile(mode='w', suffix='.log', delete=False) as prerun_log:
+        prerun_proc = subprocess.Popen(
+            [prerun_exe],
+            cwd=CONFIG_DIR,
+            stdout=prerun_log,
+            stderr=subprocess.STDOUT,
+        )
+        prerun_log_name = prerun_log.name
     publisher_proc = subprocess.Popen(
         [publisher_exe],
         stdout=subprocess.DEVNULL,
@@ -70,16 +63,14 @@ def _run_prerun():
                 proc.kill()
                 proc.wait()
 
-    prerun_log.close()
     if not os.path.exists(CONFIG_FILE):
-        with open(prerun_log.name) as f:
+        with open(prerun_log_name) as f:
             prerun_output = f.read()
-        os.unlink(prerun_log.name)
+        os.unlink(prerun_log_name)
         raise RuntimeError(
-            f'prerun_node failed to generate {CONFIG_FILE}.\n'
-            f'Output:\n{prerun_output}'
+            f'prerun_node failed to generate {CONFIG_FILE}.\nOutput:\n{prerun_output}'
         )
-    os.unlink(prerun_log.name)
+    os.unlink(prerun_log_name)
 
 
 def _read_config():
@@ -95,7 +86,8 @@ def _write_config(cfg):
 def _read_irq_affinity_cpus(irq):
     """Live /proc/irq/<N>/smp_affinity_list as a CPU set, mirroring the node's
     parse_manageable_cpu_list (CPUs at or above the configured count dropped).
-    None when unreadable."""
+    None when unreadable.
+    """
     try:
         with open(f'/proc/irq/{irq}/smp_affinity_list') as f:
             raw = f.read().strip()
@@ -144,9 +136,7 @@ def _snapshot_original_config():
 
 def _restore_original_config():
     if _ORIGINAL_CONFIG_BYTES is None:
-        raise RuntimeError(
-            '_restore_original_config called before _snapshot_original_config'
-        )
+        raise RuntimeError('_restore_original_config called before _snapshot_original_config')
     with open(CONFIG_FILE, 'wb') as f:
         f.write(_ORIGINAL_CONFIG_BYTES)
 
@@ -170,24 +160,21 @@ def generate_test_description():
     )
 
     return (
-        launch.LaunchDescription([
-            launch.actions.SetEnvironmentVariable(
-                'RCUTILS_LOGGING_BUFFERED_STREAM', '0'
-            ),
-
-            thread_configurator,
-
-            # Start the target app after DDS discovery has time to settle.
-            launch.actions.TimerAction(
-                period=2.0,
-                actions=[test_app],
-            ),
-
-            launch.actions.TimerAction(
-                period=8.0,
-                actions=[launch_testing.actions.ReadyToTest()],
-            ),
-        ]),
+        launch.LaunchDescription(
+            [
+                launch.actions.SetEnvironmentVariable('RCUTILS_LOGGING_BUFFERED_STREAM', '0'),
+                thread_configurator,
+                # Start the target app after DDS discovery has time to settle.
+                launch.actions.TimerAction(
+                    period=2.0,
+                    actions=[test_app],
+                ),
+                launch.actions.TimerAction(
+                    period=8.0,
+                    actions=[launch_testing.actions.ReadyToTest()],
+                ),
+            ]
+        ),
         {
             'thread_configurator': thread_configurator,
             'test_app': test_app,
@@ -220,7 +207,8 @@ class TestThreadConfiguratorReapply(unittest.TestCase):
 
         cfg = _read_config()
         self.assertGreater(
-            len(cfg.get('callback_groups', [])), 0,
+            len(cfg.get('callback_groups', [])),
+            0,
             'prerun must produce at least one callback_group',
         )
         first = cfg['callback_groups'][0]
@@ -248,9 +236,10 @@ class TestThreadConfiguratorReapply(unittest.TestCase):
             len(cfg['callback_groups']),
             'reapply must visit every callback_group entry exactly once',
         )
-        first_key = f"{first['domain_id']}:{first['id']}"
+        first_key = f'{first["domain_id"]}:{first["id"]}'
         self.assertIn(
-            first_key, list(response.applied_callback_groups),
+            first_key,
+            list(response.applied_callback_groups),
             'modified callback_group must appear in applied_callback_groups',
         )
 
@@ -283,7 +272,7 @@ class TestThreadConfiguratorReapply(unittest.TestCase):
             response.success,
             f'reapply rejected unexpectedly: error_message={response.error_message!r}',
         )
-        added_key = f"{added_entry['domain_id']}:{added_entry['id']}"
+        added_key = f'{added_entry["domain_id"]}:{added_entry["id"]}'
         self.assertIn(added_key, list(response.skipped_callback_groups))
 
     # 'zz_' prefix forces alphabetical-last execution: removing the cb-group
@@ -298,7 +287,8 @@ class TestThreadConfiguratorReapply(unittest.TestCase):
 
         cfg = _read_config()
         self.assertGreater(
-            len(cfg.get('callback_groups', [])), 0,
+            len(cfg.get('callback_groups', [])),
+            0,
             'prerun must produce at least one callback_group',
         )
         removed = cfg['callback_groups'].pop(0)
@@ -309,7 +299,7 @@ class TestThreadConfiguratorReapply(unittest.TestCase):
             response.success,
             f'reapply rejected unexpectedly: error_message={response.error_message!r}',
         )
-        removed_key = f"{removed.get('domain_id', 0)}:{removed['id']}"
+        removed_key = f'{removed.get("domain_id", 0)}:{removed["id"]}'
         for arr in (
             response.applied_callback_groups,
             response.skipped_callback_groups,
@@ -326,13 +316,9 @@ class TestThreadConfiguratorReapply(unittest.TestCase):
 
         cfg = _read_config()
         nrts = cfg.get('non_ros_threads', []) or []
-        target = next(
-            (e for e in nrts if e.get('name') == 'test_non_ros_worker'), None
-        )
+        target = next((e for e in nrts if e.get('name') == 'test_non_ros_worker'), None)
         if target is None:
-            self.skipTest(
-                'prerun did not produce test_non_ros_worker non_ros_thread entry'
-            )
+            self.skipTest('prerun did not produce test_non_ros_worker non_ros_thread entry')
         target['policy'] = 'SCHED_OTHER'
         target['nice'] = 10
         target.setdefault('affinity', [])
@@ -344,12 +330,12 @@ class TestThreadConfiguratorReapply(unittest.TestCase):
             f'reapply failed unexpectedly: error_message={response.error_message!r}',
         )
         self.assertIn(
-            'test_non_ros_worker', list(response.applied_non_ros_threads),
+            'test_non_ros_worker',
+            list(response.applied_non_ros_threads),
             'modified non_ros_thread must appear in applied_non_ros_threads',
         )
 
-    def test_reapply_wildcard_without_instances_is_skipped(
-            self, proc_output, thread_configurator):
+    def test_reapply_wildcard_without_instances_is_skipped(self, proc_output, thread_configurator):
         proc_output.assertWaitFor(
             'Received CallbackGroupInfo',
             timeout=20.0,
@@ -372,7 +358,7 @@ class TestThreadConfiguratorReapply(unittest.TestCase):
             response.success,
             f'reapply rejected unexpectedly: error_message={response.error_message!r}',
         )
-        pattern_key = f"{added_entry['domain_id']}:{added_entry['id']}"
+        pattern_key = f'{added_entry["domain_id"]}:{added_entry["id"]}'
         self.assertIn(pattern_key, list(response.skipped_callback_groups))
         for arr in (
             response.applied_callback_groups,
@@ -398,7 +384,8 @@ class TestThreadConfiguratorReapply(unittest.TestCase):
         self.assertIn('Unknown scheduling policy', response.error_message)
 
     def test_template_contains_kernel_threads_and_irqs_sections(
-            self, proc_output, thread_configurator):
+        self, proc_output, thread_configurator
+    ):
         cfg = _read_config()
         self.assertIn('kernel_threads', cfg)
         self.assertIn('irqs', cfg)
@@ -431,7 +418,8 @@ class TestThreadConfiguratorReapply(unittest.TestCase):
         )
 
     def test_reapply_reports_unknown_kernel_thread_as_skipped(
-            self, proc_output, thread_configurator):
+        self, proc_output, thread_configurator
+    ):
         proc_output.assertWaitFor(
             'Received CallbackGroupInfo',
             timeout=20.0,
@@ -462,8 +450,7 @@ class TestThreadConfiguratorReapply(unittest.TestCase):
             for key in list(arr):
                 self.assertFalse(key.startswith('fictitious_kthread:'))
 
-    def test_reapply_reports_in_sync_irq_as_applied(
-            self, proc_output, thread_configurator):
+    def test_reapply_reports_in_sync_irq_as_applied(self, proc_output, thread_configurator):
         proc_output.assertWaitFor(
             'Received CallbackGroupInfo',
             timeout=20.0,
@@ -472,8 +459,7 @@ class TestThreadConfiguratorReapply(unittest.TestCase):
 
         cfg = _read_config()
         target = next(
-            (e for e in (cfg.get('irqs') or [])
-             if isinstance(e.get('affinity'), list)),
+            (e for e in (cfg.get('irqs') or []) if isinstance(e.get('affinity'), list)),
             None,
         )
         if target is None:
@@ -496,7 +482,8 @@ class TestThreadConfiguratorReapply(unittest.TestCase):
         applied = list(response.applied_irqs)
         failed = list(response.failed_irqs)
         self.assertEqual(
-            applied.count(key) + failed.count(key), 1,
+            applied.count(key) + failed.count(key),
+            1,
             'each managed IRQ must be reported exactly once',
         )
         if before != after:
@@ -512,11 +499,8 @@ class TestThreadConfiguratorReapply(unittest.TestCase):
 
 @launch_testing.post_shutdown_test()
 class TestThreadConfiguratorReapplyShutdown(unittest.TestCase):
-
     def test_exit_codes(self, proc_info):
-        launch_testing.asserts.assertExitCodes(
-            proc_info, allowable_exit_codes=[0, -signal.SIGINT]
-        )
+        launch_testing.asserts.assertExitCodes(proc_info, allowable_exit_codes=[0, -signal.SIGINT])
 
     @classmethod
     def tearDownClass(cls):
