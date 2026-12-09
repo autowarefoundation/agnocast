@@ -37,6 +37,8 @@ void AgnocastOnlyCallbackIsolatedExecutor::spin()
     exit(EXIT_FAILURE);
   }
 
+  // cancel_requested_ stays set, so this executor is one-shot. Each spin() creates new child
+  // executors, and they skip the entities whose need_epoll_update an earlier child cleared.
   RCPPUTILS_SCOPE_EXIT(this->spinning_.store(false););
 
   if (cancel_requested_.load()) {
