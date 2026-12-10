@@ -11,15 +11,14 @@ from types import SimpleNamespace
 from unittest.mock import MagicMock
 
 import pytest
-
 from rclpy.executors import ExternalShutdownException
 
 from ros2agnocast_discovery_agent import domain_bridge_config
 from ros2agnocast_discovery_agent.agent import (
-    DiscoveryAgent,
     EXIT_WHEN_IDLE_ENV,
     EXIT_WHEN_IDLE_FLAG,
     NODE_NAME_BUFFER_SIZE,
+    DiscoveryAgent,
     TopicInfoRet,
     _exit_when_idle_enabled,
     _ioctl_to_endpoint,
@@ -28,17 +27,29 @@ from ros2agnocast_discovery_agent.agent import (
     read_local_topics,
 )
 from ros2agnocast_discovery_agent.bridge_decider import (
-    BridgeRequest,
     DIRECTION_AGNOCAST_TO_ROS2,
+    BridgeRequest,
 )
 from ros2agnocast_discovery_agent.domain_bridge_config import CONFIG_ENV
 from ros2agnocast_discovery_msgs.msg import AgnocastDaemonState
 
 
-def _make_info(node_name: str, qos_depth: int = 10,
-               qos_is_transient_local: bool = False,
-               qos_is_reliable: bool = True,
-               is_bridge: bool = False) -> TopicInfoRet:
+def _make_mock_logger() -> MagicMock:
+    """Mock only the logger methods that the agent calls.
+
+    rclpy in ROS 2 Lyrical has no ``warn()``. With this spec, a ``warn()`` call raises
+    AttributeError on every distro.
+    """
+    return MagicMock(spec=['debug', 'info', 'warning', 'error'])
+
+
+def _make_info(
+    node_name: str,
+    qos_depth: int = 10,
+    qos_is_transient_local: bool = False,
+    qos_is_reliable: bool = True,
+    is_bridge: bool = False,
+) -> TopicInfoRet:
     info = TopicInfoRet()
     encoded = node_name.encode('utf-8')
     info.node_name = encoded + b'\x00' * (NODE_NAME_BUFFER_SIZE - len(encoded))
@@ -105,7 +116,8 @@ def _make_mock_lib(topic_to_endpoints: dict, topic_domains: dict | None = None) 
         name_storage.append(buf)
 
     char_pp = (ctypes.POINTER(ctypes.c_char) * len(name_storage))(
-        *(ctypes.cast(b, ctypes.POINTER(ctypes.c_char)) for b in name_storage))
+        *(ctypes.cast(b, ctypes.POINTER(ctypes.c_char)) for b in name_storage)
+    )
 
     # Keep the domain arrays alive for the duration of the call (the wrapper would
     # own this memory; here the mock does).
@@ -114,7 +126,8 @@ def _make_mock_lib(topic_to_endpoints: dict, topic_domains: dict | None = None) 
     def get_topics(count_ptr, domain_ids_out):
         count_ptr._obj.value = len(topic_names)
         arr = (ctypes.c_uint32 * len(topic_names))(
-            *(topic_domains.get(name, 0) for name in topic_names))
+            *(topic_domains.get(name, 0) for name in topic_names)
+        )
         domain_storage.append(arr)
         domain_ids_out[0] = ctypes.cast(arr, ctypes.POINTER(ctypes.c_uint32))
         return char_pp
@@ -132,6 +145,7 @@ def _make_mock_lib(topic_to_endpoints: dict, topic_domains: dict | None = None) 
                 return ctypes.POINTER(TopicInfoRet)()
             arr = (TopicInfoRet * len(infos))(*infos)
             return ctypes.cast(arr, ctypes.POINTER(TopicInfoRet))
+
         return getter
 
     lib.get_agnocast_pub_nodes = MagicMock(side_effect=make_endpoints_getter('pub'))
@@ -145,12 +159,14 @@ def test_read_local_topics_combines_pub_and_sub():
     pub_info = _make_info('/talker_node', qos_depth=3)
     sub_info = _make_info('/listener_node', qos_depth=5)
 
-    lib = _make_mock_lib({
-        '/chatter': {
-            'pub': [pub_info],
-            'sub': [sub_info],
-        },
-    })
+    lib = _make_mock_lib(
+        {
+            '/chatter': {
+                'pub': [pub_info],
+                'sub': [sub_info],
+            },
+        }
+    )
 
     topics = read_local_topics(lib)
     assert len(topics) == 1
@@ -170,8 +186,8 @@ def test_read_local_topics_stamps_domain_id():
     """The real domain_id from the ioctl is stamped onto the gossip topic."""
     pub_info = _make_info('/talker_node')
     lib = _make_mock_lib(
-        {'/chatter': {'pub': [pub_info], 'sub': []}},
-        topic_domains={'/chatter': 7})
+        {'/chatter': {'pub': [pub_info], 'sub': []}}, topic_domains={'/chatter': 7}
+    )
 
     topics = read_local_topics(lib)
     assert len(topics) == 1
@@ -188,7 +204,8 @@ def test_read_local_topics_filters_by_own_domain():
             '/chatter': {'pub': [_make_info('/talker_d1')], 'sub': []},
             '/mrm': {'pub': [_make_info('/talker_d3')], 'sub': []},
         },
-        topic_domains={'/chatter': 1, '/mrm': 3})
+        topic_domains={'/chatter': 1, '/mrm': 3},
+    )
 
     topics = read_local_topics(lib, own_domain_id=1)
     assert [t.topic_name for t in topics] == ['/chatter']
@@ -246,9 +263,11 @@ def test_read_local_topics_returns_empty_when_no_topics():
 
 def test_read_local_topics_handles_topic_without_subscribers():
     pub_info = _make_info('/orphan_pub_node')
-    lib = _make_mock_lib({
-        '/orphan_topic': {'pub': [pub_info], 'sub': []},
-    })
+    lib = _make_mock_lib(
+        {
+            '/orphan_topic': {'pub': [pub_info], 'sub': []},
+        }
+    )
     topics = read_local_topics(lib)
     assert len(topics) == 1
     assert topics[0].topic_name == '/orphan_topic'
@@ -263,6 +282,7 @@ def test_read_host_uuid_returns_uuid_string():
     # Either a valid UUID from /proc/sys/kernel/random/boot_id or a random
     # fallback; both should parse as UUIDs.
     import uuid
+
     uuid.UUID(host_uuid)
 
 
@@ -273,20 +293,21 @@ def test_read_host_uuid_returns_uuid_string():
 
 def test_read_ros_domain_id_parses_env(monkeypatch):
     from ros2agnocast_discovery_agent.agent import _read_ros_domain_id
+
     monkeypatch.delenv('ROS_DOMAIN_ID', raising=False)
     assert _read_ros_domain_id() == 0
     monkeypatch.setenv('ROS_DOMAIN_ID', '7')
     assert _read_ros_domain_id() == 7
-    monkeypatch.setenv('ROS_DOMAIN_ID', '')   # unset-equivalent -> default 0
+    monkeypatch.setenv('ROS_DOMAIN_ID', '')  # unset-equivalent -> default 0
     assert _read_ros_domain_id() == 0
     monkeypatch.setenv('ROS_DOMAIN_ID', 'abc')  # unparsable -> default 0
     assert _read_ros_domain_id() == 0
     monkeypatch.setenv('ROS_DOMAIN_ID', '-5')  # negative would wrap in uint32 -> default 0
     assert _read_ros_domain_id() == 0
-    monkeypatch.setenv('ROS_DOMAIN_ID', str(2 ** 32))  # above uint32 max -> default 0
+    monkeypatch.setenv('ROS_DOMAIN_ID', str(2**32))  # above uint32 max -> default 0
     assert _read_ros_domain_id() == 0
-    monkeypatch.setenv('ROS_DOMAIN_ID', str(2 ** 32 - 1))  # uint32 max -> accepted as-is
-    assert _read_ros_domain_id() == 2 ** 32 - 1
+    monkeypatch.setenv('ROS_DOMAIN_ID', str(2**32 - 1))  # uint32 max -> accepted as-is
+    assert _read_ros_domain_id() == 2**32 - 1
 
 
 class _FakeSingletonLib:
@@ -309,6 +330,7 @@ def test_main_exits_cleanly_when_claim_is_lost(monkeypatch):
     so main must return 0 without spinning.
     """
     from ros2agnocast_discovery_agent import agent
+
     fake = _FakeSingletonLib(register_ret=1)
     monkeypatch.setattr(agent, '_load_ioctl_wrapper', lambda: fake)
 
@@ -324,6 +346,7 @@ def test_main_exits_cleanly_when_claim_is_lost(monkeypatch):
 def test_main_returns_error_when_claim_ioctl_fails(monkeypatch):
     """A register ioctl error (-1) propagates as a non-zero exit, not a silent 0."""
     from ros2agnocast_discovery_agent import agent
+
     fake = _FakeSingletonLib(register_ret=-1)
     monkeypatch.setattr(agent, '_load_ioctl_wrapper', lambda: fake)
     assert agent.main(argv=[]) == 1
@@ -332,6 +355,7 @@ def test_main_returns_error_when_claim_ioctl_fails(monkeypatch):
 def test_main_deprecated_alias_warns_and_delegates(monkeypatch, capsys):
     """The old `discovery_agent` name still runs the agent, but says it is deprecated."""
     from ros2agnocast_discovery_agent import agent
+
     fake = _FakeSingletonLib(register_ret=-1)
     monkeypatch.setattr(agent, '_load_ioctl_wrapper', lambda: fake)
     assert agent.main_deprecated_alias(argv=[]) == 1
@@ -344,6 +368,7 @@ def test_main_returns_error_when_wrapper_unavailable(monkeypatch):
 
     def _raise_oserror():
         raise OSError('libagnocast_ioctl_wrapper.so: cannot open shared object file')
+
     monkeypatch.setattr(agent, '_load_ioctl_wrapper', _raise_oserror)
     assert agent.main(argv=[]) == 1
 
@@ -357,8 +382,7 @@ def _idle_gate_self(should_exit_ret, commit_ret):
     lib = MagicMock()
     lib.agnocast_discovery_agent_should_exit.return_value = should_exit_ret
     lib.agnocast_discovery_agent_commit_exit.return_value = commit_ret
-    return SimpleNamespace(
-        _lib=lib, _domain_id=0, _ipc_ns_inode=1, get_logger=lambda: MagicMock())
+    return SimpleNamespace(_lib=lib, _domain_id=0, _ipc_ns_inode=1, get_logger=_make_mock_logger)
 
 
 def test_idle_exit_commits_then_exits_when_domain_stays_empty():
@@ -392,15 +416,20 @@ def test_idle_exit_never_commits_on_query_error():
 def test_dispatch_issues_domain_rule_bridges_without_any_remote_agent(monkeypatch):
     """The cross-domain path has no gossip peer, so it must not be gated on one."""
     from ros2agnocast_discovery_agent import bridge_decider as bd
+
     forced = BridgeRequest('/x', 'T', DIRECTION_AGNOCAST_TO_ROS2, 10, False, True, domain_id=1)
-    monkeypatch.setattr(
-        bd, 'decide_domain_rule_bridges', lambda state, rules, **kw: [forced])
+    monkeypatch.setattr(bd, 'decide_domain_rule_bridges', lambda state, rules, **kw: [forced])
     sent = []
     monkeypatch.setattr(bd, 'dispatch_requests', lambda reqs, ns, logger=None: sent.extend(reqs))
 
     fake_self = SimpleNamespace(
-        _remote_states={}, _domain_rules=[('/x', '/x', 1, 2)], _ipc_ns_inode=7,
-        _unforced_reasons={}, _domain_id=1, get_logger=lambda: MagicMock())
+        _remote_states={},
+        _domain_rules=[('/x', '/x', 1, 2)],
+        _ipc_ns_inode=7,
+        _unforced_reasons={},
+        _domain_id=1,
+        get_logger=_make_mock_logger,
+    )
     DiscoveryAgent._dispatch_bridge_requests(fake_self, AgnocastDaemonState())
 
     assert sent == [forced]
@@ -409,16 +438,22 @@ def test_dispatch_issues_domain_rule_bridges_without_any_remote_agent(monkeypatc
 def test_dispatch_passes_the_loaded_rules_through_to_the_decider(monkeypatch):
     """The rules read from the config must reach the decider, not an empty list."""
     from ros2agnocast_discovery_agent import bridge_decider as bd
+
     seen = []
     monkeypatch.setattr(
-        bd, 'decide_domain_rule_bridges',
-        lambda state, rules, **kw: seen.append(rules) or [])
+        bd, 'decide_domain_rule_bridges', lambda state, rules, **kw: seen.append(rules) or []
+    )
     monkeypatch.setattr(bd, 'dispatch_requests', lambda reqs, ns, logger=None: None)
 
     rules = [('/x', '/x', 1, 2)]
     fake_self = SimpleNamespace(
-        _remote_states={}, _domain_rules=rules, _ipc_ns_inode=7, _unforced_reasons={},
-        _domain_id=1, get_logger=lambda: MagicMock())
+        _remote_states={},
+        _domain_rules=rules,
+        _ipc_ns_inode=7,
+        _unforced_reasons={},
+        _domain_id=1,
+        get_logger=_make_mock_logger,
+    )
     DiscoveryAgent._dispatch_bridge_requests(fake_self, AgnocastDaemonState())
 
     assert seen == [rules]
@@ -426,19 +461,26 @@ def test_dispatch_passes_the_loaded_rules_through_to_the_decider(monkeypatch):
 
 def test_dispatch_hands_the_decider_everything_it_needs(monkeypatch):
     """Without the domain it cannot tell a foreign rule from an unresolved one; without the logger
-    and the shared dict, the reporting is dead or repeats every tick."""
+    and the shared dict, the reporting is dead or repeats every tick.
+    """
     from ros2agnocast_discovery_agent import bridge_decider as bd
+
     seen = {}
     monkeypatch.setattr(
-        bd, 'decide_domain_rule_bridges',
-        lambda state, rules, **kw: seen.update(kw) or [])
+        bd, 'decide_domain_rule_bridges', lambda state, rules, **kw: seen.update(kw) or []
+    )
     monkeypatch.setattr(bd, 'dispatch_requests', lambda reqs, ns, logger=None: None)
 
-    logger = MagicMock()
+    logger = _make_mock_logger()
     reasons = {}
     fake_self = SimpleNamespace(
-        _remote_states={}, _domain_rules=[('/x', '/x', 1, 2)], _ipc_ns_inode=7,
-        _unforced_reasons=reasons, _domain_id=4, get_logger=lambda: logger)
+        _remote_states={},
+        _domain_rules=[('/x', '/x', 1, 2)],
+        _ipc_ns_inode=7,
+        _unforced_reasons=reasons,
+        _domain_id=4,
+        get_logger=lambda: logger,
+    )
     DiscoveryAgent._dispatch_bridge_requests(fake_self, AgnocastDaemonState())
 
     assert seen.get('domain_id') == 4
@@ -450,13 +492,19 @@ def test_dispatch_hands_the_decider_everything_it_needs(monkeypatch):
 def test_dispatch_sends_nothing_when_no_request_is_produced(monkeypatch):
     """Removing the remote-state early return must not turn every idle tick into a datagram."""
     from ros2agnocast_discovery_agent import bridge_decider as bd
+
     monkeypatch.setattr(bd, 'decide_domain_rule_bridges', lambda state, rules, **kw: [])
     sent = []
     monkeypatch.setattr(bd, 'dispatch_requests', lambda reqs, ns, logger=None: sent.append(reqs))
 
     fake_self = SimpleNamespace(
-        _remote_states={}, _domain_rules=[], _ipc_ns_inode=7, _unforced_reasons={},
-        _domain_id=1, get_logger=lambda: MagicMock())
+        _remote_states={},
+        _domain_rules=[],
+        _ipc_ns_inode=7,
+        _unforced_reasons={},
+        _domain_id=1,
+        get_logger=_make_mock_logger,
+    )
     DiscoveryAgent._dispatch_bridge_requests(fake_self, AgnocastDaemonState())
 
     assert sent == []
@@ -466,18 +514,18 @@ def test_dispatch_sends_nothing_when_no_request_is_produced(monkeypatch):
 def _default_config_in_tmp(monkeypatch, tmp_path):
     """Keep the default path, and the drop-in directory beside it, out of /etc."""
     monkeypatch.setattr(
-        domain_bridge_config, 'DEFAULT_CONFIG_PATH', str(tmp_path / 'domain_bridge.yaml'))
+        domain_bridge_config, 'DEFAULT_CONFIG_PATH', str(tmp_path / 'domain_bridge.yaml')
+    )
 
 
 def test_load_domain_rules_returns_empty_when_no_config_exists(monkeypatch, tmp_path):
     monkeypatch.delenv(CONFIG_ENV, raising=False)
-    monkeypatch.setattr(
-        domain_bridge_config, 'DEFAULT_CONFIG_PATH', str(tmp_path / 'absent.yaml'))
-    logger = MagicMock()
+    monkeypatch.setattr(domain_bridge_config, 'DEFAULT_CONFIG_PATH', str(tmp_path / 'absent.yaml'))
+    logger = _make_mock_logger()
 
     assert _load_domain_rules(logger) == []
     logger.info.assert_called_once()
-    logger.warn.assert_not_called()
+    logger.warning.assert_not_called()
 
 
 def test_load_domain_rules_falls_back_to_the_default_path(monkeypatch, tmp_path):
@@ -492,17 +540,17 @@ def test_load_domain_rules_falls_back_to_the_default_path(monkeypatch, tmp_path)
 def test_load_domain_rules_warns_when_the_configured_path_is_absent(monkeypatch, tmp_path):
     """An env var pointing at nothing is a misconfiguration; a missing default is not."""
     monkeypatch.setenv(CONFIG_ENV, str(tmp_path / 'absent.yaml'))
-    logger = MagicMock()
+    logger = _make_mock_logger()
 
     assert _load_domain_rules(logger) == []
-    logger.warn.assert_called_once()
+    logger.warning.assert_called_once()
 
 
 def test_load_domain_rules_logs_what_it_loaded(monkeypatch, tmp_path):
     config = tmp_path / 'domain_bridge.yaml'
     config.write_text('from_domain: 1\nto_domain: 2\ntopics:\n  /x:\n')
     monkeypatch.setenv(CONFIG_ENV, str(config))
-    logger = MagicMock()
+    logger = _make_mock_logger()
 
     _load_domain_rules(logger)
 
@@ -513,11 +561,8 @@ def test_load_domain_rules_logs_what_it_loaded(monkeypatch, tmp_path):
 def test_load_domain_rules_parses_the_configured_yaml(monkeypatch, tmp_path):
     config = tmp_path / 'domain_bridge.yaml'
     config.write_text(
-        'from_domain: 1\n'
-        'to_domain: 2\n'
-        'topics:\n'
-        '  /x:\n'
-        '    type: std_msgs/msg/Int32\n')
+        'from_domain: 1\nto_domain: 2\ntopics:\n  /x:\n    type: std_msgs/msg/Int32\n'
+    )
     monkeypatch.setenv(CONFIG_ENV, str(config))
 
     assert _load_domain_rules() == [('/x', '/x', 1, 2)]
@@ -531,19 +576,20 @@ def test_load_domain_rules_warns_about_topics_without_a_domain_pair(monkeypatch,
         '    from_domain: 1\n'
         '    to_domain: 2\n'
         '  /y:\n'
-        '    type: std_msgs/msg/Int32\n')
+        '    type: std_msgs/msg/Int32\n'
+    )
     monkeypatch.setenv(CONFIG_ENV, str(config))
-    logger = MagicMock()
+    logger = _make_mock_logger()
 
     assert _load_domain_rules(logger) == [('/x', '/x', 1, 2)]
-    assert '/y' in logger.warn.call_args[0][0]
+    assert '/y' in logger.warning.call_args[0][0]
 
 
 def test_load_domain_rules_errors_and_returns_empty_on_a_broken_config(monkeypatch, tmp_path):
     config = tmp_path / 'domain_bridge.yaml'
     config.write_text('topics: [not, a, mapping]\n')
     monkeypatch.setenv(CONFIG_ENV, str(config))
-    logger = MagicMock()
+    logger = _make_mock_logger()
 
     assert _load_domain_rules(logger) == []
     logger.error.assert_called_once()
@@ -552,7 +598,8 @@ def test_load_domain_rules_errors_and_returns_empty_on_a_broken_config(monkeypat
 def test_load_domain_rules_reads_the_default_drop_in_directory(monkeypatch, tmp_path):
     monkeypatch.delenv(CONFIG_ENV, raising=False)
     monkeypatch.setattr(
-        domain_bridge_config, 'DEFAULT_CONFIG_PATH', str(tmp_path / 'domain_bridge.yaml'))
+        domain_bridge_config, 'DEFAULT_CONFIG_PATH', str(tmp_path / 'domain_bridge.yaml')
+    )
     drop_in_dir = tmp_path / 'domain_bridge.d'
     drop_in_dir.mkdir()
     (drop_in_dir / '10-base.yaml').write_text('from_domain: 1\nto_domain: 2\ntopics:\n  /x:\n')
@@ -568,10 +615,10 @@ def test_load_domain_rules_warns_that_the_env_var_shadows_the_drop_ins(monkeypat
     drop_in_dir = tmp_path / 'domain_bridge.d'
     drop_in_dir.mkdir()
     (drop_in_dir / '10-base.yaml').write_text('from_domain: 3\nto_domain: 4\ntopics:\n  /y:\n')
-    logger = MagicMock()
+    logger = _make_mock_logger()
 
     assert _load_domain_rules(logger) == [('/x', '/x', 1, 2)]
-    warning = logger.warn.call_args[0][0]
+    warning = logger.warning.call_args[0][0]
     assert domain_bridge_config.SHADOWED_DROP_INS_NOTICE in warning
     assert str(drop_in_dir / '10-base.yaml') in warning
 
@@ -581,10 +628,10 @@ def test_load_domain_rules_is_quiet_when_the_drop_in_directory_is_empty(monkeypa
     config.write_text('from_domain: 1\nto_domain: 2\ntopics:\n  /x:\n')
     monkeypatch.setenv(CONFIG_ENV, str(config))
     (tmp_path / 'domain_bridge.d').mkdir()
-    logger = MagicMock()
+    logger = _make_mock_logger()
 
     assert _load_domain_rules(logger) == [('/x', '/x', 1, 2)]
-    logger.warn.assert_not_called()
+    logger.warning.assert_not_called()
 
 
 def test_load_domain_rules_keeps_the_configs_that_load_around_a_broken_one(monkeypatch, tmp_path):
@@ -592,10 +639,8 @@ def test_load_domain_rules_keeps_the_configs_that_load_around_a_broken_one(monke
     broken.write_text('topics: [not, a, mapping]\n')
     good = tmp_path / 'b.yaml'
     good.write_text('from_domain: 1\nto_domain: 2\ntopics:\n  /x:\n')
-    monkeypatch.setenv(
-        CONFIG_ENV,
-        f'{broken}{domain_bridge_config.CONFIG_PATH_SEP}{good}')
-    logger = MagicMock()
+    monkeypatch.setenv(CONFIG_ENV, f'{broken}{domain_bridge_config.CONFIG_PATH_SEP}{good}')
+    logger = _make_mock_logger()
 
     assert _load_domain_rules(logger) == [('/x', '/x', 1, 2)]
     logger.error.assert_called_once()

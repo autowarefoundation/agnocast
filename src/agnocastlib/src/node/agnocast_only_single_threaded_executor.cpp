@@ -29,7 +29,9 @@ void AgnocastOnlySingleThreadedExecutor::spin()
     exit(EXIT_FAILURE);
   }
 
-  RCPPUTILS_SCOPE_EXIT(this->spinning_.store(false););
+  RCPPUTILS_SCOPE_EXIT(this->cancel_requested_.store(false); this->spinning_.store(false););
+
+  consume_shutdown_event();
 
   while (spinning_.load() && !cancel_requested_.load() && agnocast::ok()) {
     if (epoll_update_tracker_.take_update_request()) {

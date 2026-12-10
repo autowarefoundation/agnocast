@@ -71,7 +71,7 @@ void BridgeManager::run()
   event_loop_.set_message_handler(
     [this](const void * data, std::size_t size) { this->parse_and_enqueue(data, size); });
   event_loop_.set_signal_handler([this]() { this->on_signal(); });
-  event_loop_.set_socket_handler([this]() { return this->on_socket_request(); });
+  event_loop_.set_socket_handler([]() { return BridgeManager::on_socket_request(); });
 
   while (!shutdown_requested_) {
     if (!event_loop_.spin_once(EVENT_LOOP_TIMEOUT_MS)) {
@@ -418,10 +418,10 @@ void BridgeManager::on_signal()
   request_shutdown();
 }
 
-std::string BridgeManager::on_socket_request() const
+std::string BridgeManager::on_socket_request()
 {
-  return R"({"type":"bridge","ipc_ns":)" + std::to_string(self_ipc_ns_inode_) + R"(,"pid":)" +
-         std::to_string(getpid()) + "}";
+  static const std::string response = R"({"pid":)" + std::to_string(getpid()) + "}";
+  return response;
 }
 
 void BridgeManager::check_and_create_pubsub_bridges()

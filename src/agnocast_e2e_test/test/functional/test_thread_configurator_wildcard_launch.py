@@ -12,18 +12,15 @@ import launch_ros.actions
 import launch_testing
 import launch_testing.actions
 import launch_testing.asserts
+import rclpy
 import yaml
 from ament_index_python.packages import get_package_prefix
-
-import rclpy
 from rclpy.qos import DurabilityPolicy, QoSProfile, ReliabilityPolicy
 
 from agnocast_cie_config_msgs.msg import CallbackGroupInfo
 from agnocast_cie_config_msgs.srv import ReapplyConfig
 
-CONFIG_DIR = os.path.join(
-    tempfile.gettempdir(), 'agnocast_test_thread_configurator_wildcard'
-)
+CONFIG_DIR = os.path.join(tempfile.gettempdir(), 'agnocast_test_thread_configurator_wildcard')
 CONFIG_FILE = os.path.join(CONFIG_DIR, 'template.yaml')
 
 REAPPLY_SERVICE = '/thread_configurator_node/reapply_config'
@@ -46,24 +43,19 @@ def _run_prerun():
     os.makedirs(CONFIG_DIR)
 
     tc_prefix = get_package_prefix('agnocast_cie_thread_configurator')
-    prerun_exe = os.path.join(
-        tc_prefix, 'lib', 'agnocast_cie_thread_configurator', 'prerun_node'
-    )
+    prerun_exe = os.path.join(tc_prefix, 'lib', 'agnocast_cie_thread_configurator', 'prerun_node')
 
     e2e_prefix = get_package_prefix('agnocast_e2e_test')
-    publisher_exe = os.path.join(
-        e2e_prefix, 'lib', 'agnocast_e2e_test', 'test_cie_publisher'
-    )
+    publisher_exe = os.path.join(e2e_prefix, 'lib', 'agnocast_e2e_test', 'test_cie_publisher')
 
-    prerun_log = tempfile.NamedTemporaryFile(
-        mode='w', suffix='.log', delete=False
-    )
-    prerun_proc = subprocess.Popen(
-        [prerun_exe],
-        cwd=CONFIG_DIR,
-        stdout=prerun_log,
-        stderr=subprocess.STDOUT,
-    )
+    with tempfile.NamedTemporaryFile(mode='w', suffix='.log', delete=False) as prerun_log:
+        prerun_proc = subprocess.Popen(
+            [prerun_exe],
+            cwd=CONFIG_DIR,
+            stdout=prerun_log,
+            stderr=subprocess.STDOUT,
+        )
+        prerun_log_name = prerun_log.name
     publisher_proc = subprocess.Popen(
         [publisher_exe],
         stdout=subprocess.DEVNULL,
@@ -83,16 +75,14 @@ def _run_prerun():
                 proc.kill()
                 proc.wait()
 
-    prerun_log.close()
     if not os.path.exists(CONFIG_FILE):
-        with open(prerun_log.name) as f:
+        with open(prerun_log_name) as f:
             prerun_output = f.read()
-        os.unlink(prerun_log.name)
+        os.unlink(prerun_log_name)
         raise RuntimeError(
-            f'prerun_node failed to generate {CONFIG_FILE}.\n'
-            f'Output:\n{prerun_output}'
+            f'prerun_node failed to generate {CONFIG_FILE}.\nOutput:\n{prerun_output}'
         )
-    os.unlink(prerun_log.name)
+    os.unlink(prerun_log_name)
 
 
 def _read_config():
@@ -119,17 +109,11 @@ def _replace_publisher_entries_with_wildcard():
     with open(CONFIG_FILE) as f:
         cfg = yaml.load(f, Loader=yaml.BaseLoader)
     _PUBLISHER_ENTRIES = [
-        e for e in cfg.get('callback_groups', [])
-        if e['id'].split('@', 1)[0] == TARGET_NODE
+        e for e in cfg.get('callback_groups', []) if e['id'].split('@', 1)[0] == TARGET_NODE
     ]
-    kept = [
-        e for e in cfg.get('callback_groups', [])
-        if e['id'].split('@', 1)[0] != TARGET_NODE
-    ]
+    kept = [e for e in cfg.get('callback_groups', []) if e['id'].split('@', 1)[0] != TARGET_NODE]
     if len(_PUBLISHER_ENTRIES) == 0:
-        raise RuntimeError(
-            f'prerun produced no callback_groups for {TARGET_NODE}'
-        )
+        raise RuntimeError(f'prerun produced no callback_groups for {TARGET_NODE}')
     _WILDCARD_DOMAIN_ID = _PUBLISHER_ENTRIES[0].get('domain_id', 0)
     # SCHED_OTHER + positive nice value: lowering priority needs no
     # CAP_SYS_NICE, which is not guaranteed in CI sandboxes.
@@ -140,7 +124,7 @@ def _replace_publisher_entries_with_wildcard():
         'nice': 10,
         'affinity': [],
     }
-    cfg['callback_groups'] = kept + [wildcard_entry]
+    cfg['callback_groups'] = [*kept, wildcard_entry]
     _write_config(cfg)
 
 
@@ -177,9 +161,7 @@ def _snapshot_original_config():
 
 def _restore_original_config():
     if _ORIGINAL_CONFIG_BYTES is None:
-        raise RuntimeError(
-            '_restore_original_config called before _snapshot_original_config'
-        )
+        raise RuntimeError('_restore_original_config called before _snapshot_original_config')
     with open(CONFIG_FILE, 'wb') as f:
         f.write(_ORIGINAL_CONFIG_BYTES)
 
@@ -204,24 +186,21 @@ def generate_test_description():
     )
 
     return (
-        launch.LaunchDescription([
-            launch.actions.SetEnvironmentVariable(
-                'RCUTILS_LOGGING_BUFFERED_STREAM', '0'
-            ),
-
-            thread_configurator,
-
-            # Start the target app after DDS discovery has time to settle.
-            launch.actions.TimerAction(
-                period=2.0,
-                actions=[test_app],
-            ),
-
-            launch.actions.TimerAction(
-                period=8.0,
-                actions=[launch_testing.actions.ReadyToTest()],
-            ),
-        ]),
+        launch.LaunchDescription(
+            [
+                launch.actions.SetEnvironmentVariable('RCUTILS_LOGGING_BUFFERED_STREAM', '0'),
+                thread_configurator,
+                # Start the target app after DDS discovery has time to settle.
+                launch.actions.TimerAction(
+                    period=2.0,
+                    actions=[test_app],
+                ),
+                launch.actions.TimerAction(
+                    period=8.0,
+                    actions=[launch_testing.actions.ReadyToTest()],
+                ),
+            ]
+        ),
         {
             'thread_configurator': thread_configurator,
             'test_app': test_app,
@@ -230,7 +209,6 @@ def generate_test_description():
 
 
 class TestThreadConfiguratorWildcard(unittest.TestCase):
-
     def setUp(self):
         _restore_original_config()
 
@@ -249,18 +227,14 @@ class TestThreadConfiguratorWildcard(unittest.TestCase):
                 process=thread_configurator,
             )
 
-    def test_wildcard_matches_at_announcement(
-            self, proc_output, thread_configurator):
+    def test_wildcard_matches_at_announcement(self, proc_output, thread_configurator):
         self._wait_for_all_instances(proc_output, thread_configurator)
 
-    def test_reapply_wildcard_attribute_change(
-            self, proc_output, thread_configurator):
+    def test_reapply_wildcard_attribute_change(self, proc_output, thread_configurator):
         self._wait_for_all_instances(proc_output, thread_configurator)
 
         cfg = _read_config()
-        wildcard_entries = [
-            e for e in cfg.get('callback_groups', []) if e['id'] == WILDCARD_ID
-        ]
+        wildcard_entries = [e for e in cfg.get('callback_groups', []) if e['id'] == WILDCARD_ID]
         self.assertEqual(len(wildcard_entries), 1)
         wildcard_entries[0]['nice'] = 11
         _write_config(cfg)
@@ -274,9 +248,10 @@ class TestThreadConfiguratorWildcard(unittest.TestCase):
         # instance must be applied under its full id, not under the pattern.
         applied = list(response.applied_callback_groups)
         for entry in _PUBLISHER_ENTRIES:
-            key = f"{_WILDCARD_DOMAIN_ID}:{entry['id']}"
+            key = f'{_WILDCARD_DOMAIN_ID}:{entry["id"]}'
             self.assertEqual(
-                applied.count(key), 1,
+                applied.count(key),
+                1,
                 'each matched instance must be applied once under its full id',
             )
         pattern_key = f'{_WILDCARD_DOMAIN_ID}:{WILDCARD_ID}'
@@ -286,7 +261,8 @@ class TestThreadConfiguratorWildcard(unittest.TestCase):
             response.failed_callback_groups,
         ):
             self.assertNotIn(
-                pattern_key, list(arr),
+                pattern_key,
+                list(arr),
                 'pattern key must not be reported once instances are known',
             )
 
@@ -296,8 +272,7 @@ class TestThreadConfiguratorWildcard(unittest.TestCase):
             process=thread_configurator,
         )
 
-    def test_reapply_added_exact_override_stays_pending(
-            self, proc_output, thread_configurator):
+    def test_reapply_added_exact_override_stays_pending(self, proc_output, thread_configurator):
         # Pins the same-form-only carry-over semantics: an exact entry added
         # for an instance already matched by the wildcard has no known tid on
         # reapply, so it is reported as skipped and the wildcard keeps applying
@@ -319,14 +294,16 @@ class TestThreadConfiguratorWildcard(unittest.TestCase):
         )
         # The pending exact entry and the wildcard instance share the same
         # reporting key: skipped for the former, applied for the latter.
-        key = f"{_WILDCARD_DOMAIN_ID}:{exact_entry['id']}"
+        key = f'{_WILDCARD_DOMAIN_ID}:{exact_entry["id"]}'
         self.assertIn(
-            key, list(response.skipped_callback_groups),
+            key,
+            list(response.skipped_callback_groups),
             'exact entry added while its instance is wildcard-matched must '
             'stay pending until the next announcement',
         )
         self.assertEqual(
-            list(response.applied_callback_groups).count(key), 1,
+            list(response.applied_callback_groups).count(key),
+            1,
             'the instance must still be applied via the wildcard',
         )
         self.assertNotIn(key, list(response.failed_callback_groups))
@@ -338,7 +315,8 @@ class TestThreadConfiguratorWildcard(unittest.TestCase):
         )
 
     def test_zz_exact_override_takes_over_after_reannouncement(
-            self, proc_output, thread_configurator):
+        self, proc_output, thread_configurator
+    ):
         # 'zz_' prefix forces alphabetical-last execution: the synthetic
         # re-announcement below permanently reroutes the instance to the exact
         # entry in configurator memory, which would break the wildcard
@@ -358,7 +336,7 @@ class TestThreadConfiguratorWildcard(unittest.TestCase):
             response.success,
             f'reapply failed unexpectedly: error_message={response.error_message!r}',
         )
-        key = f"{_WILDCARD_DOMAIN_ID}:{exact_entry['id']}"
+        key = f'{_WILDCARD_DOMAIN_ID}:{exact_entry["id"]}'
         self.assertIn(key, list(response.skipped_callback_groups))
 
         # A live tid distinct from the wildcard-tracked one; it must outlive
@@ -406,28 +384,26 @@ class TestThreadConfiguratorWildcard(unittest.TestCase):
         )
         applied = list(response.applied_callback_groups)
         self.assertEqual(
-            applied.count(key), 1,
+            applied.count(key),
+            1,
             'after re-announcement only the exact entry may report the '
             'instance; a duplicate means the wildcard still tracks it',
         )
         self.assertNotIn(key, list(response.skipped_callback_groups))
         self.assertNotIn(key, list(response.failed_callback_groups))
         for entry in _PUBLISHER_ENTRIES[1:]:
-            other_key = f"{_WILDCARD_DOMAIN_ID}:{entry['id']}"
+            other_key = f'{_WILDCARD_DOMAIN_ID}:{entry["id"]}'
             self.assertEqual(
-                applied.count(other_key), 1,
-                'instances not overridden by an exact entry must stay '
-                'wildcard-tracked',
+                applied.count(other_key),
+                1,
+                'instances not overridden by an exact entry must stay wildcard-tracked',
             )
 
 
 @launch_testing.post_shutdown_test()
 class TestThreadConfiguratorWildcardShutdown(unittest.TestCase):
-
     def test_exit_codes(self, proc_info):
-        launch_testing.asserts.assertExitCodes(
-            proc_info, allowable_exit_codes=[0, -signal.SIGINT]
-        )
+        launch_testing.asserts.assertExitCodes(proc_info, allowable_exit_codes=[0, -signal.SIGINT])
 
     @classmethod
     def tearDownClass(cls):

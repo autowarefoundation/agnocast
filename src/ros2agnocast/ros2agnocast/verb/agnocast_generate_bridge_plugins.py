@@ -1,11 +1,11 @@
 import argparse
-from enum import Enum, auto
 import os
 import re
 import shutil
 import subprocess
 import sys
 import xml.etree.ElementTree as ET
+from enum import Enum, auto
 from importlib.resources import files
 from importlib.util import find_spec
 
@@ -23,48 +23,51 @@ def camel_to_snake(name):
     s1 = re.sub('(.)([A-Z][a-z]+)', r'\1_\2', name)
     return re.sub('([a-z0-9])([A-Z])', r'\1_\2', s1).lower()
 
+
 class InterfaceType(Enum):
     MESSAGE = auto()
     SERVICE = auto()
+
 
 class GenerateBridgePluginsVerb(VerbExtension):
     """Generate bridge plugins for Bridge mode."""
 
     def add_arguments(self, parser, cli_name):
         parser.formatter_class = argparse.RawDescriptionHelpFormatter
-        parser.epilog = '''Example:
+        parser.epilog = """Example:
   ros2 agnocast generate-bridge-plugins --message-types std_msgs/msg/String geometry_msgs/msg/Pose
   ros2 agnocast generate-bridge-plugins --service-types example_interfaces/srv/AddTwoInts
   ros2 agnocast generate-bridge-plugins --all
-'''
+"""
         parser.add_argument(
             '--output-dir',
             default='./agnocast_bridge_plugins',
-            help='Output directory for generated package (default: ./agnocast_bridge_plugins)'
+            help='Output directory for generated package (default: ./agnocast_bridge_plugins)',
         )
         parser.add_argument(
             '--message-types',
             nargs='+',
             metavar='TYPE',
-            help='Space-separated list of message types (e.g., std_msgs/msg/String geometry_msgs/msg/Pose)'
+            help='Space-separated list of message types '
+            '(e.g., std_msgs/msg/String geometry_msgs/msg/Pose)',
         )
         parser.add_argument(
             '--service-types',
             nargs='+',
             metavar='TYPE',
-            help='Space-separated list of service types (e.g., example_interfaces/srv/AddTwoInts)'
+            help='Space-separated list of service types (e.g., example_interfaces/srv/AddTwoInts)',
         )
         parser.add_argument(
             '--all',
             action='store_true',
-            help='Generate for all available message and service types (via ros2 interface list)'
+            help='Generate for all available message and service types (via ros2 interface list)',
         )
 
     def main(self, *, args):
         if not args.all and not args.message_types and not args.service_types:
             print(
                 'Error: At least one of --message-types, --service-types, or --all is required.',
-                file=sys.stderr
+                file=sys.stderr,
             )
             return 1
 
@@ -87,7 +90,10 @@ class GenerateBridgePluginsVerb(VerbExtension):
             print('Error: No valid types provided.', file=sys.stderr)
             return 1
 
-        print(f'Generating bridge plugins for {len(message_types)} message type(s) and {len(service_types)} service type(s)...')
+        print(
+            f'Generating bridge plugins for {len(message_types)} message type(s) and '
+            f'{len(service_types)} service type(s)...'
+        )
         print(f'Output directory: {output_dir}')
 
         try:
@@ -98,8 +104,8 @@ class GenerateBridgePluginsVerb(VerbExtension):
 
         print(f'\nSuccessfully generated package at: {output_dir}')
         print('\nNext steps:')
-        print(f'  1. colcon build --packages-select agnocast_bridge_plugins')
-        print(f'  2. source install/setup.bash')
+        print('  1. colcon build --packages-select agnocast_bridge_plugins')
+        print('  2. source install/setup.bash')
         return 0
 
     def _get_all_types(self, interface_type):
@@ -107,12 +113,13 @@ class GenerateBridgePluginsVerb(VerbExtension):
         try:
             opt = '-m' if interface_type == InterfaceType.MESSAGE else '-s'
             result = subprocess.run(
-                ['ros2', 'interface', 'list', opt],
-                capture_output=True,
-                text=True,
-                check=True
+                ['ros2', 'interface', 'list', opt], capture_output=True, text=True, check=True
             )
-            return [stripped for line in result.stdout.strip().split('\n') if '/' in (stripped := line.strip())]
+            return [
+                stripped
+                for line in result.stdout.strip().split('\n')
+                if '/' in (stripped := line.strip())
+            ]
         except subprocess.CalledProcessError as e:
             print(f'Error: Failed to run "ros2 interface list {opt}": {e}', file=sys.stderr)
             return []
@@ -127,13 +134,20 @@ class GenerateBridgePluginsVerb(VerbExtension):
             # A <Srv>_Event is a message that lives under srv/, so it fails the msg/ check.
             is_event = interface_type == InterfaceType.MESSAGE and parts[-1].endswith('_Event')
             if is_event and not service_introspection_available():
-                print(f'Warning: skipping {t}: this ROS distribution has no <Srv>_Event messages', file=sys.stderr)
+                print(
+                    f'Warning: skipping {t}: this ROS distribution has no <Srv>_Event messages',
+                    file=sys.stderr,
+                )
                 continue
             accepted = ('msg', 'srv') if is_event else (expected_mid,)
             if len(parts) == 3 and parts[1] in accepted:
                 valid_types.append(t)
             else:
-                print(f'Warning: Invalid {interface_type.name.lower()} type format: {t} (expected package/{expected_mid}/Type)', file=sys.stderr)
+                print(
+                    f'Warning: Invalid {interface_type.name.lower()} type format: {t} '
+                    f'(expected package/{expected_mid}/Type)',
+                    file=sys.stderr,
+                )
         return valid_types
 
     def _generate_package(self, output_dir, message_types, service_types):
@@ -212,14 +226,16 @@ class GenerateBridgePluginsVerb(VerbExtension):
             interpreter.string(template_content)
             interpreter.shutdown()
 
-    def _generate_cmake(self, output_dir, message_types, service_types, package_names, templates_pkg):
+    def _generate_cmake(
+        self, output_dir, message_types, service_types, package_names, templates_pkg
+    ):
         """Generate CMakeLists.txt for the plugin package."""
         output_file = os.path.join(output_dir, 'CMakeLists.txt')
 
         data = {
             'message_types': message_types,
             'service_types': service_types,
-            'package_names': sorted(package_names)
+            'package_names': sorted(package_names),
         }
 
         template_file = templates_pkg.joinpath('CMakeLists.txt.em')
@@ -232,8 +248,7 @@ class GenerateBridgePluginsVerb(VerbExtension):
 
     def _get_ros2agnocast_version(self):
         """Get the version of the ros2agnocast package from its package.xml."""
-        package_xml = os.path.join(
-            get_package_share_directory('ros2agnocast'), 'package.xml')
+        package_xml = os.path.join(get_package_share_directory('ros2agnocast'), 'package.xml')
         tree = ET.parse(package_xml)
         return tree.getroot().find('version').text
 
