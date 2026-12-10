@@ -864,7 +864,7 @@ int agnocast_get_alive_proc_num(void)
   rcu_read_lock();
   hash_for_each_rcu(proc_info_htable, bkt_proc_info, proc_info, node)
   {
-    if (!proc_info->exited) {
+    if (!READ_ONCE(proc_info->exited)) {
       count++;
     }
   }
@@ -894,7 +894,7 @@ bool agnocast_is_proc_exited(const pid_t pid)
   hash_for_each_possible_rcu(proc_info_htable, proc_info, node, hash_min(pid, PROC_INFO_HASH_BITS))
   {
     if (proc_info->global_pid == pid) {
-      exited = proc_info->exited;
+      exited = READ_ONCE(proc_info->exited);
       break;
     }
   }
