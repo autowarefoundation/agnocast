@@ -1595,16 +1595,10 @@ pid_t agnocast_ioctl_get_exit_process(
 {
   ioctl_ret->ret_pid = -1;
   ioctl_ret->ret_daemon_should_exit = false;
-  pid_t global_pid = -1;
 
   // Exited entries outlive the namespace's state, so the walk runs even when it is gone, under RCU
-  // only (see agnocast_find_exited_process()).
-  struct agnocast_ns * ns = agnocast_ns_read_lock(ipc_ns);
-
-  global_pid = agnocast_find_exited_process(ipc_ns, &ioctl_ret->ret_pid);
-
-  agnocast_ns_read_unlock(ns);
-  return global_pid;
+  // only and without the namespace lock (see agnocast_find_exited_process()).
+  return agnocast_find_exited_process(ipc_ns, &ioctl_ret->ret_pid);
 }
 
 void agnocast_commit_exit_process(
