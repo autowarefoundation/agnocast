@@ -203,8 +203,29 @@ void test_case_ipc_ns_exited_entry_drained_after_retirement(struct kunit * test)
   KUNIT_EXPECT_NULL(test, agnocast_ns_peek(&other_ipc_ns));
 }
 
+void test_case_ipc_ns_exited_entry_drain_without_memory(struct kunit * test)
+{
+  // Arrange: only the exited entry is left, and draining it has to recreate the state.
+  setup_publisher_in(test, &other_ipc_ns, OTHER_PID);
+  agnocast_process_exit_cleanup(OTHER_PID);
+  KUNIT_ASSERT_NULL(test, agnocast_ns_peek(&other_ipc_ns));
+  struct ioctl_get_exit_process_args get_exit_process_args = {};
+  const pid_t global_pid = agnocast_ioctl_get_exit_process(&other_ipc_ns, &get_exit_process_args);
+  KUNIT_ASSERT_EQ(test, global_pid, OTHER_PID);
+  fail_next_ns_alloc(test);
+
+  // Act
+  bool daemon_should_exit = true;
+  agnocast_commit_exit_process(&other_ipc_ns, global_pid, -1, &daemon_should_exit);
+
+  // Assert: the entry stays for the next poll, and the daemon is kept to drain it.
+  KUNIT_EXPECT_FALSE(test, daemon_should_exit);
+  expect_ns_alloc_failed(test);
+  KUNIT_EXPECT_TRUE(test, agnocast_is_proc_exited(OTHER_PID));
+}
+
 // An exited entry left after its namespace was retired keeps its pid: a new process reusing that
-// pid elsewhere is refused, as on main, and the entry stays as it was.
+// pid elsewhere is refused, as on main, and the entry stays as it was. See #1685.
 void test_case_ipc_ns_exited_entry_keeps_pid_after_retirement(struct kunit * test)
 {
   // Arrange

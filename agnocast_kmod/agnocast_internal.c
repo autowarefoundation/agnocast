@@ -401,9 +401,9 @@ bool agnocast_is_referenced(struct entry_node * en)
 }
 
 // Only an entry of `ns` is returned: a pid may name an entry of another namespace (an exited
-// entry, or a reused pid), which `ns`'s lock does not keep alive. The walk is under RCU because
-// other namespaces add and remove entries concurrently. What keeps the returned entry alive is the
-// caller's namespace lock: entries of a namespace are removed only under its lock (write).
+// entry, or a reused pid; see #1685), which `ns`'s lock does not keep alive. The walk is under RCU
+// because other namespaces add and remove entries concurrently. What keeps the returned entry alive
+// is the caller's namespace lock: entries of a namespace are removed only under its lock (write).
 struct process_info * agnocast_find_process_info(const struct agnocast_ns * ns, const pid_t pid)
 {
   lockdep_assert_held(&ns->rwsem);
@@ -463,7 +463,7 @@ void agnocast_remove_process_info(struct agnocast_ns * ns, struct process_info *
 }
 
 // It stops counting as alive now, so a namespace whose unlink daemon died with it can be retired.
-// A second call (a stale entry hit again through pid reuse) leaves the count alone.
+// A second call (a stale entry hit again through pid reuse, see #1685) leaves the count alone.
 // Caller holds the namespace lock (write).
 static void mark_process_exited(struct agnocast_ns * ns, struct process_info * proc_info)
 {
