@@ -276,6 +276,8 @@ bool ServiceIntrospection::want_contents() const
 namespace agnocast
 {
 
+// NOLINTBEGIN(hicpp-named-parameter, readability-named-parameter, cppcoreguidelines-avoid-c-arrays,
+// hicpp-avoid-c-arrays,modernize-avoid-c-arrays)
 void ServiceIntrospection::init(
   std::variant<rclcpp::Node *, agnocast::Node *>, const std::string &, const std::string &)
 {
@@ -301,10 +303,13 @@ void ServiceIntrospection::publish_response_received_event(
 {
 }
 
+// NOLINTNEXTLINE(readability-convert-member-functions-to-static)
 bool ServiceIntrospection::want_contents() const
 {
   return false;
 }
+// NOLINTEND(hicpp-named-parameter, readability-named-parameter, cppcoreguidelines-avoid-c-arrays,
+// hicpp-avoid-c-arrays,modernize-avoid-c-arrays)
 
 }  // namespace agnocast
 

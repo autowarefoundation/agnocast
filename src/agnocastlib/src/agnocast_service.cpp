@@ -18,8 +18,9 @@ rclcpp::Logger ServiceBase::get_logger() const
 
 void GenericService::send_response_impl(
   ipc_shared_ptr<void> && response, int64_t seqno,
+  // NOLINTNEXTLINE(cppcoreguidelines-avoid-c-arrays,hicpp-avoid-c-arrays,modernize-avoid-c-arrays)
   const uint8_t (&client_gid)[RMW_GID_STORAGE_SIZE],
-  typename TypeErasedPublisher::SharedPtr publisher)
+  const typename TypeErasedPublisher::SharedPtr & publisher)
 {
 #if AGNOCAST_HAS_SERVICE_INTROSPECTION
   auto copy_response_if_contents =

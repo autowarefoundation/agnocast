@@ -420,7 +420,7 @@ class GenericService : public ServiceBase, public std::enable_shared_from_this<G
   void send_response_impl(
     ipc_shared_ptr<void> && response, int64_t seqno,
     const uint8_t (&client_gid)[RMW_GID_STORAGE_SIZE],
-    typename TypeErasedPublisher::SharedPtr publisher);
+    const typename TypeErasedPublisher::SharedPtr & publisher);
 
   template <typename Func>
   auto wrap_basic_service_callback_for_subscriber(Func && callback)
