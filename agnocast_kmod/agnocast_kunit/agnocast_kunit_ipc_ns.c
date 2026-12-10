@@ -38,6 +38,13 @@ struct agnocast_ns * agnocast_ns_alloc(void)
   return ns;
 }
 
+// Called from agnocast_test_exit(), so a failure armed by a test that aborted before consuming it
+// does not leak into the next test.
+void agnocast_kunit_ns_alloc_reset(void)
+{
+  ns_alloc_fails = false;
+}
+
 static void fail_next_ns_alloc(struct kunit * test)
 {
   KUNIT_ASSERT_NULL(test, agnocast_ns_peek(&other_ipc_ns));

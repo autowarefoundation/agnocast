@@ -39,6 +39,8 @@
     KUNIT_CASE(test_case_ipc_ns_colliding_bridge_names_are_separate),           \
     KUNIT_CASE(test_case_ipc_ns_daemon_drain_of_unknown_pid_is_noop)
 
+void agnocast_kunit_ns_alloc_reset(void);
+
 void test_case_ipc_ns_same_topic_name_is_separate(struct kunit * test);
 void test_case_ipc_ns_exit_cleans_up_only_own_namespace(struct kunit * test);
 void test_case_ipc_ns_write_lock_leaves_other_namespace_free(struct kunit * test);

@@ -8,8 +8,7 @@ setup(
     packages=find_packages(),
     data_files=[
         ('share/' + package_name, ['package.xml']),
-        ('share/ament_index/resource_index/packages',
-            ['resource/' + package_name]),
+        ('share/ament_index/resource_index/packages', ['resource/' + package_name]),
     ],
     package_data={
         'ros2agnocast.templates': [
@@ -26,10 +25,10 @@ setup(
             'agnocast = ros2agnocast.command.agnocast:AgnocastCommand',
         ],
         'ros2agnocast.verb': [
-            'bridge-daemon-status = ros2agnocast.verb.agnocast_bridge_daemon_status:BridgeDaemonStatusVerb',
-            'generate-bridge-plugins = ros2agnocast.verb.agnocast_generate_bridge_plugins:GenerateBridgePluginsVerb',
+            'bridge-daemon-status = ros2agnocast.verb.agnocast_bridge_daemon_status:BridgeDaemonStatusVerb',  # noqa: E501
+            'generate-bridge-plugins = ros2agnocast.verb.agnocast_generate_bridge_plugins:GenerateBridgePluginsVerb',  # noqa: E501
             'version = ros2agnocast.verb.agnocast_version:VersionVerb',
-            'discovery-daemon-status = ros2agnocast.verb.agnocast_discovery_daemon_status:DiscoveryDaemonStatusVerb',
+            'discovery-daemon-status = ros2agnocast.verb.agnocast_discovery_daemon_status:DiscoveryDaemonStatusVerb',  # noqa: E501
         ],
         'ros2topic.verb': [
             'list_agnocast = ros2agnocast.verb.topic_list_agnocast:ListAgnocastVerb',

@@ -85,6 +85,7 @@ static int agnocast_test_init(struct kunit * test)
 
 static void agnocast_test_exit(struct kunit * test)
 {
+  agnocast_kunit_ns_alloc_reset();
   agnocast_exit_free_data();
   exit_memory_allocator();
 }

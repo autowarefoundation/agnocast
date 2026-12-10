@@ -16,9 +16,7 @@ import launch_testing.actions
 import launch_testing.asserts
 from ament_index_python.packages import get_package_prefix
 
-CONFIG_DIR = os.path.join(
-    tempfile.gettempdir(), 'agnocast_test_thread_configurator_restart'
-)
+CONFIG_DIR = os.path.join(tempfile.gettempdir(), 'agnocast_test_thread_configurator_restart')
 CONFIG_FILE = os.path.join(CONFIG_DIR, 'template.yaml')
 
 
@@ -29,24 +27,19 @@ def _run_prerun():
     os.makedirs(CONFIG_DIR)
 
     tc_prefix = get_package_prefix('agnocast_cie_thread_configurator')
-    prerun_exe = os.path.join(
-        tc_prefix, 'lib', 'agnocast_cie_thread_configurator', 'prerun_node'
-    )
+    prerun_exe = os.path.join(tc_prefix, 'lib', 'agnocast_cie_thread_configurator', 'prerun_node')
 
     e2e_prefix = get_package_prefix('agnocast_e2e_test')
-    publisher_exe = os.path.join(
-        e2e_prefix, 'lib', 'agnocast_e2e_test', 'test_cie_publisher'
-    )
+    publisher_exe = os.path.join(e2e_prefix, 'lib', 'agnocast_e2e_test', 'test_cie_publisher')
 
-    prerun_log = tempfile.NamedTemporaryFile(
-        mode='w', suffix='.log', delete=False
-    )
-    prerun_proc = subprocess.Popen(
-        [prerun_exe],
-        cwd=CONFIG_DIR,
-        stdout=prerun_log,
-        stderr=subprocess.STDOUT,
-    )
+    with tempfile.NamedTemporaryFile(mode='w', suffix='.log', delete=False) as prerun_log:
+        prerun_proc = subprocess.Popen(
+            [prerun_exe],
+            cwd=CONFIG_DIR,
+            stdout=prerun_log,
+            stderr=subprocess.STDOUT,
+        )
+        prerun_log_name = prerun_log.name
 
     publisher_proc = subprocess.Popen(
         [publisher_exe],
@@ -69,16 +62,14 @@ def _run_prerun():
                 proc.kill()
                 proc.wait()
 
-    prerun_log.close()
     if not os.path.exists(CONFIG_FILE):
-        with open(prerun_log.name) as f:
+        with open(prerun_log_name) as f:
             prerun_output = f.read()
-        os.unlink(prerun_log.name)
+        os.unlink(prerun_log_name)
         raise RuntimeError(
-            f'prerun_node failed to generate {CONFIG_FILE}.\n'
-            f'Output:\n{prerun_output}'
+            f'prerun_node failed to generate {CONFIG_FILE}.\nOutput:\n{prerun_output}'
         )
-    os.unlink(prerun_log.name)
+    os.unlink(prerun_log_name)
 
 
 def generate_test_description():
@@ -107,47 +98,42 @@ def generate_test_description():
     )
 
     return (
-        launch.LaunchDescription([
-            launch.actions.SetEnvironmentVariable(
-                'RCUTILS_LOGGING_BUFFERED_STREAM', '0'
-            ),
-
-            # T=0: Start thread_configurator_node
-            thread_configurator,
-
-            # T=2: Start first target app (DDS discovery needs time)
-            launch.actions.TimerAction(
-                period=2.0,
-                actions=[test_app_1],
-            ),
-
-            # T=6: Send SIGINT to the first target app
-            launch.actions.TimerAction(
-                period=6.0,
-                actions=[
-                    launch.actions.EmitEvent(
-                        event=launch.events.process.SignalProcess(
-                            signal_number=signal.SIGINT,
-                            process_matcher=lambda action: action is test_app_1,
-                        )
-                    ),
-                ],
-            ),
-
-            # When the first app exits, start the second app
-            launch.actions.RegisterEventHandler(
-                launch.event_handlers.OnProcessExit(
-                    target_action=test_app_1,
-                    on_exit=[test_app_2],
-                )
-            ),
-
-            # T=12: ReadyToTest (enough time for second round of configuration)
-            launch.actions.TimerAction(
-                period=12.0,
-                actions=[launch_testing.actions.ReadyToTest()],
-            ),
-        ]),
+        launch.LaunchDescription(
+            [
+                launch.actions.SetEnvironmentVariable('RCUTILS_LOGGING_BUFFERED_STREAM', '0'),
+                # T=0: Start thread_configurator_node
+                thread_configurator,
+                # T=2: Start first target app (DDS discovery needs time)
+                launch.actions.TimerAction(
+                    period=2.0,
+                    actions=[test_app_1],
+                ),
+                # T=6: Send SIGINT to the first target app
+                launch.actions.TimerAction(
+                    period=6.0,
+                    actions=[
+                        launch.actions.EmitEvent(
+                            event=launch.events.process.SignalProcess(
+                                signal_number=signal.SIGINT,
+                                process_matcher=lambda action: action is test_app_1,
+                            )
+                        ),
+                    ],
+                ),
+                # When the first app exits, start the second app
+                launch.actions.RegisterEventHandler(
+                    launch.event_handlers.OnProcessExit(
+                        target_action=test_app_1,
+                        on_exit=[test_app_2],
+                    )
+                ),
+                # T=12: ReadyToTest (enough time for second round of configuration)
+                launch.actions.TimerAction(
+                    period=12.0,
+                    actions=[launch_testing.actions.ReadyToTest()],
+                ),
+            ]
+        ),
         {
             'thread_configurator': thread_configurator,
             'test_app_1': test_app_1,
@@ -157,7 +143,6 @@ def generate_test_description():
 
 
 class TestThreadConfiguratorRestart(unittest.TestCase):
-
     def test_reapply_logged(self, proc_output, thread_configurator):
         """Verify that the re-application path was exercised on restart."""
         proc_output.assertWaitFor(
@@ -183,11 +168,8 @@ class TestThreadConfiguratorRestart(unittest.TestCase):
 
 @launch_testing.post_shutdown_test()
 class TestThreadConfiguratorRestartShutdown(unittest.TestCase):
-
     def test_exit_codes(self, proc_info):
-        launch_testing.asserts.assertExitCodes(
-            proc_info, allowable_exit_codes=[0, -signal.SIGINT]
-        )
+        launch_testing.asserts.assertExitCodes(proc_info, allowable_exit_codes=[0, -signal.SIGINT])
 
     @classmethod
     def tearDownClass(cls):
