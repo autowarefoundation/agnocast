@@ -10,6 +10,9 @@
     KUNIT_CASE(test_case_ipc_ns_retired_when_unlink_daemon_dies),               \
     KUNIT_CASE(test_case_ipc_ns_exited_entry_drained_after_retirement),         \
     KUNIT_CASE(test_case_ipc_ns_exited_entry_drain_without_memory),             \
+    KUNIT_CASE(test_case_ipc_ns_alloc_failure_uses_state_created_meanwhile),    \
+    KUNIT_CASE(test_case_ipc_ns_lost_creation_race_uses_winner),                \
+    KUNIT_CASE(test_case_ipc_ns_lock_after_retirement_is_refused),              \
     KUNIT_CASE(test_case_ipc_ns_exited_entry_keeps_pid_after_retirement),       \
     KUNIT_CASE(test_case_ipc_ns_agent_reusing_stale_pid_is_removed),            \
     KUNIT_CASE(test_case_ipc_ns_exited_entry_kept_when_other_namespace_drains), \
@@ -49,6 +52,9 @@ void test_case_ipc_ns_retired_once_unlink_daemon_leaves(struct kunit * test);
 void test_case_ipc_ns_retired_when_unlink_daemon_dies(struct kunit * test);
 void test_case_ipc_ns_exited_entry_drained_after_retirement(struct kunit * test);
 void test_case_ipc_ns_exited_entry_drain_without_memory(struct kunit * test);
+void test_case_ipc_ns_alloc_failure_uses_state_created_meanwhile(struct kunit * test);
+void test_case_ipc_ns_lost_creation_race_uses_winner(struct kunit * test);
+void test_case_ipc_ns_lock_after_retirement_is_refused(struct kunit * test);
 void test_case_ipc_ns_exited_entry_keeps_pid_after_retirement(struct kunit * test);
 void test_case_ipc_ns_agent_reusing_stale_pid_is_removed(struct kunit * test);
 void test_case_ipc_ns_exited_entry_kept_when_other_namespace_drains(struct kunit * test);

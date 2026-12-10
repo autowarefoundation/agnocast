@@ -194,6 +194,16 @@ struct agnocast_ns * agnocast_ns_peek(const struct ipc_namespace * ipc_ns)
   rcu_read_unlock();
   return found;
 }
+
+struct agnocast_ns * agnocast_ns_get(const struct ipc_namespace * ipc_ns)
+{
+  return ns_get(ipc_ns);
+}
+
+bool agnocast_ns_lock_alive(struct agnocast_ns * ns, const bool write)
+{
+  return ns_lock_alive(ns, write);
+}
 #endif
 
 DEFINE_RAW_SPINLOCK(pid_queue_lock);

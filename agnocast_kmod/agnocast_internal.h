@@ -318,6 +318,9 @@ void agnocast_ns_retire_and_unlock(struct agnocast_ns * ns);
 #ifdef KUNIT_BUILD
 // Unlocked, unreferenced lookup, for KUnit cases that only check whether the state exists.
 struct agnocast_ns * agnocast_ns_peek(const struct ipc_namespace * ipc_ns);
+// A lookup's reference and its lock, split so a KUnit case can retire the namespace in between.
+struct agnocast_ns * agnocast_ns_get(const struct ipc_namespace * ipc_ns);
+bool agnocast_ns_lock_alive(struct agnocast_ns * ns, bool write);
 #endif
 
 // The discovery agent's liveness, owned by the kmod so the fork gate and the
