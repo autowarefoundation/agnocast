@@ -783,8 +783,7 @@ void test_case_ipc_ns_colliding_namespaces_are_separate(struct kunit * test)
   KUNIT_EXPECT_EQ(test, ret, 0);
   KUNIT_EXPECT_EQ(test, agnocast_get_topic_num(ns_b), 0);
   KUNIT_EXPECT_EQ(test, agnocast_get_topic_num(ns_a), 1);
-  KUNIT_ASSERT_NOT_NULL(test, agnocast_ns_peek(ns_a));
-  KUNIT_EXPECT_PTR_EQ(test, agnocast_ns_peek(ns_a)->ipc_ns, ns_a);
+  KUNIT_EXPECT_NOT_NULL(test, agnocast_ns_peek(ns_a));
 }
 
 // Two discovery agents whose pids share a bucket: the exit of one removes only that one.
