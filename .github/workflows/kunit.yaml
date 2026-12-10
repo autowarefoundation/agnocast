@@ -157,6 +157,11 @@ jobs:
             echo "::error::A sleeping function was called from atomic context. See the KTAP log for the stack trace."
             exit 1
           fi
+          # lockdep_assert_held* (enabled by CONFIG_PROVE_LOCKING) only show warning splat
+          if grep -E 'WARNING: ,* at (drivers/agnocast/|kernel/locking)' "${GITHUB_WORKSPACE}/kunit-build/test.log"; then
+            echo "::error::warning related to drivers/agnocast or kernel/locking detected. See the KTAP log for the stack trace."
+            exit 1
+          fi
 
       - name: Show KTAP results
         if: always()
