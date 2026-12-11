@@ -10,10 +10,14 @@
 
 namespace
 {
+// The file the agent registered on. The kernel module learns that the agent is gone
+// when this file is released, so it stays open until the agent deregisters or exits.
+int registered_fd = -1;
+
 // Open /dev/agnocast for the discovery-agent ioctls, or return -1 after printing why.
 int open_agnocast_device()
 {
-  int fd = open("/dev/agnocast", O_RDONLY);
+  int fd = open("/dev/agnocast", O_RDONLY | O_CLOEXEC);
   if (fd < 0) {
     if (errno == ENOENT) {
       fprintf(stderr, "%s", AGNOCAST_DEVICE_NOT_FOUND_MSG);
@@ -42,8 +46,13 @@ int agnocast_discovery_agent_register(uint32_t domain_id)
     return -1;
   }
 
-  close(fd);
-  return args.ret_owned_by_caller ? 0 : 1;
+  if (!args.ret_owned_by_caller) {
+    close(fd);
+    return 1;
+  }
+  if (registered_fd >= 0) close(registered_fd);
+  registered_fd = fd;
+  return 0;
 }
 
 // Read-only idle poll (the agent counts consecutive idle polls before exiting). Returns 1 (domain
@@ -83,6 +92,11 @@ int agnocast_discovery_agent_commit_exit(uint32_t domain_id)
   }
 
   close(fd);
+  // Deregistered: the kernel module has dropped the agent, so its file can go too.
+  if (args.ret_should_exit && registered_fd >= 0) {
+    close(registered_fd);
+    registered_fd = -1;
+  }
   return args.ret_should_exit ? 1 : 0;
 }
 

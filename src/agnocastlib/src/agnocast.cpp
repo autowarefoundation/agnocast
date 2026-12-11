@@ -541,6 +541,14 @@ pid_t spawn_daemon_process(Func && func)
       fail("setsid failed: %s");
     }
 
+    // Open a file of its own instead of sharing the parent's: the kernel module ties a registration
+    // to the file it was made on, and learns that its process is gone when that file is released.
+    close(agnocast_fd);
+    agnocast_fd = open("/dev/agnocast", O_RDWR | O_CLOEXEC);
+    if (agnocast_fd < 0) {
+      fail("Failed to reopen /dev/agnocast: %s");
+    }
+
     func();
     exit(0);
   }
@@ -557,7 +565,8 @@ struct initialize_agnocast_result initialize_agnocast(
     exit(EXIT_FAILURE);
   }
 
-  agnocast_fd = open("/dev/agnocast", O_RDWR);
+  // O_CLOEXEC: a program this process execs (the discovery agent) must not keep its file open.
+  agnocast_fd = open("/dev/agnocast", O_RDWR | O_CLOEXEC);
   if (agnocast_fd < 0) {
     if (errno == ENOENT) {
       RCLCPP_ERROR(logger, "%s", AGNOCAST_DEVICE_NOT_FOUND_MSG);
@@ -627,6 +636,12 @@ struct initialize_agnocast_result initialize_agnocast(
         "Agnocast observability.");
     } else {
       spawn_daemon_process([domain_id, agent_path]() {
+        // The kernel module drops the claim when the file it was made on is released,
+        // so this one file has to survive the exec below; the agent then holds it until it exits.
+        if (fcntl(agnocast_fd, F_SETFD, 0) < 0) {
+          write_stderr_with_errno("[ERROR] [Agnocast] Failed to keep the claim across exec", errno);
+          _exit(EXIT_FAILURE);
+        }
         // Claiming here rather than in the agent keeps the launch O(1): N processes starting at
         // once cost one fork each, not N Python interpreters.
         switch (claim_discovery_agent(domain_id)) {
