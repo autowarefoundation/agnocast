@@ -5,15 +5,6 @@ int major;
 struct class * agnocast_class;
 struct device * agnocast_device;
 
-// Only the functions in this file touch these two tables, so that adding, removing or marking an
-// entry always updates the namespace's counts with it.
-static DEFINE_HASHTABLE(proc_info_htable, PROC_INFO_HASH_BITS);
-static DEFINE_HASHTABLE(discovery_agent_htable, DISCOVERY_AGENT_HASH_BITS);
-// Serializes adding and removing entries in the two tables above across namespaces. Readers that
-// hold no namespace lock walk them under RCU. Innermost: taken under a namespace lock, never the
-// other way around.
-static DEFINE_SPINLOCK(agnocast_pid_index_lock);
-
 // Every IPC namespace that has registered something. Looked up under RCU on every ioctl; the
 // mutex only orders creating and retiring.
 static DEFINE_HASHTABLE(ns_htable, AGNOCAST_NS_HASH_BITS);
@@ -62,6 +53,8 @@ static struct agnocast_ns * ns_get_or_create(const struct ipc_namespace * ipc_ns
   hash_init(new_ns->topic_hashtable);
   hash_init(new_ns->bridge_htable);
   hash_init(new_ns->domain_rule_htable);
+  hash_init(new_ns->proc_htable);
+  hash_init(new_ns->agent_htable);
 
   mutex_lock(&ns_registry_lock);
   // Another task may have created it since the lookup above.
@@ -138,6 +131,9 @@ void agnocast_ns_read_unlock(struct agnocast_ns * ns)
 void agnocast_ns_retire_and_unlock(struct agnocast_ns * ns)
 {
   lockdep_assert_held_write(&ns->rwsem);
+  // Exited entries go with the namespace; no unlink daemon is left to drain them.
+  agnocast_remove_all_process_info(ns);
+  agnocast_remove_all_discovery_agents(ns);
   ns->dead = true;
   mutex_lock(&ns_registry_lock);
   hash_del_rcu(&ns->node);
@@ -156,6 +152,16 @@ void agnocast_ns_write_unlock(struct agnocast_ns * ns)
   }
   up_write(&ns->rwsem);
   ns_put(ns);
+}
+
+struct agnocast_ns * agnocast_ns_get_ref(const struct ipc_namespace * ipc_ns)
+{
+  return ns_get(ipc_ns);
+}
+
+bool agnocast_ns_write_lock_ref(struct agnocast_ns * ns)
+{
+  return ns_lock_alive(ns, true);
 }
 
 struct agnocast_ns * agnocast_ns_write_lock_any(void)
@@ -205,17 +211,6 @@ bool agnocast_ns_lock_alive(struct agnocast_ns * ns, const bool write)
   return ns_lock_alive(ns, write);
 }
 #endif
-
-DEFINE_RAW_SPINLOCK(pid_queue_lock);
-pid_t exit_pid_queue[EXIT_QUEUE_SIZE];
-uint32_t queue_head;
-uint32_t queue_tail;
-
-struct task_struct * worker_task;
-DECLARE_SWAIT_QUEUE_HEAD(worker_wait);
-int has_new_pid;
-
-struct tracepoint * tp_sched_process_exit;
 
 static void pre_handler_subscriber_exit(
   const struct agnocast_ns * ns, struct topic_wrapper * wrapper, const pid_t pid)
@@ -410,42 +405,16 @@ bool agnocast_is_referenced(struct entry_node * en)
   return !bitmap_empty(en->referencing_subscribers, MAX_TOPIC_LOCAL_ID);
 }
 
-// Only an entry of `ns` is returned: a pid may name an entry of another namespace (an exited
-// entry, or a reused pid; see #1685), which `ns`'s lock does not keep alive. The walk is under RCU
-// because other namespaces add and remove entries concurrently. What keeps the returned entry alive
-// is the caller's namespace lock: entries of a namespace are removed only under its lock (write).
+// Caller holds the namespace lock, which keeps the returned entry alive.
 struct process_info * agnocast_find_process_info(const struct agnocast_ns * ns, const pid_t pid)
 {
   lockdep_assert_held(&ns->rwsem);
-  struct process_info * found = NULL;
   struct process_info * proc_info;
-  rcu_read_lock();
-  hash_for_each_possible_rcu(proc_info_htable, proc_info, node, hash_min(pid, PROC_INFO_HASH_BITS))
+  hash_for_each_possible(ns->proc_htable, proc_info, node, hash_min(pid, PROC_INFO_HASH_BITS))
   {
-    if (proc_info->global_pid == pid) {
-      if (proc_info->ipc_ns == ns->ipc_ns) found = proc_info;
-      break;
-    }
+    if (proc_info->global_pid == pid) return proc_info;
   }
-  rcu_read_unlock();
-  return found;
-}
-
-// Host-wide, unlike agnocast_find_process_info(): a pid identifies one process across namespaces.
-bool agnocast_pid_has_process_info(const pid_t pid)
-{
-  bool found = false;
-  struct process_info * proc_info;
-  rcu_read_lock();
-  hash_for_each_possible_rcu(proc_info_htable, proc_info, node, hash_min(pid, PROC_INFO_HASH_BITS))
-  {
-    if (proc_info->global_pid == pid) {
-      found = true;
-      break;
-    }
-  }
-  rcu_read_unlock();
-  return found;
+  return NULL;
 }
 
 // Caller holds the namespace lock (write).
@@ -453,10 +422,7 @@ void agnocast_add_process_info(struct agnocast_ns * ns, struct process_info * pr
 {
   lockdep_assert_held_write(&ns->rwsem);
   INIT_HLIST_NODE(&proc_info->node);
-  spin_lock(&agnocast_pid_index_lock);
-  hash_add_rcu(
-    proc_info_htable, &proc_info->node, hash_min(proc_info->global_pid, PROC_INFO_HASH_BITS));
-  spin_unlock(&agnocast_pid_index_lock);
+  hash_add(ns->proc_htable, &proc_info->node, hash_min(proc_info->global_pid, PROC_INFO_HASH_BITS));
   ns->alive_proc_num++;
 }
 
@@ -466,44 +432,33 @@ void agnocast_remove_process_info(struct agnocast_ns * ns, struct process_info *
   lockdep_assert_held_write(&ns->rwsem);
   // An exited entry already stopped counting as alive when the exit cleanup marked it.
   if (!proc_info->exited) ns->alive_proc_num--;
-  spin_lock(&agnocast_pid_index_lock);
-  hash_del_rcu(&proc_info->node);
-  spin_unlock(&agnocast_pid_index_lock);
-  kfree_rcu(proc_info, rcu_head);
+  hash_del(&proc_info->node);
+  kfree(proc_info);
 }
 
 // It stops counting as alive now, so a namespace whose unlink daemon died with it can be retired.
-// A second call (a stale entry hit again through pid reuse, see #1685) leaves the count alone.
-// Caller holds the namespace lock (write).
+// A second call leaves the count alone. Caller holds the namespace lock (write).
 static void mark_process_exited(struct agnocast_ns * ns, struct process_info * proc_info)
 {
   lockdep_assert_held_write(&ns->rwsem);
   if (!proc_info->exited) ns->alive_proc_num--;
-  // agnocast_find_exited_process() can read this without the namespace lock.
+  // The KUnit-only pid-keyed views read this without the namespace lock.
   WRITE_ONCE(proc_info->exited, true);
 }
 
-// The first exited entry of this namespace, or -1. Exited entries outlive the namespace's state, so
-// this does not need it. Without the state, the walk can race an exit cleanup in a state recreated
-// meanwhile, hence READ_ONCE(); an entry missed that way is found on the daemon's next poll.
-pid_t agnocast_find_exited_process(const struct ipc_namespace * ipc_ns, pid_t * ret_local_pid)
+// The first exited entry of this namespace, or -1. Caller holds the namespace lock.
+pid_t agnocast_find_exited_process(const struct agnocast_ns * ns, pid_t * ret_local_pid)
 {
-  pid_t global_pid = -1;
+  lockdep_assert_held(&ns->rwsem);
   struct process_info * proc_info;
   int bkt;
-  rcu_read_lock();
-  hash_for_each_rcu(proc_info_htable, bkt, proc_info, node)
+  hash_for_each(ns->proc_htable, bkt, proc_info, node)
   {
-    if (proc_info->ipc_ns != ipc_ns || !READ_ONCE(proc_info->exited)) {
-      continue;
-    }
-
+    if (!proc_info->exited) continue;
     *ret_local_pid = proc_info->local_pid;
-    global_pid = proc_info->global_pid;
-    break;
+    return proc_info->global_pid;
   }
-  rcu_read_unlock();
-  return global_pid;
+  return -1;
 }
 
 // A bridge manager is per-(ipc_ns, domain): its UDS address carries
@@ -516,7 +471,7 @@ bool agnocast_has_alive_bridge_manager(const struct agnocast_ns * ns, const uint
   struct process_info * proc_info;
   int bkt;
   rcu_read_lock();
-  hash_for_each_rcu(proc_info_htable, bkt, proc_info, node)
+  hash_for_each(ns->proc_htable, bkt, proc_info, node)
   {
     if (
       ns->ipc_ns == proc_info->ipc_ns && proc_info->domain_id == domain_id &&
@@ -539,7 +494,7 @@ bool agnocast_has_alive_unlink_daemon(const struct agnocast_ns * ns)
   struct process_info * proc_info;
   int bkt;
   rcu_read_lock();
-  hash_for_each_rcu(proc_info_htable, bkt, proc_info, node)
+  hash_for_each(ns->proc_htable, bkt, proc_info, node)
   {
     if (ns->ipc_ns == proc_info->ipc_ns && proc_info->role == PROCESS_ROLE_UNLINK_DAEMON) {
       found = true;
@@ -558,7 +513,7 @@ int agnocast_get_process_num_except_unlink_daemon(const struct agnocast_ns * ns)
   struct process_info * proc_info;
   int bkt_proc_info;
   rcu_read_lock();
-  hash_for_each_rcu(proc_info_htable, bkt_proc_info, proc_info, node)
+  hash_for_each(ns->proc_htable, bkt_proc_info, proc_info, node)
   {
     if (ns->ipc_ns == proc_info->ipc_ns && proc_info->role != PROCESS_ROLE_UNLINK_DAEMON) {
       count++;
@@ -576,7 +531,7 @@ int agnocast_get_process_num_in_domain_except_unlink_daemon(
   struct process_info * proc_info;
   int bkt_proc_info;
   rcu_read_lock();
-  hash_for_each_rcu(proc_info_htable, bkt_proc_info, proc_info, node)
+  hash_for_each(ns->proc_htable, bkt_proc_info, proc_info, node)
   {
     if (
       ns->ipc_ns == proc_info->ipc_ns && proc_info->domain_id == domain_id &&
@@ -601,7 +556,7 @@ int agnocast_get_alive_process_num_in_domain_except_unlink_daemon(
   struct process_info * proc_info;
   int bkt_proc_info;
   rcu_read_lock();
-  hash_for_each_rcu(proc_info_htable, bkt_proc_info, proc_info, node)
+  hash_for_each(ns->proc_htable, bkt_proc_info, proc_info, node)
   {
     if (
       ns->ipc_ns == proc_info->ipc_ns && proc_info->domain_id == domain_id && !proc_info->exited &&
@@ -618,10 +573,7 @@ void agnocast_add_discovery_agent_info(struct agnocast_ns * ns, struct discovery
 {
   lockdep_assert_held_write(&ns->rwsem);
   INIT_HLIST_NODE(&agent->node);
-  spin_lock(&agnocast_pid_index_lock);
-  hash_add_rcu(
-    discovery_agent_htable, &agent->node, hash_min(agent->pid, DISCOVERY_AGENT_HASH_BITS));
-  spin_unlock(&agnocast_pid_index_lock);
+  hash_add(ns->agent_htable, &agent->node, hash_min(agent->pid, DISCOVERY_AGENT_HASH_BITS));
   ns->agent_num++;
 }
 
@@ -634,7 +586,7 @@ struct discovery_agent_info * agnocast_find_discovery_agent(
   struct discovery_agent_info * agent;
   int bkt;
   rcu_read_lock();
-  hash_for_each_rcu(discovery_agent_htable, bkt, agent, node)
+  hash_for_each(ns->agent_htable, bkt, agent, node)
   {
     if (agent->ipc_ns == ns->ipc_ns && agent->domain_id == domain_id) {
       found = agent;
@@ -645,34 +597,31 @@ struct discovery_agent_info * agnocast_find_discovery_agent(
   return found;
 }
 
-// Module unload: every namespace is gone, so no count needs updating.
-void agnocast_remove_all_process_info(void)
+// Retirement and module unload: the namespace is going, so no count needs updating.
+void agnocast_remove_all_process_info(struct agnocast_ns * ns)
 {
+  lockdep_assert_held_write(&ns->rwsem);
   struct process_info * proc_info;
   int bkt;
   struct hlist_node * tmp;
-  spin_lock(&agnocast_pid_index_lock);
-  hash_for_each_safe(proc_info_htable, bkt, tmp, proc_info, node)
+  hash_for_each_safe(ns->proc_htable, bkt, tmp, proc_info, node)
   {
-    hash_del_rcu(&proc_info->node);
-    kfree_rcu(proc_info, rcu_head);
+    hash_del(&proc_info->node);
+    kfree(proc_info);
   }
-  spin_unlock(&agnocast_pid_index_lock);
-  // No explicit synchronize_rcu() needed: kfree_rcu() defers freeing until after the grace period.
 }
 
-void agnocast_remove_all_discovery_agents(void)
+void agnocast_remove_all_discovery_agents(struct agnocast_ns * ns)
 {
+  lockdep_assert_held_write(&ns->rwsem);
   struct discovery_agent_info * agent;
   int bkt;
   struct hlist_node * tmp;
-  spin_lock(&agnocast_pid_index_lock);
-  hash_for_each_safe(discovery_agent_htable, bkt, tmp, agent, node)
+  hash_for_each_safe(ns->agent_htable, bkt, tmp, agent, node)
   {
-    hash_del_rcu(&agent->node);
-    kfree_rcu(agent, rcu_head);
+    hash_del(&agent->node);
+    kfree(agent);
   }
-  spin_unlock(&agnocast_pid_index_lock);
 }
 
 void agnocast_remove_entry_node(struct topic_wrapper * wrapper, struct entry_node * en)
@@ -681,142 +630,40 @@ void agnocast_remove_entry_node(struct topic_wrapper * wrapper, struct entry_nod
   kfree(en);
 }
 
-void agnocast_process_exit(void * data, struct task_struct * task)
-{
-  // Wait until all threads in the thread group have exited.
-  // The thread group leader isn't always the last to exit, so instead of checking
-  // pid == tgid, we check that no live threads remain in the group.
-  if (atomic_read(&task->signal->live) != 0) return;
-
-  // Skip non-Agnocast PIDs to avoid the full
-  // enqueue → wake → dequeue → rwsem pipeline for unrelated exits.
-  if (is_agnocast_pid(task->tgid)) agnocast_enqueue_exit_pid(task->tgid);
-}
-
-void agnocast_enqueue_exit_pid(const pid_t pid)
-{
-  uint32_t next;
-
-  bool need_wakeup = false;
-
-  raw_spin_lock(&pid_queue_lock);
-
-  next = (queue_tail + 1) & EXIT_QUEUE_MASK;
-
-  if (next != queue_head) {  // queue is not full
-    exit_pid_queue[queue_tail] = pid;
-    queue_tail = next;
-    // Pairs with smp_load_acquire() in the worker thread; ensures the queue write
-    // is visible before the worker observes has_new_pid == 1.
-    smp_store_release(&has_new_pid, 1);
-    need_wakeup = true;
-  }
-
-  raw_spin_unlock(&pid_queue_lock);
-
-  if (need_wakeup) {
-    swake_up_one(&worker_wait);
-  } else {
-    dev_warn(
-      agnocast_device,
-      "exit_pid_queue is full! consider expanding the queue size. (enqueue_exit_pid)\n");
-  }
-}
-
 // Caller holds the namespace lock (write).
 void agnocast_remove_discovery_agent_by_pid(struct agnocast_ns * ns, const pid_t pid)
 {
   lockdep_assert_held_write(&ns->rwsem);
   struct discovery_agent_info * agent;
   struct hlist_node * tmp;
-  spin_lock(&agnocast_pid_index_lock);
   hash_for_each_possible_safe(
-    discovery_agent_htable, agent, tmp, node, hash_min(pid, DISCOVERY_AGENT_HASH_BITS))
+    ns->agent_htable, agent, tmp, node, hash_min(pid, DISCOVERY_AGENT_HASH_BITS))
   {
-    if (agent->pid == pid && agent->ipc_ns == ns->ipc_ns) {
-      hash_del_rcu(&agent->node);
-      kfree_rcu(agent, rcu_head);
+    if (agent->pid == pid) {
+      hash_del(&agent->node);
+      kfree(agent);
       ns->agent_num--;
       break;
     }
   }
-  spin_unlock(&agnocast_pid_index_lock);
 }
 
-const struct ipc_namespace * agnocast_find_process_ipc_ns(const pid_t pid)
+void agnocast_cleanup_in_ns(struct agnocast_ns * ns, const pid_t pid)
 {
-  const struct ipc_namespace * ipc_ns = NULL;
-  struct process_info * proc_info;
-  rcu_read_lock();
-  hash_for_each_possible_rcu(proc_info_htable, proc_info, node, hash_min(pid, PROC_INFO_HASH_BITS))
-  {
-    if (proc_info->global_pid == pid) {
-      ipc_ns = proc_info->ipc_ns;
-      break;
-    }
-  }
-  rcu_read_unlock();
-  return ipc_ns;
-}
+  lockdep_assert_held_write(&ns->rwsem);
+  // An agent has no proc_info entry, so it is removed first; the lookup below then finds nothing.
+  agnocast_remove_discovery_agent_by_pid(ns, pid);
 
-const struct ipc_namespace * agnocast_find_discovery_agent_ipc_ns(const pid_t pid)
-{
-  const struct ipc_namespace * ipc_ns = NULL;
-  struct discovery_agent_info * agent;
-  rcu_read_lock();
-  hash_for_each_possible_rcu(
-    discovery_agent_htable, agent, node, hash_min(pid, DISCOVERY_AGENT_HASH_BITS))
-  {
-    if (agent->pid == pid) {
-      ipc_ns = agent->ipc_ns;
-      break;
-    }
-  }
-  rcu_read_unlock();
-  return ipc_ns;
-}
-
-// RCU-protected check: returns true if pid is a registered agnocast process or discovery agent.
-bool is_agnocast_pid(const pid_t pid)
-{
-  return agnocast_find_process_ipc_ns(pid) || agnocast_find_discovery_agent_ipc_ns(pid);
-}
-
-// Called from sched_process_exit tracepoint. Not an ioctl function, so we manage locks here
-// directly.
-void agnocast_process_exit_cleanup(const pid_t pid)
-{
-  // The discovery agent is tracked outside proc_info and has no proc_info entry, so drain it
-  // first, in its own namespace: the same pid may also have a stale exited proc_info left in
-  // another namespace, whose unlink daemon died before draining it. See #1685.
-  const struct ipc_namespace * agent_ipc_ns = agnocast_find_discovery_agent_ipc_ns(pid);
-  if (agent_ipc_ns) {
-    struct agnocast_ns * agent_ns = agnocast_ns_write_lock(agent_ipc_ns);
-    if (agent_ns) {
-      agnocast_remove_discovery_agent_by_pid(agent_ns, pid);
-      agnocast_ns_write_unlock(agent_ns);
-    }
-  }
-
-  const struct ipc_namespace * ipc_ns = agnocast_find_process_ipc_ns(pid);
-  if (!ipc_ns) return;
-
-  struct agnocast_ns * ns = agnocast_ns_write_lock(ipc_ns);
-  if (!ns) return;
-
-  // The PID was already filtered by is_agnocast_pid() in the kprobe handler, but the state may
-  // have changed between then and now (e.g., the process was already cleaned up by a prior call).
+  // The state may have changed meanwhile (e.g., the process was already cleaned up, or the unlink
+  // daemon deregistered itself before exiting).
   struct process_info * proc_info = agnocast_find_process_info(ns, pid);
-  if (!proc_info) {
-    agnocast_ns_write_unlock(ns);
-    return;
-  }
+  if (!proc_info) return;
 
   // No daemon can drain the daemon's own entry, so for this role registered means alive.
   if (proc_info->role == PROCESS_ROLE_UNLINK_DAEMON) {
     agnocast_remove_process_info(ns, proc_info);
   } else {
-    // This proc_info will be removed from proc_info_htable later by the unlink daemon.
+    // The unlink daemon drains this entry later, or it goes with the namespace.
     mark_process_exited(ns, proc_info);
   }
 
@@ -848,57 +695,180 @@ void agnocast_process_exit_cleanup(const pid_t pid)
     }
   }
 
-  agnocast_ns_write_unlock(ns);
-
 #ifndef KUNIT_BUILD
   dev_info(agnocast_device, "Process (pid=%d) has exited. (%s)\n", pid, __func__);
 #endif
 }
 
 #ifdef KUNIT_BUILD
+// KUnit-only, pid-keyed views over every namespace. The tests run single-threaded and a cleanup
+// runs only when a test releases a file, so the registry walk reads the tables without the
+// namespace locks; the cleanup takes the lock of each namespace it changes.
+
+static bool ns_has_live_pid(const struct agnocast_ns * ns, const pid_t pid)
+{
+  struct discovery_agent_info * agent;
+  hash_for_each_possible(ns->agent_htable, agent, node, hash_min(pid, DISCOVERY_AGENT_HASH_BITS))
+  {
+    if (agent->pid == pid) return true;
+  }
+  struct process_info * proc_info;
+  hash_for_each_possible(ns->proc_htable, proc_info, node, hash_min(pid, PROC_INFO_HASH_BITS))
+  {
+    if (proc_info->global_pid == pid && !proc_info->exited) return true;
+  }
+  return false;
+}
+
+// The files the setup helpers gave to registered processes, keyed by pid.
+struct kunit_file
+{
+  struct hlist_node node;
+  pid_t pid;
+  struct file * file;
+};
+static DEFINE_HASHTABLE(kunit_files, 10);
+
+void agnocast_kunit_tie_process_file(const struct ipc_namespace * ipc_ns, const pid_t pid)
+{
+  struct kunit_file * kf = kzalloc(sizeof(*kf), GFP_KERNEL);
+  struct file * file = kzalloc(sizeof(*file), GFP_KERNEL);
+  if (!kf || !file) {
+    kfree(kf);
+    kfree(file);
+    return;
+  }
+  agnocast_kunit_tie_file(file, ipc_ns, pid);
+  kf->pid = pid;
+  kf->file = file;
+  hash_add(kunit_files, &kf->node, hash_min(pid, 10));
+}
+
+// Returns whether the pid had a file.
+static bool release_kunit_files_of(const pid_t pid)
+{
+  bool any = false;
+  struct kunit_file * kf;
+  struct hlist_node * tmp;
+  hash_for_each_possible_safe(kunit_files, kf, tmp, node, hash_min(pid, 10))
+  {
+    if (kf->pid != pid) continue;
+    agnocast_release(NULL, kf->file);
+    kfree(kf->file);
+    hash_del(&kf->node);
+    kfree(kf);
+    any = true;
+  }
+  return any;
+}
+
+void agnocast_kunit_release_all_files(void)
+{
+  struct kunit_file * kf;
+  struct hlist_node * tmp;
+  int bkt;
+  hash_for_each_safe(kunit_files, bkt, tmp, kf, node)
+  {
+    agnocast_release(NULL, kf->file);
+    kfree(kf->file);
+    hash_del(&kf->node);
+    kfree(kf);
+  }
+}
+
+// What the exit of the pid does: its files are released (the real exit path). A registration made
+// without a file (a test calling the ioctl directly) is cleaned up in every namespace the pid is
+// live in, which is what the release would have done.
+void agnocast_process_exit_cleanup(const pid_t pid)
+{
+  release_kunit_files_of(pid);
+  for (;;) {
+    struct agnocast_ns * found = NULL;
+    struct agnocast_ns * ns;
+    int bkt;
+    mutex_lock(&ns_registry_lock);
+    hash_for_each(ns_htable, bkt, ns, node)
+    {
+      if (!ns->dead && ns_has_live_pid(ns, pid) && refcount_inc_not_zero(&ns->ref)) {
+        found = ns;
+        break;
+      }
+    }
+    mutex_unlock(&ns_registry_lock);
+    if (!found) return;
+    if (!ns_lock_alive(found, true)) continue;
+    agnocast_cleanup_in_ns(found, pid);
+    agnocast_ns_write_unlock(found);
+  }
+}
+
+bool agnocast_pid_has_process_info(const pid_t pid)
+{
+  bool has = false;
+  struct agnocast_ns * ns;
+  int bkt;
+  mutex_lock(&ns_registry_lock);
+  hash_for_each(ns_htable, bkt, ns, node)
+  {
+    struct process_info * proc_info;
+    hash_for_each_possible(ns->proc_htable, proc_info, node, hash_min(pid, PROC_INFO_HASH_BITS))
+    {
+      if (proc_info->global_pid == pid) has = true;
+    }
+  }
+  mutex_unlock(&ns_registry_lock);
+  return has;
+}
+
 int agnocast_get_alive_proc_num(void)
 {
   int count = 0;
-  struct process_info * proc_info;
-  int bkt_proc_info;
-  rcu_read_lock();
-  hash_for_each_rcu(proc_info_htable, bkt_proc_info, proc_info, node)
+  struct agnocast_ns * ns;
+  int bkt;
+  mutex_lock(&ns_registry_lock);
+  hash_for_each(ns_htable, bkt, ns, node)
   {
-    if (!READ_ONCE(proc_info->exited)) {
-      count++;
+    struct process_info * proc_info;
+    int bkt_proc_info;
+    hash_for_each(ns->proc_htable, bkt_proc_info, proc_info, node)
+    {
+      if (!READ_ONCE(proc_info->exited)) count++;
     }
   }
-  rcu_read_unlock();
+  mutex_unlock(&ns_registry_lock);
   return count;
 }
 
 int agnocast_get_discovery_agent_num(void)
 {
   int count = 0;
-  struct discovery_agent_info * agent;
+  struct agnocast_ns * ns;
   int bkt;
-  rcu_read_lock();
-  hash_for_each_rcu(discovery_agent_htable, bkt, agent, node)
+  mutex_lock(&ns_registry_lock);
+  hash_for_each(ns_htable, bkt, ns, node)
   {
-    count++;
+    count += ns->agent_num;
   }
-  rcu_read_unlock();
+  mutex_unlock(&ns_registry_lock);
   return count;
 }
 
+// True if the pid's entry has exited, or is gone with a retired namespace or drained.
 bool agnocast_is_proc_exited(const pid_t pid)
 {
-  bool exited = false;
-  struct process_info * proc_info;
-  rcu_read_lock();
-  hash_for_each_possible_rcu(proc_info_htable, proc_info, node, hash_min(pid, PROC_INFO_HASH_BITS))
+  bool live = false;
+  struct agnocast_ns * ns;
+  int bkt;
+  mutex_lock(&ns_registry_lock);
+  hash_for_each(ns_htable, bkt, ns, node)
   {
-    if (proc_info->global_pid == pid) {
-      exited = READ_ONCE(proc_info->exited);
-      break;
+    struct process_info * proc_info;
+    hash_for_each_possible(ns->proc_htable, proc_info, node, hash_min(pid, PROC_INFO_HASH_BITS))
+    {
+      if (proc_info->global_pid == pid && !READ_ONCE(proc_info->exited)) live = true;
     }
   }
-  rcu_read_unlock();
-  return exited;
+  mutex_unlock(&ns_registry_lock);
+  return !live;
 }
 #endif

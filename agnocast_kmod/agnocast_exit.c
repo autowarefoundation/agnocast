@@ -55,23 +55,6 @@ void agnocast_exit_free_data(void)
     remove_all_domain_rules(ns);
     agnocast_ns_retire_and_unlock(ns);
   }
-  // Every namespace is retired, so an exit cleanup still running finds none to lock.
-  agnocast_remove_all_process_info();
-  agnocast_remove_all_discovery_agents();
-}
-
-void agnocast_exit_kthread(void)
-{
-  // kthread_stop() wakes the worker itself; the wait condition includes kthread_should_stop().
-  kthread_stop(worker_task);
-}
-
-void agnocast_exit_exit_hook(void)
-{
-  if (tp_sched_process_exit) {
-    tracepoint_probe_unregister(tp_sched_process_exit, agnocast_process_exit, NULL);
-    tracepoint_synchronize_unregister();
-  }
 }
 
 void agnocast_exit_device(void)

@@ -372,9 +372,8 @@ void test_case_domain_bridge_exit_frees_shared_struct(struct kunit * test)
 
   // Both domains' processes exit: each wrapper is dropped as its domain empties,
   // and the shared struct is freed only with the last one (KASAN checks the free).
-  agnocast_enqueue_exit_pid(1000);
-  agnocast_enqueue_exit_pid(1001);
-  msleep(20);  // let exit_worker_thread drain both pids
+  agnocast_process_exit_cleanup(1000);
+  agnocast_process_exit_cleanup(1001);
 
   KUNIT_EXPECT_EQ(test, agnocast_topic_wrapper_refcnt(TOPIC_NAME, current->nsproxy->ipc_ns, 1), 0);
   KUNIT_EXPECT_EQ(test, agnocast_topic_wrapper_refcnt(TOPIC_NAME, current->nsproxy->ipc_ns, 2), 0);

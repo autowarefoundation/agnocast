@@ -2,6 +2,7 @@
 #include "agnocast_kunit_add_process.h"
 
 #include "../agnocast.h"
+#include "../agnocast_internal.h"
 #include "../agnocast_memory_allocator.h"
 
 #include <kunit/test.h>
@@ -231,8 +232,8 @@ void test_case_add_process_unlink_daemon_removed_on_death(struct kunit * test)
   agnocast_process_exit_cleanup(app_pid);
   agnocast_process_exit_cleanup(daemon_pid);
 
-  // Assert: only the application's entry is left for a replacement daemon to drain. The next
-  // process to register starts that daemon; it is registered directly here.
+  // Assert: with the daemon gone too, the namespace was retired and the application's
+  // exited entry went with it, so a replacement daemon has nothing to drain.
   const pid_t new_daemon_pid = pid++;
   union ioctl_add_process_args new_daemon_args;
   KUNIT_ASSERT_EQ(
@@ -241,11 +242,8 @@ void test_case_add_process_unlink_daemon_removed_on_death(struct kunit * test)
       new_daemon_pid, current->nsproxy->ipc_ns, PROCESS_ROLE_UNLINK_DAEMON, 0, &new_daemon_args),
     0);
   struct ioctl_get_exit_process_args exit_args = {};
-  KUNIT_EXPECT_EQ(
-    test, agnocast_ioctl_get_exit_process(current->nsproxy->ipc_ns, &exit_args), app_pid);
-  bool daemon_should_exit = false;
-  agnocast_commit_exit_process(current->nsproxy->ipc_ns, app_pid, -1, &daemon_should_exit);
   KUNIT_EXPECT_EQ(test, agnocast_ioctl_get_exit_process(current->nsproxy->ipc_ns, &exit_args), -1);
+  KUNIT_EXPECT_FALSE(test, agnocast_pid_has_process_info(app_pid));
 }
 
 // poll_for_unlink()'s drain loop discards the flag from a commit that returned a pid, so
@@ -413,5 +411,5 @@ void test_case_add_process_too_many(struct kunit * test)
 
   KUNIT_EXPECT_EQ(test, ret, -ENOMEM);
   KUNIT_EXPECT_EQ(test, agnocast_get_alive_proc_num(), mempool_num);
-  KUNIT_EXPECT_FALSE(test, agnocast_is_proc_exited(local_pid));
+  KUNIT_EXPECT_FALSE(test, agnocast_pid_has_process_info(local_pid));
 }

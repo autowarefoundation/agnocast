@@ -157,8 +157,7 @@ void test_case_remove_subscriber_triggers_gc(struct kunit * test)
     agnocast_increment_message_entry_rc(TOPIC_NAME, current->nsproxy->ipc_ns, sub_id, entry_id);
   KUNIT_ASSERT_EQ(test, ret, 0);
 
-  agnocast_enqueue_exit_pid(pub_pid);
-  msleep(10);  // wait exit
+  agnocast_process_exit_cleanup(pub_pid);
 
   KUNIT_ASSERT_TRUE(test, agnocast_is_proc_exited(pub_pid));
   KUNIT_ASSERT_TRUE(
@@ -192,8 +191,7 @@ void test_case_remove_subscriber_shared_ref_gc(struct kunit * test)
   agnocast_increment_message_entry_rc(TOPIC_NAME, current->nsproxy->ipc_ns, sub1_id, entry_id);
   agnocast_increment_message_entry_rc(TOPIC_NAME, current->nsproxy->ipc_ns, sub2_id, entry_id);
 
-  agnocast_enqueue_exit_pid(pub_pid);
-  msleep(10);
+  agnocast_process_exit_cleanup(pub_pid);
 
   // Act
   agnocast_ioctl_remove_subscriber(TOPIC_NAME, current->nsproxy->ipc_ns, sub1_id);

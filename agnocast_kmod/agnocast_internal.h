@@ -18,7 +18,6 @@
 #include <linux/rwsem.h>
 #include <linux/slab.h>  // kmalloc, kfree
 #include <linux/swait.h>
-#include <linux/tracepoint.h>
 #include <linux/version.h>
 
 extern int major;
@@ -36,7 +35,6 @@ extern struct device * agnocast_device;
 //   2. topic->rwsem           (per-topic, in struct topic_struct)
 //   3. One of the leaf locks below, never two at once:
 //      - the namespace registry mutex (agnocast_internal.c)
-//      - agnocast_pid_index_lock      (agnocast_internal.c)
 //      - mempool_lock                 (agnocast_memory_allocator.c)
 // Two namespace locks are never held at once.
 //
@@ -279,14 +277,19 @@ struct agnocast_ns
   // then sees it once it has the lock, and looks the namespace up again.
   bool dead;
   // This namespace's process_info entries that have not exited yet, the unlink daemon's included.
-  // An exited entry stays in proc_info_htable until the unlink daemon drains it, but does not keep
-  // the namespace: only a live unlink daemon can drain it, and that daemon is counted here.
+  // An exited entry stays in proc_htable until the unlink daemon drains it, but does not keep the
+  // namespace: only a live unlink daemon can drain it, and that daemon is counted here. When the
+  // namespace is retired, its exited entries go with it.
   uint32_t alive_proc_num;
-  // This namespace's entries in discovery_agent_htable.
+  // This namespace's entries in agent_htable.
   uint32_t agent_num;
   DECLARE_HASHTABLE(topic_hashtable, TOPIC_HASH_BITS);
   DECLARE_HASHTABLE(bridge_htable, TOPIC_HASH_BITS);
   DECLARE_HASHTABLE(domain_rule_htable, TOPIC_HASH_BITS);
+  // The processes and discovery agents of this namespace. They need no host-wide, pid-keyed table:
+  // the release of the file a process registered on knows the namespace.
+  DECLARE_HASHTABLE(proc_htable, PROC_INFO_HASH_BITS);
+  DECLARE_HASHTABLE(agent_htable, DISCOVERY_AGENT_HASH_BITS);
 };
 
 // The namespace state is allocated through this wrapper so the KUnit build can make it fail; see
@@ -321,11 +324,21 @@ struct agnocast_ns * agnocast_ns_peek(const struct ipc_namespace * ipc_ns);
 // A lookup's reference and its lock, split so a KUnit case can retire the namespace in between.
 struct agnocast_ns * agnocast_ns_get(const struct ipc_namespace * ipc_ns);
 bool agnocast_ns_lock_alive(struct agnocast_ns * ns, bool write);
+// Whether any namespace has an entry, live or exited, for the pid.
+bool agnocast_pid_has_process_info(const pid_t pid);
+// What add_process_cmd() / add_discovery_agent_cmd() do with the caller's file.
+void agnocast_kunit_tie_file(
+  struct file * file, const struct ipc_namespace * ipc_ns, const pid_t pid);
+// Give a registered process a file of its own, so agnocast_process_exit_cleanup()
+// cleans it up through agnocast_release() as a real exit would.
+void agnocast_kunit_tie_process_file(const struct ipc_namespace * ipc_ns, const pid_t pid);
+// Releases the files still open at the end of a test case.
+void agnocast_kunit_release_all_files(void);
 #endif
 
 // The discovery agent's liveness, owned by the kmod so the fork gate and the
 // singleton claim share one source of truth (no userspace flock). Hashed by pid
-// (removal and is_agnocast_pid() are by pid); a (ns, domain) lookup scans. Unlike
+// (removal is by pid); a (ns, domain) lookup scans. Unlike
 // process_info there is no `exited` flag: the entry is removed the moment the
 // agent exits, so "registered" always means "alive".
 struct discovery_agent_info
@@ -334,19 +347,12 @@ struct discovery_agent_info
   const struct ipc_namespace * ipc_ns;
   uint32_t domain_id;
   struct hlist_node node;
-  struct rcu_head rcu_head;  // read from the atomic sched_process_exit path via is_agnocast_pid()
+  struct rcu_head rcu_head;
 };
 
 // Caller holds the namespace lock.
 struct discovery_agent_info * agnocast_find_discovery_agent(
   const struct agnocast_ns * ns, const uint32_t domain_id);
-// The namespace a pid registered its process_info / discovery agent in, or NULL. Only a key for
-// agnocast_ns_write_lock(): the entry itself may be gone by the time the caller has the lock.
-// Looked up separately because one pid can have both, in different namespaces: a stale exited
-// process_info and a live discovery agent that reused the pid.
-const struct ipc_namespace * agnocast_find_process_ipc_ns(const pid_t pid);
-const struct ipc_namespace * agnocast_find_discovery_agent_ipc_ns(const pid_t pid);
-
 int agnocast_get_size_sub_info_htable(struct topic_wrapper * wrapper);
 
 int agnocast_get_size_pub_info_htable(struct topic_wrapper * wrapper);
@@ -359,10 +365,9 @@ bool agnocast_is_referenced(struct entry_node * en);
 
 // Caller holds the namespace lock.
 struct process_info * agnocast_find_process_info(const struct agnocast_ns * ns, const pid_t pid);
-bool agnocast_pid_has_process_info(const pid_t pid);
-// The process and discovery-agent tables are private to agnocast_internal.c. The functions below
-// are the only ways to change them, so each change keeps the namespace's alive_proc_num and
-// agent_num in step.
+// The per-namespace process and discovery-agent tables are touched only in agnocast_internal.c. The
+// functions below are the only ways to change them, so each change keeps the namespace's
+// alive_proc_num and agent_num in step.
 
 // Caller holds the namespace lock (write).
 void agnocast_add_process_info(struct agnocast_ns * ns, struct process_info * proc_info);
@@ -380,11 +385,11 @@ int agnocast_get_process_num_in_domain_except_unlink_daemon(
 int agnocast_get_alive_process_num_in_domain_except_unlink_daemon(
   const struct agnocast_ns * ns, const uint32_t domain_id);
 // Read only, under RCU. Needs no namespace lock: exited entries outlive the namespace's state.
-pid_t agnocast_find_exited_process(const struct ipc_namespace * ipc_ns, pid_t * ret_local_pid);
+pid_t agnocast_find_exited_process(const struct agnocast_ns * ns, pid_t * ret_local_pid);
 
 // Module unload only.
-void agnocast_remove_all_process_info(void);
-void agnocast_remove_all_discovery_agents(void);
+void agnocast_remove_all_process_info(struct agnocast_ns * ns);
+void agnocast_remove_all_discovery_agents(struct agnocast_ns * ns);
 
 void agnocast_remove_entry_node(struct topic_wrapper * wrapper, struct entry_node * en);
 
@@ -404,24 +409,14 @@ void agnocast_unlink_subscriber_info(
 void agnocast_rebuild_notify_lists(struct topic_wrapper * wrapper);
 
 long agnocast_ioctl(struct file * file, unsigned int cmd, unsigned long arg);
+int agnocast_release(struct inode * inode, struct file * file);
 
-// Ring buffer to hold exited pids.
-// EXIT_QUEUE_SIZE (65536) far exceeds mempool_num (default 4096), and only Agnocast PIDs are
-// enqueued (via is_agnocast_pid()), each exiting at most once, so the ring buffer cannot overflow.
-// pid_queue_lock is a raw_spinlock_t and worker_wait an swait queue because
-// agnocast_enqueue_exit_pid() runs in tracepoint context, where sleeping locks are forbidden on
-// PREEMPT_RT (spinlock_t, including the one embedded in wait_queue_head, becomes a sleeping
-// rt_mutex there). No taker runs in IRQ context, so the plain lock variants (without _irqsave)
-// suffice.
-extern raw_spinlock_t pid_queue_lock;
-extern pid_t exit_pid_queue[EXIT_QUEUE_SIZE];
-extern uint32_t queue_head;
-extern uint32_t queue_tail;
-
-extern struct task_struct * worker_task;
-extern struct swait_queue_head worker_wait;
-extern int has_new_pid;
-
-extern struct tracepoint * tp_sched_process_exit;
-
-void agnocast_process_exit(void * data, struct task_struct * task);
+// What a file that registered a process or an agent ties it to, so the release can
+// clean up without looking the pid up. Holds a reference on the namespace state.
+struct agnocast_ns * agnocast_ns_get_ref(const struct ipc_namespace * ipc_ns);
+// Write-locks the state the reference points to and keeps the reference for the unlock, or drops
+// the reference and returns false if the state was retired meanwhile.
+bool agnocast_ns_write_lock_ref(struct agnocast_ns * ns);
+// Cleans up one process or agent of `ns` after its file is gone. Caller holds the namespace lock
+// (write).
+void agnocast_cleanup_in_ns(struct agnocast_ns * ns, const pid_t pid);

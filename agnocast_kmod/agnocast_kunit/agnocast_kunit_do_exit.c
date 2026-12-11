@@ -86,10 +86,10 @@ void test_case_is_agnocast_pid(struct kunit * test)
   setup_processes(test, 1);
 
   // Assert: registered PID should be found
-  KUNIT_EXPECT_TRUE(test, is_agnocast_pid(PID_BASE));
+  KUNIT_EXPECT_TRUE(test, agnocast_pid_has_process_info(PID_BASE));
 
   // Assert: unregistered PID should not be found
-  KUNIT_EXPECT_FALSE(test, is_agnocast_pid(PID_BASE + 999));
+  KUNIT_EXPECT_FALSE(test, agnocast_pid_has_process_info(PID_BASE + 999));
 }
 
 void test_case_do_exit(struct kunit * test)
@@ -99,10 +99,7 @@ void test_case_do_exit(struct kunit * test)
   setup_processes(test, process_num);
 
   // Act
-  agnocast_enqueue_exit_pid(PID_BASE);
-
-  // wait for exit_worker_thread to handle process exit
-  msleep(10);
+  agnocast_process_exit_cleanup(PID_BASE);
 
   // Assert
   KUNIT_EXPECT_EQ(test, agnocast_get_alive_proc_num(), 0);
@@ -113,18 +110,14 @@ void test_case_do_exit_many(struct kunit * test)
 {
   // Arrange
   const int agnocast_process_num = mempool_num;
-  const int non_agnocast_process_num = EXIT_QUEUE_SIZE - agnocast_process_num;
+  const int non_agnocast_process_num = 1000;
   setup_processes(test, agnocast_process_num);
 
   // Act
   for (int i = 0; i < agnocast_process_num + non_agnocast_process_num; i++) {
     const pid_t pid = PID_BASE + i;
-    agnocast_enqueue_exit_pid(pid);
+    agnocast_process_exit_cleanup(pid);
   }
-
-  // Wait until exit_worker_thread drains the queue, so the next test does not wait behind it.
-  // On a PREEMPT_RT kernel under QEMU, this can take longer than 100 ms.
-  for (int i = 0; i < 500 && READ_ONCE(has_new_pid); i++) msleep(20);
 
   // Assert
   KUNIT_EXPECT_EQ(test, agnocast_get_alive_proc_num(), 0);
@@ -150,10 +143,7 @@ void test_case_do_exit_with_publisher(struct kunit * test)
   KUNIT_EXPECT_EQ(test, get_publisher_num_args.ret_publisher_num, 1);
 
   // Act
-  agnocast_enqueue_exit_pid(publisher_pid);
-
-  // wait for exit_worker_thread to handle process exit
-  msleep(10);
+  agnocast_process_exit_cleanup(publisher_pid);
 
   // Assert
   KUNIT_EXPECT_EQ(test, agnocast_get_alive_proc_num(), 0);
@@ -176,10 +166,7 @@ void test_case_do_exit_with_subscriber(struct kunit * test)
   KUNIT_ASSERT_EQ(test, get_subscriber_num_args.ret_other_process_subscriber_num, 1);
 
   // Act
-  agnocast_enqueue_exit_pid(subscriber_pid);
-
-  // wait for exit_worker_thread to handle process exit
-  msleep(10);
+  agnocast_process_exit_cleanup(subscriber_pid);
 
   // Assert
   KUNIT_EXPECT_EQ(test, agnocast_get_alive_proc_num(), 0);
@@ -211,10 +198,7 @@ void test_case_do_exit_with_many_pubsub_in_one_process(struct kunit * test)
   KUNIT_ASSERT_EQ(test, get_subscriber_num_args.ret_other_process_subscriber_num, 2);
 
   // Act
-  agnocast_enqueue_exit_pid(pid);
-
-  // wait for exit_worker_thread to handle process exit
-  msleep(10);
+  agnocast_process_exit_cleanup(pid);
 
   // Assert
   KUNIT_EXPECT_EQ(test, agnocast_get_alive_proc_num(), 0);
@@ -253,10 +237,7 @@ void test_case_do_exit_with_many_pubsub_in_different_processes_and_publisher_exi
   KUNIT_ASSERT_EQ(test, get_subscriber_num_args.ret_other_process_subscriber_num, 2);
 
   // Act
-  agnocast_enqueue_exit_pid(publisher_pid1);
-
-  // wait for exit_worker_thread to handle process exit
-  msleep(10);
+  agnocast_process_exit_cleanup(publisher_pid1);
 
   // Assert
   int ret2 = agnocast_ioctl_get_subscriber_num(
@@ -316,10 +297,7 @@ void test_case_do_exit_with_many_pubsub_in_different_processes_and_subscriber_ex
   KUNIT_ASSERT_EQ(test, get_subscriber_num_args.ret_other_process_subscriber_num, 2);
 
   // Act
-  agnocast_enqueue_exit_pid(subscriber_pid1);
-
-  // wait for exit_worker_thread to handle process exit
-  msleep(10);
+  agnocast_process_exit_cleanup(subscriber_pid1);
 
   // Assert
   int ret2 = agnocast_ioctl_get_subscriber_num(
@@ -379,13 +357,10 @@ void test_case_do_exit_with_many_pubsub_in_different_processes_and_all_pubsub_ex
   KUNIT_ASSERT_EQ(test, get_subscriber_num_args.ret_other_process_subscriber_num, 2);
 
   // Act
-  agnocast_enqueue_exit_pid(publisher_pid1);
-  agnocast_enqueue_exit_pid(publisher_pid2);
-  agnocast_enqueue_exit_pid(subscriber_pid1);
-  agnocast_enqueue_exit_pid(subscriber_pid2);
-
-  // wait for exit_worker_thread to handle process exit
-  msleep(10);
+  agnocast_process_exit_cleanup(publisher_pid1);
+  agnocast_process_exit_cleanup(publisher_pid2);
+  agnocast_process_exit_cleanup(subscriber_pid1);
+  agnocast_process_exit_cleanup(subscriber_pid2);
 
   // Assert
   int ret2 = agnocast_ioctl_get_subscriber_num(
@@ -419,10 +394,7 @@ void test_case_do_exit_with_entry(struct kunit * test)
   // Publishers do not participate in reference counting; entry has no references.
 
   // Act
-  agnocast_enqueue_exit_pid(publisher_pid);
-
-  // wait for exit_worker_thread to handle process exit
-  msleep(10);
+  agnocast_process_exit_cleanup(publisher_pid);
 
   // Assert
   KUNIT_EXPECT_EQ(test, agnocast_get_alive_proc_num(), 0);
@@ -470,10 +442,7 @@ void test_case_do_exit_with_entry_with_subscriber_reference(struct kunit * test)
     test, agnocast_get_entry_rc(TOPIC_NAME, current->nsproxy->ipc_ns, entry_id, subscriber_id), 1);
 
   // Act
-  agnocast_enqueue_exit_pid(subscriber_pid);
-
-  // wait for exit_worker_thread to handle process exit
-  msleep(10);
+  agnocast_process_exit_cleanup(subscriber_pid);
 
   // Assert
   int ret4 = agnocast_ioctl_get_subscriber_num(
@@ -527,10 +496,7 @@ void test_case_do_exit_with_multi_references_publisher_exit_first(struct kunit *
     test, agnocast_get_entry_rc(TOPIC_NAME, current->nsproxy->ipc_ns, entry_id, subscriber_id), 1);
 
   // Act: Publisher exits first
-  agnocast_enqueue_exit_pid(publisher_pid);
-
-  // wait for exit_worker_thread to handle process exit
-  msleep(10);
+  agnocast_process_exit_cleanup(publisher_pid);
 
   // Assert: Entry still exists because subscriber holds a reference
   int ret3 = agnocast_ioctl_get_subscriber_num(
@@ -555,10 +521,7 @@ void test_case_do_exit_with_multi_references_publisher_exit_first(struct kunit *
     test, agnocast_get_entry_rc(TOPIC_NAME, current->nsproxy->ipc_ns, entry_id, subscriber_id), 1);
 
   // Act: Subscriber exits
-  agnocast_enqueue_exit_pid(subscriber_pid);
-
-  // wait for exit_worker_thread to handle process exit
-  msleep(10);
+  agnocast_process_exit_cleanup(subscriber_pid);
 
   // Assert: Everything is cleaned up
   int ret5 = agnocast_ioctl_get_subscriber_num(
@@ -609,10 +572,7 @@ void test_case_do_exit_with_multi_references_subscriber_exit_first(struct kunit 
     test, agnocast_get_entry_rc(TOPIC_NAME, current->nsproxy->ipc_ns, entry_id, subscriber_id), 1);
 
   // Act: Subscriber exits first
-  agnocast_enqueue_exit_pid(subscriber_pid);
-
-  // wait for exit_worker_thread to handle process exit
-  msleep(10);
+  agnocast_process_exit_cleanup(subscriber_pid);
 
   // Assert: Entry still exists (owned by publisher), but has no references
   int ret3 = agnocast_ioctl_get_subscriber_num(
@@ -637,10 +597,7 @@ void test_case_do_exit_with_multi_references_subscriber_exit_first(struct kunit 
     test, agnocast_get_entry_rc(TOPIC_NAME, current->nsproxy->ipc_ns, entry_id, subscriber_id), 0);
 
   // Act
-  agnocast_enqueue_exit_pid(publisher_pid);
-
-  // wait for exit_worker_thread to handle process exit
-  msleep(10);
+  agnocast_process_exit_cleanup(publisher_pid);
 
   // Assert
   int ret5 = agnocast_ioctl_get_subscriber_num(
@@ -671,8 +628,7 @@ void test_case_do_exit_releases_notify_context(struct kunit * test)
   KUNIT_ASSERT_EQ(test, agnocast_kunit_eventfd_outstanding(), (int64_t)1);
 
   // Act
-  agnocast_enqueue_exit_pid(subscriber_pid);
-  msleep(20);  // wait for exit_worker_thread to handle process exit
+  agnocast_process_exit_cleanup(subscriber_pid);
   KUNIT_ASSERT_TRUE(test, agnocast_is_proc_exited(subscriber_pid));
 
   // Assert
@@ -700,8 +656,7 @@ void test_case_do_exit_releases_notify_contexts_of_multiple_subscribers(struct k
   KUNIT_ASSERT_EQ(test, agnocast_kunit_eventfd_outstanding(), (int64_t)subscriber_num);
 
   // Act
-  agnocast_enqueue_exit_pid(subscriber_pid);
-  msleep(20);  // wait for exit_worker_thread to handle process exit
+  agnocast_process_exit_cleanup(subscriber_pid);
   KUNIT_ASSERT_TRUE(test, agnocast_is_proc_exited(subscriber_pid));
 
   // Assert

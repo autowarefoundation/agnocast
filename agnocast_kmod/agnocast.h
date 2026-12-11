@@ -9,18 +9,9 @@
 // ================================================
 // public macros and functions in agnocast_main.c
 
-// From experience, EXIT_QUEUE_SIZE_BITS should be greater than 10
-#define EXIT_QUEUE_SIZE_BITS 16
-#define EXIT_QUEUE_SIZE (1U << EXIT_QUEUE_SIZE_BITS)
-#define EXIT_QUEUE_MASK (EXIT_QUEUE_SIZE - 1)
-
 int agnocast_init_device(void);
-int agnocast_init_kthread(void);
-int agnocast_init_exit_hook(void);
 
 void agnocast_exit_free_data(void);
-void agnocast_exit_kthread(void);
-void agnocast_exit_exit_hook(void);
 void agnocast_exit_device(void);
 
 int agnocast_ioctl_add_subscriber(
@@ -152,9 +143,6 @@ void agnocast_commit_exit_process(
   bool * ret_daemon_should_exit);
 
 void agnocast_process_exit_cleanup(const pid_t pid);
-
-void agnocast_enqueue_exit_pid(const pid_t pid);
-bool is_agnocast_pid(const pid_t pid);
 
 // ================================================
 // helper functions for KUnit test

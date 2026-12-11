@@ -830,7 +830,7 @@ int agnocast_ioctl_add_process(
   struct agnocast_ns * ns = agnocast_ns_write_lock_or_create(ipc_ns);
   if (IS_ERR(ns)) return PTR_ERR(ns);
 
-  if (agnocast_pid_has_process_info(pid)) {
+  if (agnocast_find_process_info(ns, pid)) {
     dev_warn(agnocast_device, "Process (pid=%d) already exists. (%s)\n", pid, __func__);
     ret = -EINVAL;
     goto unlock;
@@ -1596,9 +1596,16 @@ pid_t agnocast_ioctl_get_exit_process(
   ioctl_ret->ret_pid = -1;
   ioctl_ret->ret_daemon_should_exit = false;
 
-  // Exited entries outlive the namespace's state, so the walk runs even when it is gone, under RCU
-  // only and without the namespace lock (see agnocast_find_exited_process()).
-  return agnocast_find_exited_process(ipc_ns, &ioctl_ret->ret_pid);
+  pid_t global_pid = -1;
+
+  // Exited entries go with the namespace's state, so without it there is nothing.
+  struct agnocast_ns * ns = agnocast_ns_read_lock(ipc_ns);
+  if (!ns) return global_pid;
+
+  global_pid = agnocast_find_exited_process(ns, &ioctl_ret->ret_pid);
+
+  agnocast_ns_read_unlock(ns);
+  return global_pid;
 }
 
 void agnocast_commit_exit_process(
@@ -1618,14 +1625,9 @@ void agnocast_commit_exit_process(
     }
   }
 
-  // An exited entry outlives its namespace's state. Draining one recreates the state, so the entry
-  // is still removed under its namespace lock (write), like every other entry of the namespace.
-  ns = global_pid >= 0 ? agnocast_ns_write_lock_or_create(ipc_ns) : agnocast_ns_write_lock(ipc_ns);
-  if (IS_ERR(ns)) {
-    // The entry stays, so the daemon gets it again.
-    *ret_daemon_should_exit = false;
-    return;
-  }
+  // Exited entries go with the namespace's state, so without it there is nothing left
+  // to drain.
+  ns = agnocast_ns_write_lock(ipc_ns);
   if (!ns) {
     *ret_daemon_should_exit = true;
     return;
@@ -2765,8 +2767,8 @@ static bool bridge_manager_is_alone(const struct agnocast_ns * ns, const pid_t p
 
 int agnocast_ioctl_notify_bridge_shutdown(const pid_t pid)
 {
-  const struct ipc_namespace * ipc_ns = agnocast_find_process_ipc_ns(pid);
-  struct agnocast_ns * ns = ipc_ns ? agnocast_ns_write_lock(ipc_ns) : NULL;
+  // The bridge manager reports its own shutdown, so its namespace is the caller's.
+  struct agnocast_ns * ns = agnocast_ns_write_lock(current->nsproxy->ipc_ns);
   if (!ns) return 0;
   struct process_info * proc_info = agnocast_find_process_info(ns, pid);
   if (proc_info) {
@@ -2896,7 +2898,29 @@ static long get_version_cmd(struct ioctl_get_version_args __user * arg)
   return ret;
 }
 
-static long add_process_cmd(union ioctl_add_process_args __user * arg)
+// A registration of a process or an agent, kept on the file it was made on.
+struct file_registration
+{
+  pid_t pid;
+  struct agnocast_ns * ns;  // counted reference
+};
+
+// The first registration on a file wins; a failure only loses the release-time cleanup.
+static void tie_file(struct file * file, const struct ipc_namespace * ipc_ns, const pid_t pid)
+{
+  if (file->private_data) return;
+  struct file_registration * reg = kmalloc(sizeof(*reg), GFP_KERNEL);
+  if (!reg) return;
+  reg->ns = agnocast_ns_get_ref(ipc_ns);
+  if (!reg->ns) {
+    kfree(reg);
+    return;
+  }
+  reg->pid = pid;
+  file->private_data = reg;
+}
+
+static long add_process_cmd(struct file * file, union ioctl_add_process_args __user * arg)
 {
   int ret = 0;
   const pid_t pid = current->tgid;
@@ -2907,6 +2931,13 @@ static long add_process_cmd(union ioctl_add_process_args __user * arg)
   enum process_role role = (enum process_role)add_process_args.role;
   uint32_t domain_id = add_process_args.domain_id;
   ret = agnocast_ioctl_add_process(pid, ipc_ns, role, domain_id, &add_process_args);
+  // Tie the registration to the file it was made on, so that releasing the file (the
+  // process exiting, at the latest) cleans the process up. A daemon that lost the race registered
+  // nothing, so only a pid that now has an entry is tied.
+  if (
+    ret == 0 && !(role == PROCESS_ROLE_UNLINK_DAEMON && add_process_args.ret_unlink_daemon_exist)) {
+    tie_file(file, ipc_ns, pid);
+  }
   if (ret == 0) {
     if (copy_to_user(arg, &add_process_args, sizeof(add_process_args))) return -EFAULT;
   }
@@ -3601,7 +3632,8 @@ static long discovery_agent_should_exit_cmd(
   return ret;
 }
 
-static long add_discovery_agent_cmd(struct ioctl_add_discovery_agent_args __user * arg)
+static long add_discovery_agent_cmd(
+  struct file * file, struct ioctl_add_discovery_agent_args __user * arg)
 {
   const pid_t pid = current->tgid;
   const struct ipc_namespace * ipc_ns = current->nsproxy->ipc_ns;
@@ -3610,6 +3642,9 @@ static long add_discovery_agent_cmd(struct ioctl_add_discovery_agent_args __user
   if (copy_from_user(&args, arg, sizeof(args))) return -EFAULT;
 
   int ret = agnocast_ioctl_add_discovery_agent(pid, ipc_ns, args.domain_id, &args);
+  // Like add_process_cmd(), tie the agent to the file it registered on. The release
+  // runs the same cleanup, which removes the agent first.
+  if (ret == 0 && args.ret_owned_by_caller) tie_file(file, ipc_ns, pid);
   if (copy_to_user(arg, &args, sizeof(args))) return -EFAULT;
   return ret;
 }
@@ -3626,13 +3661,39 @@ static long discovery_agent_exists_cmd(struct ioctl_discovery_agent_exists_args 
   return ret;
 }
 
+#ifdef KUNIT_BUILD
+void agnocast_kunit_tie_file(
+  struct file * file, const struct ipc_namespace * ipc_ns, const pid_t pid)
+{
+  tie_file(file, ipc_ns, pid);
+}
+#endif
+
+// The last reference to a file that registered a process or a discovery agent is gone, so it can
+// make no more calls on it. Runs in process context (the exiting task, normally), so it may sleep.
+int agnocast_release(struct inode * inode, struct file * file)
+{
+  struct file_registration * reg = file->private_data;
+  if (!reg) return 0;
+  dev_info(
+    agnocast_device, "File of process (pid=%d) released by pid=%d. (%s)\n", reg->pid, current->tgid,
+    __func__);
+  // The reference taken at registration becomes the one the unlock drops.
+  if (agnocast_ns_write_lock_ref(reg->ns)) {
+    agnocast_cleanup_in_ns(reg->ns, reg->pid);
+    agnocast_ns_write_unlock(reg->ns);
+  }
+  kfree(reg);
+  return 0;
+}
+
 long agnocast_ioctl(struct file * file, unsigned int cmd, unsigned long arg)
 {
   switch (cmd) {
     case AGNOCAST_GET_VERSION_CMD:
       return get_version_cmd((struct ioctl_get_version_args __user *)arg);
     case AGNOCAST_ADD_PROCESS_CMD:
-      return add_process_cmd((union ioctl_add_process_args __user *)arg);
+      return add_process_cmd(file, (union ioctl_add_process_args __user *)arg);
     case AGNOCAST_ADD_SUBSCRIBER_CMD:
       return add_subscriber_cmd((union ioctl_add_subscriber_args __user *)arg);
     case AGNOCAST_ADD_PUBLISHER_CMD:
@@ -3690,7 +3751,7 @@ long agnocast_ioctl(struct file * file, unsigned int cmd, unsigned long arg)
       return discovery_agent_should_exit_cmd(
         (struct ioctl_discovery_agent_should_exit_args __user *)arg);
     case AGNOCAST_ADD_DISCOVERY_AGENT_CMD:
-      return add_discovery_agent_cmd((struct ioctl_add_discovery_agent_args __user *)arg);
+      return add_discovery_agent_cmd(file, (struct ioctl_add_discovery_agent_args __user *)arg);
     case AGNOCAST_DISCOVERY_AGENT_EXISTS_CMD:
       return discovery_agent_exists_cmd((struct ioctl_discovery_agent_exists_args __user *)arg);
     case AGNOCAST_ADD_DOMAIN_BRIDGE_PREFIX_CMD:

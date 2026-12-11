@@ -8,12 +8,15 @@
     KUNIT_CASE(test_case_ipc_ns_write_lock_leaves_other_namespace_free),        \
     KUNIT_CASE(test_case_ipc_ns_retired_once_unlink_daemon_leaves),             \
     KUNIT_CASE(test_case_ipc_ns_retired_when_unlink_daemon_dies),               \
-    KUNIT_CASE(test_case_ipc_ns_exited_entry_drained_after_retirement),         \
-    KUNIT_CASE(test_case_ipc_ns_exited_entry_drain_without_memory),             \
+    KUNIT_CASE(test_case_ipc_ns_exited_entry_goes_with_retired_namespace),      \
     KUNIT_CASE(test_case_ipc_ns_alloc_failure_uses_state_created_meanwhile),    \
     KUNIT_CASE(test_case_ipc_ns_lost_creation_race_uses_winner),                \
     KUNIT_CASE(test_case_ipc_ns_lock_after_retirement_is_refused),              \
-    KUNIT_CASE(test_case_ipc_ns_exited_entry_keeps_pid_after_retirement),       \
+    KUNIT_CASE(test_case_ipc_ns_pid_of_retired_namespace_is_reusable),          \
+    KUNIT_CASE(test_case_ipc_ns_release_cleans_up_process),                     \
+    KUNIT_CASE(test_case_ipc_ns_release_after_retirement),                      \
+    KUNIT_CASE(test_case_ipc_ns_release_removes_agent),                         \
+    KUNIT_CASE(test_case_ipc_ns_second_release_is_noop),                        \
     KUNIT_CASE(test_case_ipc_ns_agent_reusing_stale_pid_is_removed),            \
     KUNIT_CASE(test_case_ipc_ns_exited_entry_kept_when_other_namespace_drains), \
     KUNIT_CASE(test_case_ipc_ns_drain_of_unknown_pid_is_noop),                  \
@@ -50,12 +53,15 @@ void test_case_ipc_ns_exit_cleans_up_only_own_namespace(struct kunit * test);
 void test_case_ipc_ns_write_lock_leaves_other_namespace_free(struct kunit * test);
 void test_case_ipc_ns_retired_once_unlink_daemon_leaves(struct kunit * test);
 void test_case_ipc_ns_retired_when_unlink_daemon_dies(struct kunit * test);
-void test_case_ipc_ns_exited_entry_drained_after_retirement(struct kunit * test);
-void test_case_ipc_ns_exited_entry_drain_without_memory(struct kunit * test);
+void test_case_ipc_ns_exited_entry_goes_with_retired_namespace(struct kunit * test);
 void test_case_ipc_ns_alloc_failure_uses_state_created_meanwhile(struct kunit * test);
 void test_case_ipc_ns_lost_creation_race_uses_winner(struct kunit * test);
 void test_case_ipc_ns_lock_after_retirement_is_refused(struct kunit * test);
-void test_case_ipc_ns_exited_entry_keeps_pid_after_retirement(struct kunit * test);
+void test_case_ipc_ns_pid_of_retired_namespace_is_reusable(struct kunit * test);
+void test_case_ipc_ns_release_cleans_up_process(struct kunit * test);
+void test_case_ipc_ns_release_after_retirement(struct kunit * test);
+void test_case_ipc_ns_release_removes_agent(struct kunit * test);
+void test_case_ipc_ns_second_release_is_noop(struct kunit * test);
 void test_case_ipc_ns_agent_reusing_stale_pid_is_removed(struct kunit * test);
 void test_case_ipc_ns_exited_entry_kept_when_other_namespace_drains(struct kunit * test);
 void test_case_ipc_ns_drain_of_unknown_pid_is_noop(struct kunit * test);

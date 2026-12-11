@@ -91,6 +91,7 @@ static void setup_process_in(
 {
   union ioctl_add_process_args add_process_args;
   KUNIT_ASSERT_EQ(test, agnocast_ioctl_add_process(pid, ipc_ns, role, 0, &add_process_args), 0);
+  agnocast_kunit_tie_process_file(ipc_ns, pid);
 }
 
 static topic_local_id_t setup_publisher_in(
@@ -204,12 +205,13 @@ void test_case_ipc_ns_retired_when_unlink_daemon_dies(struct kunit * test)
   // Act
   agnocast_process_exit_cleanup(DAEMON_PID);
 
-  // Assert: the namespace is gone; the undrained exited process stays, as it always did.
+  // Assert: the namespace is gone, and its undrained exited process with it.
   KUNIT_EXPECT_NULL(test, agnocast_ns_peek(&other_ipc_ns));
-  KUNIT_EXPECT_TRUE(test, agnocast_is_proc_exited(OTHER_PID));
+  KUNIT_EXPECT_FALSE(test, agnocast_pid_has_process_info(OTHER_PID));
 }
 
-void test_case_ipc_ns_exited_entry_drained_after_retirement(struct kunit * test)
+// An exited entry goes with its retired namespace, so a later daemon finds nothing.
+void test_case_ipc_ns_exited_entry_goes_with_retired_namespace(struct kunit * test)
 {
   // Arrange
   setup_publisher_in(test, &other_ipc_ns, OTHER_PID);
@@ -223,31 +225,10 @@ void test_case_ipc_ns_exited_entry_drained_after_retirement(struct kunit * test)
   agnocast_commit_exit_process(&other_ipc_ns, global_pid, -1, &daemon_should_exit);
 
   // Assert
-  KUNIT_EXPECT_EQ(test, global_pid, OTHER_PID);
-  KUNIT_EXPECT_FALSE(test, is_agnocast_pid(OTHER_PID));
+  KUNIT_EXPECT_EQ(test, global_pid, -1);
+  KUNIT_EXPECT_FALSE(test, agnocast_pid_has_process_info(OTHER_PID));
   KUNIT_EXPECT_TRUE(test, daemon_should_exit);
   KUNIT_EXPECT_NULL(test, agnocast_ns_peek(&other_ipc_ns));
-}
-
-void test_case_ipc_ns_exited_entry_drain_without_memory(struct kunit * test)
-{
-  // Arrange: only the exited entry is left, and draining it has to recreate the state.
-  setup_publisher_in(test, &other_ipc_ns, OTHER_PID);
-  agnocast_process_exit_cleanup(OTHER_PID);
-  KUNIT_ASSERT_NULL(test, agnocast_ns_peek(&other_ipc_ns));
-  struct ioctl_get_exit_process_args get_exit_process_args = {};
-  const pid_t global_pid = agnocast_ioctl_get_exit_process(&other_ipc_ns, &get_exit_process_args);
-  KUNIT_ASSERT_EQ(test, global_pid, OTHER_PID);
-  fail_next_ns_alloc(test);
-
-  // Act
-  bool daemon_should_exit = true;
-  agnocast_commit_exit_process(&other_ipc_ns, global_pid, -1, &daemon_should_exit);
-
-  // Assert: the entry stays for the next poll, and the daemon is kept to drain it.
-  KUNIT_EXPECT_FALSE(test, daemon_should_exit);
-  expect_ns_alloc_failed(test);
-  KUNIT_EXPECT_TRUE(test, agnocast_is_proc_exited(OTHER_PID));
 }
 
 // The allocation fails, but another task created the state meanwhile: the caller uses that one.
@@ -266,8 +247,8 @@ void test_case_ipc_ns_alloc_failure_uses_state_created_meanwhile(struct kunit * 
   KUNIT_EXPECT_EQ(test, ret, 0);
   KUNIT_EXPECT_NULL(test, ns_alloc_racer_ipc_ns);
   KUNIT_EXPECT_FALSE(test, ns_alloc_fails);
-  KUNIT_EXPECT_TRUE(test, is_agnocast_pid(RACER_PID));
-  KUNIT_EXPECT_TRUE(test, is_agnocast_pid(OTHER_PID));
+  KUNIT_EXPECT_TRUE(test, agnocast_pid_has_process_info(RACER_PID));
+  KUNIT_EXPECT_TRUE(test, agnocast_pid_has_process_info(OTHER_PID));
   KUNIT_EXPECT_EQ(test, process_num_in(&other_ipc_ns), 2);
 }
 
@@ -286,8 +267,8 @@ void test_case_ipc_ns_lost_creation_race_uses_winner(struct kunit * test)
   // Assert
   KUNIT_EXPECT_EQ(test, ret, 0);
   KUNIT_EXPECT_NULL(test, ns_alloc_racer_ipc_ns);
-  KUNIT_EXPECT_TRUE(test, is_agnocast_pid(RACER_PID));
-  KUNIT_EXPECT_TRUE(test, is_agnocast_pid(OTHER_PID));
+  KUNIT_EXPECT_TRUE(test, agnocast_pid_has_process_info(RACER_PID));
+  KUNIT_EXPECT_TRUE(test, agnocast_pid_has_process_info(OTHER_PID));
   KUNIT_EXPECT_EQ(test, process_num_in(&other_ipc_ns), 2);
 }
 
@@ -312,9 +293,9 @@ void test_case_ipc_ns_lock_after_retirement_is_refused(struct kunit * test)
   KUNIT_EXPECT_NULL(test, agnocast_ns_peek(&other_ipc_ns));
 }
 
-// An exited entry left after its namespace was retired keeps its pid: a new process reusing that
-// pid elsewhere is refused, as on main, and the entry stays as it was. See #1685.
-void test_case_ipc_ns_exited_entry_keeps_pid_after_retirement(struct kunit * test)
+// The exited entry went with its retired namespace, so a new process reusing the pid elsewhere
+// registers.
+void test_case_ipc_ns_pid_of_retired_namespace_is_reusable(struct kunit * test)
 {
   // Arrange
   setup_publisher_in(test, &other_ipc_ns, OTHER_PID);
@@ -327,8 +308,113 @@ void test_case_ipc_ns_exited_entry_keeps_pid_after_retirement(struct kunit * tes
     OTHER_PID, current->nsproxy->ipc_ns, PROCESS_ROLE_APPLICATION, 0, &add_process_args);
 
   // Assert
-  KUNIT_EXPECT_EQ(test, ret, -EINVAL);
-  KUNIT_EXPECT_TRUE(test, agnocast_is_proc_exited(OTHER_PID));
+  KUNIT_EXPECT_EQ(test, ret, 0);
+  KUNIT_EXPECT_FALSE(test, agnocast_is_proc_exited(OTHER_PID));
+  KUNIT_EXPECT_NULL(test, agnocast_ns_peek(&other_ipc_ns));
+}
+
+// The release path. A struct file is only a holder here: the kmod uses no field of it
+// but private_data.
+static struct file * new_file(struct kunit * test)
+{
+  struct file * file = kunit_kzalloc(test, sizeof(*file), GFP_KERNEL);
+  KUNIT_ASSERT_NOT_NULL(test, file);
+  return file;
+}
+
+void test_case_ipc_ns_release_cleans_up_process(struct kunit * test)
+{
+  // Arrange
+  union ioctl_add_process_args add_process_args;
+  KUNIT_ASSERT_EQ(
+    test,
+    agnocast_ioctl_add_process(PID, &other_ipc_ns, PROCESS_ROLE_APPLICATION, 0, &add_process_args),
+    0);
+  struct file * file = new_file(test);
+  agnocast_kunit_tie_file(file, &other_ipc_ns, PID);
+  union ioctl_add_publisher_args add_publisher_args;
+  KUNIT_ASSERT_EQ(
+    test,
+    agnocast_ioctl_add_publisher(
+      TOPIC_NAME, &other_ipc_ns, NODE_NAME, PID, 1, false, false, &add_publisher_args),
+    0);
+
+  // Act
+  agnocast_release(NULL, file);
+
+  // Assert: with nothing left, the namespace is retired, the exited entry with it.
+  KUNIT_EXPECT_EQ(test, agnocast_get_alive_proc_num(), 0);
+  KUNIT_EXPECT_NULL(test, agnocast_ns_peek(&other_ipc_ns));
+}
+
+// The unlink daemon deregisters itself before it exits, which can retire the namespace while its
+// file is still open. The release then finds the state dead and only drops its reference.
+void test_case_ipc_ns_release_after_retirement(struct kunit * test)
+{
+  // Arrange
+  union ioctl_add_process_args add_process_args;
+  KUNIT_ASSERT_EQ(
+    test,
+    agnocast_ioctl_add_process(
+      DAEMON_PID, &other_ipc_ns, PROCESS_ROLE_UNLINK_DAEMON, 0, &add_process_args),
+    0);
+  struct file * file = new_file(test);
+  agnocast_kunit_tie_file(file, &other_ipc_ns, DAEMON_PID);
+  bool daemon_should_exit = false;
+  agnocast_commit_exit_process(&other_ipc_ns, -1, DAEMON_PID, &daemon_should_exit);
+  KUNIT_ASSERT_TRUE(test, daemon_should_exit);
+  KUNIT_ASSERT_NULL(test, agnocast_ns_peek(&other_ipc_ns));
+
+  // Act
+  agnocast_release(NULL, file);
+
+  // Assert
+  KUNIT_EXPECT_EQ(test, agnocast_get_alive_proc_num(), 0);
+  KUNIT_EXPECT_NULL(test, agnocast_ns_peek(&other_ipc_ns));
+}
+
+void test_case_ipc_ns_release_removes_agent(struct kunit * test)
+{
+  // Arrange
+  struct ioctl_add_discovery_agent_args add_agent_args = {};
+  KUNIT_ASSERT_EQ(
+    test, agnocast_ioctl_add_discovery_agent(PID, &other_ipc_ns, 0, &add_agent_args), 0);
+  KUNIT_ASSERT_TRUE(test, add_agent_args.ret_owned_by_caller);
+  struct file * file = new_file(test);
+  agnocast_kunit_tie_file(file, &other_ipc_ns, PID);
+
+  // Act
+  agnocast_release(NULL, file);
+
+  // Assert
+  KUNIT_EXPECT_EQ(test, agnocast_get_discovery_agent_num(), 0);
+  KUNIT_EXPECT_NULL(test, agnocast_ns_peek(&other_ipc_ns));
+}
+
+// The agent holds two files: the claim made before exec and its own registration. Either release
+// removes it; the other then finds nothing.
+void test_case_ipc_ns_second_release_is_noop(struct kunit * test)
+{
+  // Arrange
+  struct ioctl_add_discovery_agent_args add_agent_args = {};
+  KUNIT_ASSERT_EQ(
+    test, agnocast_ioctl_add_discovery_agent(PID, &other_ipc_ns, 0, &add_agent_args), 0);
+  struct file * claim_file = new_file(test);
+  agnocast_kunit_tie_file(claim_file, &other_ipc_ns, PID);
+  KUNIT_ASSERT_EQ(
+    test, agnocast_ioctl_add_discovery_agent(PID, &other_ipc_ns, 0, &add_agent_args), 0);
+  KUNIT_ASSERT_TRUE(test, add_agent_args.ret_owned_by_caller);
+  struct file * own_file = new_file(test);
+  agnocast_kunit_tie_file(own_file, &other_ipc_ns, PID);
+
+  // Act
+  agnocast_release(NULL, own_file);
+  const int agents_after_first = agnocast_get_discovery_agent_num();
+  agnocast_release(NULL, claim_file);
+
+  // Assert
+  KUNIT_EXPECT_EQ(test, agents_after_first, 0);
+  KUNIT_EXPECT_EQ(test, agnocast_get_discovery_agent_num(), 0);
   KUNIT_EXPECT_NULL(test, agnocast_ns_peek(&other_ipc_ns));
 }
 
@@ -385,7 +471,7 @@ void test_case_ipc_ns_drain_of_unknown_pid_is_noop(struct kunit * test)
 
   // Assert
   KUNIT_EXPECT_TRUE(test, daemon_should_exit);
-  KUNIT_EXPECT_FALSE(test, is_agnocast_pid(OTHER_PID));
+  KUNIT_EXPECT_FALSE(test, agnocast_pid_has_process_info(OTHER_PID));
 }
 
 // An unlink daemon must not drain an exited process of another namespace, even while its own
@@ -421,7 +507,7 @@ void test_case_ipc_ns_idle_poll_keeps_daemon_of_other_namespace(struct kunit * t
 
   // Assert
   KUNIT_EXPECT_TRUE(test, daemon_should_exit);
-  KUNIT_EXPECT_TRUE(test, is_agnocast_pid(OTHER_PID));
+  KUNIT_EXPECT_TRUE(test, agnocast_pid_has_process_info(OTHER_PID));
   KUNIT_EXPECT_NOT_NULL(test, agnocast_ns_peek(&other_ipc_ns));
   KUNIT_EXPECT_NOT_NULL(test, agnocast_ns_peek(current->nsproxy->ipc_ns));
 }
@@ -628,7 +714,7 @@ void test_case_ipc_ns_idle_poll_of_unregistered_caller(struct kunit * test)
 
   // Assert
   KUNIT_EXPECT_TRUE(test, daemon_should_exit);
-  KUNIT_EXPECT_TRUE(test, is_agnocast_pid(DAEMON_PID));
+  KUNIT_EXPECT_TRUE(test, agnocast_pid_has_process_info(DAEMON_PID));
   KUNIT_EXPECT_NOT_NULL(test, agnocast_ns_peek(current->nsproxy->ipc_ns));
 }
 
@@ -662,7 +748,7 @@ void test_case_ipc_ns_add_process_without_memory(struct kunit * test)
   // Assert
   KUNIT_EXPECT_EQ(test, ret, -ENOMEM);
   expect_ns_alloc_failed(test);
-  KUNIT_EXPECT_FALSE(test, is_agnocast_pid(OTHER_PID));
+  KUNIT_EXPECT_FALSE(test, agnocast_pid_has_process_info(OTHER_PID));
 }
 
 void test_case_ipc_ns_add_subscriber_without_memory(struct kunit * test)
@@ -896,6 +982,6 @@ void test_case_ipc_ns_daemon_drain_of_unknown_pid_is_noop(struct kunit * test)
 
   // Assert
   KUNIT_EXPECT_TRUE(test, daemon_should_exit);
-  KUNIT_EXPECT_TRUE(test, is_agnocast_pid(DAEMON_PID));
+  KUNIT_EXPECT_TRUE(test, agnocast_pid_has_process_info(DAEMON_PID));
   KUNIT_EXPECT_NOT_NULL(test, agnocast_ns_peek(current->nsproxy->ipc_ns));
 }

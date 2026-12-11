@@ -19,53 +19,8 @@ static char * agnocast_devnode(struct device * dev, umode_t * mode)
 static const struct file_operations fops = {
   .owner = THIS_MODULE,
   .unlocked_ioctl = agnocast_ioctl,
+  .release = agnocast_release,
 };
-
-static int exit_worker_thread(void * data)
-{
-  while (!kthread_should_stop()) {
-    swait_event_interruptible_exclusive(
-      worker_wait,
-      // Pairs with smp_store_release() in agnocast_enqueue_exit_pid(); ensures all
-      // queue writes from the enqueuer are visible before we read the queue.
-      smp_load_acquire(&has_new_pid) || kthread_should_stop());
-
-    if (kthread_should_stop()) break;
-
-    // Drain all queued PIDs in a single wake-up cycle
-    while (true) {
-      pid_t pid;
-      bool got_pid = false;
-
-      raw_spin_lock(&pid_queue_lock);
-
-      if (queue_head != queue_tail) {
-        pid = exit_pid_queue[queue_head];
-        queue_head = (queue_head + 1) & EXIT_QUEUE_MASK;
-        got_pid = true;
-      }
-
-      // Release ensures the queue-drain reads complete before has_new_pid is cleared,
-      // preventing the enqueuer from seeing a stale 0 after re-checking the queue.
-      if (queue_head == queue_tail) smp_store_release(&has_new_pid, 0);
-
-      raw_spin_unlock(&pid_queue_lock);
-
-      if (!got_pid) break;
-
-      agnocast_process_exit_cleanup(pid);
-    }
-  }
-
-  return 0;
-}
-
-static void find_sched_process_exit_tp(struct tracepoint * tp, void * priv)
-{
-  if (strcmp(tp->name, "sched_process_exit") == 0) {
-    tp_sched_process_exit = tp;
-  }
-}
 
 int agnocast_init_device(void)
 {
@@ -104,36 +59,4 @@ err_class_destroy:
 err_unregister_chrdev:
   unregister_chrdev(major, "agnocast");
   return ret;
-}
-
-int agnocast_init_kthread(void)
-{
-  queue_head = queue_tail = 0;
-
-  worker_task = kthread_run(exit_worker_thread, NULL, "agnocast_exit_worker");
-  if (IS_ERR(worker_task)) {
-    dev_warn(agnocast_device, "failed to create kernel thread. (%s)\n", __func__);
-    return PTR_ERR(worker_task);
-  }
-
-  return 0;
-}
-
-int agnocast_init_exit_hook(void)
-{
-  int ret;
-
-  for_each_kernel_tracepoint(find_sched_process_exit_tp, NULL);
-  if (!tp_sched_process_exit) {
-    dev_warn(agnocast_device, "sched_process_exit tracepoint not found\n");
-    return -ENOENT;
-  }
-
-  ret = tracepoint_probe_register(tp_sched_process_exit, agnocast_process_exit, NULL);
-  if (ret) {
-    dev_warn(agnocast_device, "tracepoint_probe_register failed: %d\n", ret);
-    return ret;
-  }
-
-  return 0;
 }

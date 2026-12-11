@@ -259,8 +259,7 @@ void test_case_get_node_names_excludes_an_exited_process(struct kunit * test)
     agnocast_increment_message_entry_rc(
       TOPIC_NAME, current->nsproxy->ipc_ns, subscriber_id, publish_msg_args.ret_entry_id),
     0);
-  agnocast_enqueue_exit_pid(current->tgid);
-  msleep(20);
+  agnocast_process_exit_cleanup(current->tgid);
   KUNIT_ASSERT_TRUE(test, agnocast_is_proc_exited(current->tgid));
   KUNIT_ASSERT_TRUE(
     test, agnocast_is_in_publisher_htable(TOPIC_NAME, current->nsproxy->ipc_ns, publisher_id));

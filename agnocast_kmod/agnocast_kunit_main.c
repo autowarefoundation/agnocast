@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-only OR BSD-2-Clause
 #include "agnocast.h"
+#include "agnocast_internal.h"
 #include "agnocast_kunit/agnocast_kunit_add_bridge.h"
 #include "agnocast_kunit/agnocast_kunit_add_domain_bridge_prefix.h"
 #include "agnocast_kunit/agnocast_kunit_add_process.h"
@@ -86,6 +87,8 @@ static int agnocast_test_init(struct kunit * test)
 static void agnocast_test_exit(struct kunit * test)
 {
   agnocast_kunit_ns_alloc_reset();
+  // Like the real exits of the test's processes, which must come before the module goes away.
+  agnocast_kunit_release_all_files();
   agnocast_exit_free_data();
   exit_memory_allocator();
 }
@@ -97,23 +100,8 @@ static int agnocast_test_suite_init(struct kunit_suite * test_suite)
   ret = agnocast_init_device();
   if (ret < 0) return ret;
 
-  ret = agnocast_init_kthread();
-  if (ret < 0) {
-    agnocast_exit_device();
-    return ret;
-  }
-
-  ret = agnocast_init_exit_hook();
-  if (ret < 0) {
-    agnocast_exit_kthread();
-    agnocast_exit_device();
-    return ret;
-  }
-
   ret = init_memory_allocator();
   if (ret < 0) {
-    agnocast_exit_exit_hook();
-    agnocast_exit_kthread();
     agnocast_exit_device();
     return ret;
   }
@@ -123,8 +111,6 @@ static int agnocast_test_suite_init(struct kunit_suite * test_suite)
 
 static void agnocast_test_suite_exit(struct kunit_suite * test_suite)
 {
-  agnocast_exit_exit_hook();
-  agnocast_exit_kthread();
   cleanup_memory_allocator();
   agnocast_exit_device();
 }

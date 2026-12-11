@@ -16,23 +16,8 @@ static int agnocast_init(void)
   ret = agnocast_init_device();
   if (ret < 0) return ret;
 
-  ret = agnocast_init_kthread();
-  if (ret < 0) {
-    agnocast_exit_device();
-    return ret;
-  }
-
-  ret = agnocast_init_exit_hook();
-  if (ret < 0) {
-    agnocast_exit_kthread();
-    agnocast_exit_device();
-    return ret;
-  }
-
   ret = init_memory_allocator();
   if (ret < 0) {
-    agnocast_exit_exit_hook();
-    agnocast_exit_kthread();
     agnocast_exit_device();
     return ret;
   }
@@ -43,11 +28,6 @@ static int agnocast_init(void)
 
 static void agnocast_exit(void)
 {
-  // Unregister (and synchronize) the tracepoint first so no probe can enqueue into the pid queue
-  // after the worker is gone; agnocast_exit_free_data() then covers any pids left undrained.
-  agnocast_exit_exit_hook();
-  agnocast_exit_kthread();
-
   agnocast_exit_free_data();
   cleanup_memory_allocator();
   dev_info(agnocast_device, "Agnocast removed!\n");

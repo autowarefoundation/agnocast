@@ -567,8 +567,7 @@ void test_case_publish_msg_stops_signaling_exited_subscriber(struct kunit * test
   const pid_t exiting_pid = subscriber_pid;  // the helper advanced it to the pid it used
   setup_one_subscriber_with_eventfd(test, kept_eventfd, false);
 
-  agnocast_enqueue_exit_pid(exiting_pid);
-  msleep(20);
+  agnocast_process_exit_cleanup(exiting_pid);
   KUNIT_ASSERT_TRUE(test, agnocast_is_proc_exited(exiting_pid));
 
   // Act
@@ -649,8 +648,7 @@ void test_case_publish_msg_no_process(struct kunit * test)
     0);
 
   // The referenced entry keeps publisher_info alive through the exit handler.
-  agnocast_enqueue_exit_pid(exiting_pid);
-  msleep(20);
+  agnocast_process_exit_cleanup(exiting_pid);
   KUNIT_ASSERT_TRUE(test, agnocast_is_proc_exited(exiting_pid));
 
   // The unlink daemon then reaps process_info, leaving the publisher without one.

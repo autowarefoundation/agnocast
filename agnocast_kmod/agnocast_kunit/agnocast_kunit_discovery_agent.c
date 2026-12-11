@@ -144,12 +144,10 @@ void test_case_discovery_agent_reaped_on_exit(struct kunit * test)
   struct ioctl_add_discovery_agent_args reg;
   KUNIT_ASSERT_EQ(
     test, agnocast_ioctl_add_discovery_agent(agent_pid, current->nsproxy->ipc_ns, 15, &reg), 0);
-  KUNIT_EXPECT_TRUE(test, is_agnocast_pid(agent_pid));
+  KUNIT_EXPECT_EQ(test, agnocast_get_discovery_agent_num(), 1);
 
-  agnocast_enqueue_exit_pid(agent_pid);
-  msleep(20);  // let exit_worker_thread run agnocast_process_exit_cleanup
+  agnocast_process_exit_cleanup(agent_pid);
   KUNIT_EXPECT_EQ(test, agnocast_get_discovery_agent_num(), 0);
-  KUNIT_EXPECT_FALSE(test, is_agnocast_pid(agent_pid));
 }
 
 // The orphan race the whole registry exists to close: the agent's final exit (commit) and a new
@@ -230,8 +228,7 @@ void test_case_discovery_agent_commit_ignores_exited_process(struct kunit * test
       app_pid, current->nsproxy->ipc_ns, PROCESS_ROLE_APPLICATION, 19, &app),
     0);
 
-  agnocast_enqueue_exit_pid(app_pid);
-  msleep(20);  // let exit_worker_thread mark it exited (still present, not yet drained)
+  agnocast_process_exit_cleanup(app_pid);
   KUNIT_ASSERT_TRUE(test, agnocast_is_proc_exited(app_pid));
 
   bool should_exit = false;

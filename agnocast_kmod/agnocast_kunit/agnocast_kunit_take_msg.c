@@ -907,10 +907,7 @@ void test_case_take_msg_with_exited_publisher(struct kunit * test)
     TOPIC_NAME, current->nsproxy->ipc_ns, subscriber_id1, allow_same_message, pub_shm_infos1,
     KUNIT_PUB_SHM_BUF_SIZE, &ioctl_take_msg_ret1);
 
-  agnocast_enqueue_exit_pid(publisher_pid);
-
-  // wait for exit_worker_thread to handle process exit
-  msleep(10);
+  agnocast_process_exit_cleanup(publisher_pid);
 
   topic_local_id_t subscriber_id2;
   const pid_t subscriber_pid2 = 2001;

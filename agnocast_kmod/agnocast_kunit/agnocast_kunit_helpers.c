@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: GPL-2.0-only OR BSD-2-Clause
 #include "agnocast_kunit_helpers.h"
 
+#include "../agnocast_internal.h"
+
 uint64_t agnocast_kunit_setup_process(
   struct kunit * test, const pid_t pid, const uint32_t domain_id)
 {
@@ -10,6 +12,7 @@ uint64_t agnocast_kunit_setup_process(
     agnocast_ioctl_add_process(
       pid, current->nsproxy->ipc_ns, PROCESS_ROLE_APPLICATION, domain_id, &add_process_args),
     0);
+  agnocast_kunit_tie_process_file(current->nsproxy->ipc_ns, pid);
   return add_process_args.ret_addr;
 }
 
