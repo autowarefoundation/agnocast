@@ -8,7 +8,7 @@ add_library(agnocast_ioctl_wrapper SHARED src/topic_list.cpp src/node_info.cpp s
 
 target_include_directories(agnocast_ioctl_wrapper PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/include)
 
-ament_target_dependencies(agnocast_ioctl_wrapper rclcpp)
+target_link_libraries(agnocast_ioctl_wrapper ${rclcpp_TARGETS})
 
 install(TARGETS agnocast_ioctl_wrapper LIBRARY DESTINATION lib)
 

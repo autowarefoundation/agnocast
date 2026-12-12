@@ -15,28 +15,48 @@ find_package(agnocast_sample_interfaces REQUIRED)
 find_package(agnocast_components REQUIRED)
 
 add_executable(talker src/minimal_publisher.cpp)
-ament_target_dependencies(talker rclcpp agnocastlib agnocast_sample_interfaces)
+target_link_libraries(talker
+  ${rclcpp_TARGETS}
+  ${agnocastlib_TARGETS}
+  ${agnocast_sample_interfaces_TARGETS}
+)
 target_include_directories(talker PRIVATE
   ${agnocastlib_INCLUDE_DIRS}
 )
 
 add_executable(generic_talker src/minimal_generic_publisher.cpp)
-ament_target_dependencies(generic_talker rclcpp agnocastlib agnocast_sample_interfaces)
+target_link_libraries(generic_talker
+  ${rclcpp_TARGETS}
+  ${agnocastlib_TARGETS}
+  ${agnocast_sample_interfaces_TARGETS}
+)
 target_include_directories(generic_talker PRIVATE
   ${agnocastlib_INCLUDE_DIRS}
 )
 
 add_executable(cie_tutorial_node src/cie_tutorial_node.cpp)
-ament_target_dependencies(cie_tutorial_node rclcpp agnocastlib)
+target_link_libraries(cie_tutorial_node
+  ${rclcpp_TARGETS}
+  ${agnocastlib_TARGETS}
+)
 
 add_executable(cie_talker src/cie_publisher.cpp)
-ament_target_dependencies(cie_talker rclcpp agnocastlib agnocast_sample_interfaces)
+target_link_libraries(cie_talker
+  ${rclcpp_TARGETS}
+  ${agnocastlib_TARGETS}
+  ${agnocast_sample_interfaces_TARGETS}
+)
 target_include_directories(cie_talker PRIVATE
   ${agnocastlib_INCLUDE_DIRS}
 )
 
 add_library(agnocast_cie_listener_component SHARED src/cie_subscriber.cpp)
-ament_target_dependencies(agnocast_cie_listener_component rclcpp rclcpp_components agnocastlib agnocast_sample_interfaces)
+target_link_libraries(agnocast_cie_listener_component
+  ${rclcpp_TARGETS}
+  ${rclcpp_components_TARGETS}
+  ${agnocastlib_TARGETS}
+  ${agnocast_sample_interfaces_TARGETS}
+)
 target_include_directories(agnocast_cie_listener_component PRIVATE ${agnocastlib_INCLUDE_DIRS})
 
 agnocast_components_register_node(
@@ -46,7 +66,12 @@ agnocast_components_register_node(
 )
 
 add_library(agnocast_no_rclcpp_listener_component SHARED src/no_rclcpp_subscriber.cpp)
-ament_target_dependencies(agnocast_no_rclcpp_listener_component rclcpp rclcpp_components agnocastlib agnocast_sample_interfaces)
+target_link_libraries(agnocast_no_rclcpp_listener_component
+  ${rclcpp_TARGETS}
+  ${rclcpp_components_TARGETS}
+  ${agnocastlib_TARGETS}
+  ${agnocast_sample_interfaces_TARGETS}
+)
 target_include_directories(agnocast_no_rclcpp_listener_component PRIVATE ${agnocastlib_INCLUDE_DIRS})
 
 agnocast_components_register_node(
@@ -57,55 +82,86 @@ agnocast_components_register_node(
 )
 
 add_executable(no_rclcpp_pubsub src/no_rclcpp_pubsub.cpp)
-ament_target_dependencies(no_rclcpp_pubsub agnocastlib agnocast_sample_interfaces)
+target_link_libraries(no_rclcpp_pubsub
+  ${agnocastlib_TARGETS}
+  ${agnocast_sample_interfaces_TARGETS}
+)
 target_include_directories(no_rclcpp_pubsub PRIVATE
   ${agnocastlib_INCLUDE_DIRS}
 )
 
 add_executable(no_rclcpp_talker src/no_rclcpp_publisher.cpp)
-ament_target_dependencies(no_rclcpp_talker agnocastlib agnocast_sample_interfaces)
+target_link_libraries(no_rclcpp_talker
+  ${agnocastlib_TARGETS}
+  ${agnocast_sample_interfaces_TARGETS}
+)
 target_include_directories(no_rclcpp_talker PRIVATE
   ${agnocastlib_INCLUDE_DIRS}
 )
 
 add_executable(no_rclcpp_take_listener src/no_rclcpp_take_subscriber.cpp)
-ament_target_dependencies(no_rclcpp_take_listener agnocastlib agnocast_sample_interfaces)
+target_link_libraries(no_rclcpp_take_listener
+  ${agnocastlib_TARGETS}
+  ${agnocast_sample_interfaces_TARGETS}
+)
 target_include_directories(no_rclcpp_take_listener PRIVATE
   ${agnocastlib_INCLUDE_DIRS}
 )
 
 add_executable(client src/minimal_client.cpp)
-ament_target_dependencies(client rclcpp agnocastlib agnocast_sample_interfaces)
+target_link_libraries(client
+  ${rclcpp_TARGETS}
+  ${agnocastlib_TARGETS}
+  ${agnocast_sample_interfaces_TARGETS}
+)
 target_include_directories(client PRIVATE
   ${agnocastlib_INCLUDE_DIRS}
 )
 
 add_executable(server src/minimal_server.cpp)
-ament_target_dependencies(server rclcpp agnocastlib agnocast_sample_interfaces)
+target_link_libraries(server
+  ${rclcpp_TARGETS}
+  ${agnocastlib_TARGETS}
+  ${agnocast_sample_interfaces_TARGETS}
+)
 target_include_directories(server PRIVATE
   ${agnocastlib_INCLUDE_DIRS}
 )
 
 add_executable(no_rclcpp_server src/no_rclcpp_server.cpp)
-ament_target_dependencies(no_rclcpp_server agnocastlib agnocast_sample_interfaces)
+target_link_libraries(no_rclcpp_server
+  ${agnocastlib_TARGETS}
+  ${agnocast_sample_interfaces_TARGETS}
+)
 target_include_directories(no_rclcpp_server PRIVATE
   ${agnocastlib_INCLUDE_DIRS}
 )
 
 add_executable(no_rclcpp_client src/no_rclcpp_client.cpp)
-ament_target_dependencies(no_rclcpp_client agnocastlib agnocast_sample_interfaces)
+target_link_libraries(no_rclcpp_client
+  ${agnocastlib_TARGETS}
+  ${agnocast_sample_interfaces_TARGETS}
+)
 target_include_directories(no_rclcpp_client PRIVATE
   ${agnocastlib_INCLUDE_DIRS}
 )
 
 add_executable(sim_time_timer src/sim_time_timer.cpp)
-ament_target_dependencies(sim_time_timer rclcpp agnocastlib)
+target_link_libraries(sim_time_timer
+  ${rclcpp_TARGETS}
+  ${agnocastlib_TARGETS}
+)
 target_include_directories(sim_time_timer PRIVATE
   ${agnocastlib_INCLUDE_DIRS}
 )
 
 add_library(agnocast_listener_component SHARED src/minimal_subscriber.cpp)
-ament_target_dependencies(agnocast_listener_component rclcpp rclcpp_components agnocastlib agnocast_sample_interfaces)
+target_link_libraries(agnocast_listener_component
+  ${rclcpp_TARGETS}
+  ${rclcpp_components_TARGETS}
+  ${agnocastlib_TARGETS}
+  ${agnocast_sample_interfaces_TARGETS}
+)
 target_include_directories(agnocast_listener_component PRIVATE ${agnocastlib_INCLUDE_DIRS})
 
 agnocast_components_register_node(
@@ -123,7 +179,12 @@ install(TARGETS agnocast_listener_component
 )
 
 add_library(agnocast_generic_listener_component SHARED src/minimal_generic_subscriber.cpp)
-ament_target_dependencies(agnocast_generic_listener_component rclcpp rclcpp_components agnocastlib agnocast_sample_interfaces)
+target_link_libraries(agnocast_generic_listener_component
+  ${rclcpp_TARGETS}
+  ${rclcpp_components_TARGETS}
+  ${agnocastlib_TARGETS}
+  ${agnocast_sample_interfaces_TARGETS}
+)
 target_include_directories(agnocast_generic_listener_component PRIVATE ${agnocastlib_INCLUDE_DIRS})
 
 agnocast_components_register_node(

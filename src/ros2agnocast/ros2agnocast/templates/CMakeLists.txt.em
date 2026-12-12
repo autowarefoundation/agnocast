@@ -49,10 +49,10 @@ add_library(${PROJECT_NAME} SHARED
 
 target_link_libraries(${PROJECT_NAME} agnocastlib::agnocast)
 
-ament_target_dependencies(${PROJECT_NAME}
-  rclcpp
+target_link_libraries(${PROJECT_NAME}
+  ${rclcpp_TARGETS}
 @[for pkg in package_names]
-  @(pkg)
+  ${@(pkg)_TARGETS}
 @[end for]
 )
 
