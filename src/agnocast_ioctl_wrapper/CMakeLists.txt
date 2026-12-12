@@ -13,7 +13,7 @@ ament_target_dependencies(agnocast_ioctl_wrapper rclcpp)
 install(TARGETS agnocast_ioctl_wrapper LIBRARY DESTINATION lib)
 
 # The ioctl ABI header shared with agnocast_kmod and agnocastlib.
-install(DIRECTORY include/ DESTINATION include)
+install(DIRECTORY include/ DESTINATION include/${PROJECT_NAME})
 
-ament_export_include_directories(include)
+ament_export_include_directories("include/${PROJECT_NAME}")
 ament_package()
