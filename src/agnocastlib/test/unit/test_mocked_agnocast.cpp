@@ -9,35 +9,20 @@
 
 #include <gtest/gtest.h>
 
+#include <limits>
+#include <new>
+
 using namespace agnocast;
 
 int release_subscriber_reference_mock_called_count = 0;
 int publish_core_mock_called_count = 0;
-uint32_t mock_borrowed_publisher_num = 0;
 size_t initialize_publisher_mock_last_qos_depth = 0;
-
-extern "C" uint32_t agnocast_get_borrowed_publisher_num()
-{
-  return mock_borrowed_publisher_num;
-}
 
 namespace agnocast
 {
 void release_subscriber_reference(const std::string &, const topic_local_id_t, const int64_t)
 {
   release_subscriber_reference_mock_called_count++;
-}
-
-void decrement_borrowed_publisher_num()
-{
-  if (mock_borrowed_publisher_num > 0) {
-    mock_borrowed_publisher_num--;
-  }
-}
-
-void increment_borrowed_publisher_num()
-{
-  mock_borrowed_publisher_num++;
 }
 
 topic_local_id_t initialize_publisher(
@@ -79,7 +64,6 @@ protected:
       agnocast::create_publisher<std_msgs::msg::Int32>(node.get(), dummy_tn, dummy_qos);
 
     publish_core_mock_called_count = 0;
-    mock_borrowed_publisher_num = 0;
   }
 
   void TearDown() override { rclcpp::shutdown(); }
@@ -228,7 +212,6 @@ protected:
       agnocast::PublisherRole::Default);
 
     publish_core_mock_called_count = 0;
-    mock_borrowed_publisher_num = 0;
   }
 
   void TearDown() override { rclcpp::shutdown(); }
@@ -236,6 +219,19 @@ protected:
   std::shared_ptr<rclcpp::Node> node;
   std::shared_ptr<agnocast::TypeErasedPublisher> dummy_publisher;
 };
+
+TEST_F(AgnocastTypeErasedPublisherTest, failed_borrow_preserves_outstanding_loan)
+{
+  auto message = dummy_publisher->borrow_loaned_message(4);
+
+  // Request an impossible allocation without exhausting the test process's heap.
+  EXPECT_THROW(
+    dummy_publisher->borrow_loaned_message(std::numeric_limits<size_t>::max()), std::bad_alloc);
+  EXPECT_EQ(agnocast_get_borrowed_publisher_num(), 1);
+
+  dummy_publisher->cancel_message(std::move(message), [](void * ptr) { ::operator delete(ptr); });
+  EXPECT_EQ(agnocast_get_borrowed_publisher_num(), 0);
+}
 
 TEST_F(AgnocastTypeErasedPublisherTest, test_cancel)
 {
@@ -523,7 +519,6 @@ protected:
       agnocast::create_publisher<std_msgs::msg::Int32>(node.get(), dummy_tn, dummy_qos);
 
     publish_core_mock_called_count = 0;
-    mock_borrowed_publisher_num = 0;
   }
 
   void TearDown() override { rclcpp::shutdown(); }

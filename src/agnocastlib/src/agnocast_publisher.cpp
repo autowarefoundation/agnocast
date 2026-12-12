@@ -260,8 +260,17 @@ TypeErasedPublisher::TypeErasedPublisher(
 ipc_shared_ptr<void> TypeErasedPublisher::borrow_loaned_message(size_t size)
 {
   increment_borrowed_publisher_num();
-  void * ptr = ::operator new(size);
-  return ipc_shared_ptr<void>(ptr, topic_name_, id_);
+  // A failed allocation must not leave the calling thread in shared-memory mode.
+  // The loan's control block can also throw after storage has been allocated.
+  void * ptr = nullptr;
+  try {
+    ptr = ::operator new(size);
+    return ipc_shared_ptr<void>(ptr, topic_name_, id_);
+  } catch (...) {
+    decrement_borrowed_publisher_num();
+    ::operator delete(ptr);
+    throw;
+  }
 }
 
 void GenericPublisher::load_type_support(const std::string & topic_type)
