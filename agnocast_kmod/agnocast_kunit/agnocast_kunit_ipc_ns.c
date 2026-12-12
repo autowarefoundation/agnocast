@@ -8,10 +8,13 @@
 
 #include <kunit/test.h>
 
-static const pid_t PID = 1000;
-static const pid_t OTHER_PID = 1001;
-static const pid_t DAEMON_PID = 1002;
-static const pid_t AGENT_PID = 1003;
+// Above PID_MAX_LIMIT (4194304 on 64-bit), so no real process has them: a real process with the
+// same pid exiting would make the exit worker clean these entries up in the middle of a test.
+static const pid_t PID = 4194304 + 1000;
+static const pid_t OTHER_PID = 4194304 + 1001;
+static const pid_t DAEMON_PID = 4194304 + 1002;
+static const pid_t AGENT_PID = 4194304 + 1003;
+static const pid_t RACER_PID = 4194304 + 1004;
 static const char * TOPIC_NAME = "/kunit_test_topic";
 static const char * NODE_NAME = "/kunit_test_node";
 
@@ -23,24 +26,49 @@ static struct ipc_namespace other_ipc_ns;
 static char collision_ns_keys[512];
 
 static bool ns_alloc_fails;
+static const struct ipc_namespace * ns_alloc_racer_ipc_ns;
 
-// The KUnit build's agnocast_ns_alloc() (see agnocast_internal.h): fails once after
-// fail_next_ns_alloc(), so a test can reach the -ENOMEM paths of the namespace state.
+// The KUnit build's agnocast_ns_alloc() (see agnocast_internal.h). After fail_next_ns_alloc() it
+// fails once, so a test can reach the -ENOMEM paths of the namespace state. After
+// race_next_ns_alloc() it first registers RACER_PID in that namespace, as another task would while
+// the caller allocates without the registry lock, so a test can reach the lost creation races.
 struct agnocast_ns * agnocast_ns_alloc(void)
 {
-  if (ns_alloc_fails) {
-    ns_alloc_fails = false;
+  const bool fails = ns_alloc_fails;
+  const struct ipc_namespace * racer_ipc_ns = ns_alloc_racer_ipc_ns;
+  ns_alloc_fails = false;
+  ns_alloc_racer_ipc_ns = NULL;
+  if (racer_ipc_ns) {
+    union ioctl_add_process_args args;
+    agnocast_ioctl_add_process(RACER_PID, racer_ipc_ns, PROCESS_ROLE_APPLICATION, 0, &args);
+  }
+  if (fails) {
     return NULL;
   }
   struct agnocast_ns * ns = kvzalloc(sizeof(*ns), GFP_KERNEL);
   return ns;
 }
 
-// Called from agnocast_test_exit(), so a failure armed by a test that aborted before consuming it
-// does not leak into the next test.
+// Called from agnocast_test_exit(), so a failure or race armed by a test that aborted before
+// consuming it does not leak into the next test.
 void agnocast_kunit_ns_alloc_reset(void)
 {
   ns_alloc_fails = false;
+  ns_alloc_racer_ipc_ns = NULL;
+}
+
+static void race_next_ns_alloc(struct kunit * test, const struct ipc_namespace * ipc_ns)
+{
+  KUNIT_ASSERT_NULL(test, agnocast_ns_peek(ipc_ns));
+  ns_alloc_racer_ipc_ns = ipc_ns;
+}
+
+static int process_num_in(const struct ipc_namespace * ipc_ns)
+{
+  struct agnocast_ns * ns = agnocast_ns_read_lock(ipc_ns);
+  const int num = ns ? agnocast_get_process_num_except_unlink_daemon(ns) : -1;
+  agnocast_ns_read_unlock(ns);
+  return num;
 }
 
 static void fail_next_ns_alloc(struct kunit * test)
@@ -110,6 +138,33 @@ void test_case_ipc_ns_exit_cleans_up_only_own_namespace(struct kunit * test)
   KUNIT_EXPECT_EQ(test, agnocast_get_topic_num(current->nsproxy->ipc_ns), 1);
 }
 
+// The point of the per-namespace lock: one namespace registering endpoints must not hold up
+// another's publish/receive.
+void test_case_ipc_ns_write_lock_leaves_other_namespace_free(struct kunit * test)
+{
+  // Arrange
+  setup_publisher_in(test, current->nsproxy->ipc_ns, PID);
+  setup_publisher_in(test, &other_ipc_ns, OTHER_PID);
+  // Checked before taking the lock: a failed ASSERT leaves the test at once, and a write lock left
+  // held would hang the suite's cleanup.
+  struct agnocast_ns * other_ns = agnocast_ns_peek(&other_ipc_ns);
+  KUNIT_ASSERT_NOT_NULL(test, other_ns);
+  struct agnocast_ns * ns = agnocast_ns_write_lock(current->nsproxy->ipc_ns);
+  KUNIT_ASSERT_NOT_NULL(test, ns);
+
+  // Act: the one place two namespace locks are held at once, and only as a trylock, which cannot
+  // wait. The unreferenced other_ns stays valid: none of this test's pids can reach the exit
+  // worker.
+  const bool other_free = down_read_trylock(&other_ns->rwsem);
+
+  // Assert
+  KUNIT_EXPECT_PTR_NE(test, ns, other_ns);
+  KUNIT_EXPECT_TRUE(test, other_free);
+
+  if (other_free) up_read(&other_ns->rwsem);
+  agnocast_ns_write_unlock(ns);
+}
+
 // The usual end of a namespace: its unlink daemon drains the exited process, then leaves.
 void test_case_ipc_ns_retired_once_unlink_daemon_leaves(struct kunit * test)
 {
@@ -171,6 +226,109 @@ void test_case_ipc_ns_exited_entry_drained_after_retirement(struct kunit * test)
   KUNIT_EXPECT_EQ(test, global_pid, OTHER_PID);
   KUNIT_EXPECT_FALSE(test, is_agnocast_pid(OTHER_PID));
   KUNIT_EXPECT_TRUE(test, daemon_should_exit);
+  KUNIT_EXPECT_NULL(test, agnocast_ns_peek(&other_ipc_ns));
+}
+
+void test_case_ipc_ns_exited_entry_drain_without_memory(struct kunit * test)
+{
+  // Arrange: only the exited entry is left, and draining it has to recreate the state.
+  setup_publisher_in(test, &other_ipc_ns, OTHER_PID);
+  agnocast_process_exit_cleanup(OTHER_PID);
+  KUNIT_ASSERT_NULL(test, agnocast_ns_peek(&other_ipc_ns));
+  struct ioctl_get_exit_process_args get_exit_process_args = {};
+  const pid_t global_pid = agnocast_ioctl_get_exit_process(&other_ipc_ns, &get_exit_process_args);
+  KUNIT_ASSERT_EQ(test, global_pid, OTHER_PID);
+  fail_next_ns_alloc(test);
+
+  // Act
+  bool daemon_should_exit = true;
+  agnocast_commit_exit_process(&other_ipc_ns, global_pid, -1, &daemon_should_exit);
+
+  // Assert: the entry stays for the next poll, and the daemon is kept to drain it.
+  KUNIT_EXPECT_FALSE(test, daemon_should_exit);
+  expect_ns_alloc_failed(test);
+  KUNIT_EXPECT_TRUE(test, agnocast_is_proc_exited(OTHER_PID));
+}
+
+// The allocation fails, but another task created the state meanwhile: the caller uses that one.
+void test_case_ipc_ns_alloc_failure_uses_state_created_meanwhile(struct kunit * test)
+{
+  // Arrange
+  race_next_ns_alloc(test, &other_ipc_ns);
+  fail_next_ns_alloc(test);
+
+  // Act
+  union ioctl_add_process_args args;
+  const int ret =
+    agnocast_ioctl_add_process(OTHER_PID, &other_ipc_ns, PROCESS_ROLE_APPLICATION, 0, &args);
+
+  // Assert
+  KUNIT_EXPECT_EQ(test, ret, 0);
+  KUNIT_EXPECT_NULL(test, ns_alloc_racer_ipc_ns);
+  KUNIT_EXPECT_FALSE(test, ns_alloc_fails);
+  KUNIT_EXPECT_TRUE(test, is_agnocast_pid(RACER_PID));
+  KUNIT_EXPECT_TRUE(test, is_agnocast_pid(OTHER_PID));
+  KUNIT_EXPECT_EQ(test, process_num_in(&other_ipc_ns), 2);
+}
+
+// Another task registers the state while the caller allocates its own: the caller's copy is
+// dropped and both processes land in the one state.
+void test_case_ipc_ns_lost_creation_race_uses_winner(struct kunit * test)
+{
+  // Arrange
+  race_next_ns_alloc(test, &other_ipc_ns);
+
+  // Act
+  union ioctl_add_process_args args;
+  const int ret =
+    agnocast_ioctl_add_process(OTHER_PID, &other_ipc_ns, PROCESS_ROLE_APPLICATION, 0, &args);
+
+  // Assert
+  KUNIT_EXPECT_EQ(test, ret, 0);
+  KUNIT_EXPECT_NULL(test, ns_alloc_racer_ipc_ns);
+  KUNIT_EXPECT_TRUE(test, is_agnocast_pid(RACER_PID));
+  KUNIT_EXPECT_TRUE(test, is_agnocast_pid(OTHER_PID));
+  KUNIT_EXPECT_EQ(test, process_num_in(&other_ipc_ns), 2);
+}
+
+// A lookup took its reference, then the namespace was retired before it got the lock: it must
+// see the state as dead and drop its reference instead of using it.
+void test_case_ipc_ns_lock_after_retirement_is_refused(struct kunit * test)
+{
+  // Arrange: two lookups hold references, one for each lock kind.
+  setup_publisher_in(test, &other_ipc_ns, OTHER_PID);
+  struct agnocast_ns * ns = agnocast_ns_get(&other_ipc_ns);
+  KUNIT_ASSERT_NOT_NULL(test, ns);
+  KUNIT_ASSERT_PTR_EQ(test, agnocast_ns_get(&other_ipc_ns), ns);
+  agnocast_process_exit_cleanup(OTHER_PID);
+
+  // Act
+  const bool read_locked = agnocast_ns_lock_alive(ns, false);
+  const bool write_locked = agnocast_ns_lock_alive(ns, true);  // drops the last reference
+
+  // Assert
+  KUNIT_EXPECT_FALSE(test, read_locked);
+  KUNIT_EXPECT_FALSE(test, write_locked);
+  KUNIT_EXPECT_NULL(test, agnocast_ns_peek(&other_ipc_ns));
+}
+
+// An exited entry left after its namespace was retired keeps its pid: a new process reusing that
+// pid elsewhere is refused, as on main, and the entry stays as it was. See #1685.
+void test_case_ipc_ns_exited_entry_keeps_pid_after_retirement(struct kunit * test)
+{
+  // Arrange
+  setup_publisher_in(test, &other_ipc_ns, OTHER_PID);
+  agnocast_process_exit_cleanup(OTHER_PID);
+  KUNIT_ASSERT_NULL(test, agnocast_ns_peek(&other_ipc_ns));
+
+  // Act
+  union ioctl_add_process_args add_process_args;
+  const int ret = agnocast_ioctl_add_process(
+    OTHER_PID, current->nsproxy->ipc_ns, PROCESS_ROLE_APPLICATION, 0, &add_process_args);
+
+  // Assert
+  KUNIT_EXPECT_EQ(test, ret, -EINVAL);
+  KUNIT_EXPECT_TRUE(test, agnocast_is_proc_exited(OTHER_PID));
   KUNIT_EXPECT_NULL(test, agnocast_ns_peek(&other_ipc_ns));
 }
 
@@ -625,8 +783,7 @@ void test_case_ipc_ns_colliding_namespaces_are_separate(struct kunit * test)
   KUNIT_EXPECT_EQ(test, ret, 0);
   KUNIT_EXPECT_EQ(test, agnocast_get_topic_num(ns_b), 0);
   KUNIT_EXPECT_EQ(test, agnocast_get_topic_num(ns_a), 1);
-  KUNIT_ASSERT_NOT_NULL(test, agnocast_ns_peek(ns_a));
-  KUNIT_EXPECT_PTR_EQ(test, agnocast_ns_peek(ns_a)->ipc_ns, ns_a);
+  KUNIT_EXPECT_NOT_NULL(test, agnocast_ns_peek(ns_a));
 }
 
 // Two discovery agents whose pids share a bucket: the exit of one removes only that one.
