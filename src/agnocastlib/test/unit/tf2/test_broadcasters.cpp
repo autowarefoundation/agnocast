@@ -31,8 +31,6 @@ int publish_core_call_count = 0;
 std::string last_published_topic_name;
 tf2_msgs::msg::TFMessage last_published_message;
 
-uint32_t mock_borrowed_publisher_num = 0;
-
 void reset_capture_state()
 {
   initialize_publisher_call_count = 0;
@@ -41,31 +39,13 @@ void reset_capture_state()
   publish_core_call_count = 0;
   last_published_topic_name.clear();
   last_published_message = tf2_msgs::msg::TFMessage{};
-  mock_borrowed_publisher_num = 0;
 }
 }  // namespace
-
-extern "C" uint32_t agnocast_get_borrowed_publisher_num()
-{
-  return mock_borrowed_publisher_num;
-}
 
 namespace agnocast
 {
 void release_subscriber_reference(const std::string &, const topic_local_id_t, const int64_t)
 {
-}
-
-void increment_borrowed_publisher_num()
-{
-  mock_borrowed_publisher_num++;
-}
-
-void decrement_borrowed_publisher_num()
-{
-  if (mock_borrowed_publisher_num > 0) {
-    mock_borrowed_publisher_num--;
-  }
 }
 
 topic_local_id_t initialize_publisher(
@@ -232,12 +212,12 @@ TEST_F(TransformBroadcasterTest, borrow_counter_returns_to_zero_after_send)
 {
   agnocast::TransformBroadcaster broadcaster(*node_);
 
-  EXPECT_EQ(agnocast_get_borrowed_publisher_num(), 0u);
+  EXPECT_EQ(agnocast::agnocast_get_borrowed_publisher_num(), 0u);
   broadcaster.sendTransform(make_transform("map", "base_link", 1.0));
-  EXPECT_EQ(agnocast_get_borrowed_publisher_num(), 0u);
+  EXPECT_EQ(agnocast::agnocast_get_borrowed_publisher_num(), 0u);
 
   broadcaster.sendTransform(make_transform("map", "imu", 2.0));
-  EXPECT_EQ(agnocast_get_borrowed_publisher_num(), 0u);
+  EXPECT_EQ(agnocast::agnocast_get_borrowed_publisher_num(), 0u);
 }
 
 TEST_F(TransformBroadcasterTest, exits_on_keep_all_history_qos)
@@ -369,12 +349,12 @@ TEST_F(StaticTransformBroadcasterTest, borrow_counter_returns_to_zero_after_send
 {
   agnocast::StaticTransformBroadcaster broadcaster(*node_);
 
-  EXPECT_EQ(agnocast_get_borrowed_publisher_num(), 0u);
+  EXPECT_EQ(agnocast::agnocast_get_borrowed_publisher_num(), 0u);
   broadcaster.sendTransform(make_transform("map", "a", 1.0));
-  EXPECT_EQ(agnocast_get_borrowed_publisher_num(), 0u);
+  EXPECT_EQ(agnocast::agnocast_get_borrowed_publisher_num(), 0u);
 
   broadcaster.sendTransform(make_transform("map", "b", 2.0));
-  EXPECT_EQ(agnocast_get_borrowed_publisher_num(), 0u);
+  EXPECT_EQ(agnocast::agnocast_get_borrowed_publisher_num(), 0u);
 }
 
 TEST_F(StaticTransformBroadcasterTest, exits_on_keep_all_history_qos)
