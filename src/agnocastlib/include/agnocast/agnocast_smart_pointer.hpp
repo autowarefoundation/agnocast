@@ -136,6 +136,12 @@ class ipc_shared_ptr
     }
   }
 
+  // Loan validation must not allocate, especially when cancelling after bad_alloc.
+  bool matches_topic(const std::string & topic) const noexcept
+  {
+    return control_ && control_->topic_name == topic;
+  }
+
   // Publisher-side constructor (entry_id not yet assigned).
   // Creates control block for reference counting and one-shot invalidation.
   // Private: users must call Publisher::borrow_loaned_message() instead of constructing

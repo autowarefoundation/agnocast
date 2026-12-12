@@ -317,7 +317,7 @@ public:
   template <typename Deleter>
   void cancel_message(ipc_shared_ptr<void> && message, Deleter && deleter)
   {
-    if (!message || topic_name_ != message.get_topic_name()) {
+    if (!message || !message.matches_topic(topic_name_)) {
       RCLCPP_ERROR(logger, "Invalid message to cancel.");
       close(agnocast_fd);
       exit(EXIT_FAILURE);
@@ -337,7 +337,7 @@ public:
   template <typename Deleter>
   void publish(ipc_shared_ptr<void> && message, Deleter && deleter)
   {
-    if (!message || topic_name_ != message.get_topic_name()) {
+    if (!message || !message.matches_topic(topic_name_)) {
       RCLCPP_ERROR(logger, "Invalid message to publish.");
       close(agnocast_fd);
       exit(EXIT_FAILURE);
