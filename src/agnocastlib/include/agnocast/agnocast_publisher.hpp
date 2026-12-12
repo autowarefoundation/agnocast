@@ -240,8 +240,16 @@ public:
   ipc_shared_ptr<MessageT> borrow_loaned_message()
   {
     increment_borrowed_publisher_num();
-    MessageT * ptr = new MessageT();
-    return ipc_shared_ptr<MessageT>(ptr, topic_name_.c_str(), id_);
+    // Both message construction and allocation of the loan's control block can throw.
+    MessageT * ptr = nullptr;
+    try {
+      ptr = new MessageT();
+      return ipc_shared_ptr<MessageT>(ptr, topic_name_, id_);
+    } catch (...) {
+      decrement_borrowed_publisher_num();
+      delete ptr;
+      throw;
+    }
   }
 
   /**
