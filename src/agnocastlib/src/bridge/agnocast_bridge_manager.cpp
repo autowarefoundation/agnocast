@@ -465,7 +465,7 @@ std::vector<ListedTopic> list_agnocast_topics(bool & ok)
 
 // Called only from the worker thread. The buffer is kept and grown on -ENOBUFS.
 std::vector<topic_endpoint_ret> get_topic_endpoints(
-  const std::string & topic_name, uint32_t domain_id, bool & ok)
+  const std::string & topic_name, uint32_t domain_id, bool & ok, uint64_t & topic_generation)
 {
   constexpr size_t MAX_ENDPOINT_NUM = MAX_PUBLISHER_NUM + MAX_SUBSCRIBER_NUM;
   static std::vector<topic_endpoint_ret> buffer(16);
@@ -478,6 +478,7 @@ std::vector<topic_endpoint_ret> get_topic_endpoints(
     args.domain_id = domain_id;
     if (ioctl(agnocast_fd, AGNOCAST_GET_TOPIC_ENDPOINTS_CMD, &args) == 0) {
       ok = true;
+      topic_generation = args.ret_topic_generation;
       return {buffer.begin(), buffer.begin() + args.ret_endpoint_num};
     }
     if (errno != ENOBUFS || buffer.size() >= MAX_ENDPOINT_NUM) {
@@ -516,7 +517,8 @@ void BridgeManager::check_and_create_pubsub_bridges()
     }
 
     bool ok = false;
-    const auto endpoints = get_topic_endpoints(topic.name, own_domain, ok);
+    uint64_t generation = 0;
+    const auto endpoints = get_topic_endpoints(topic.name, own_domain, ok, generation);
     if (!ok) {
       RCLCPP_WARN_THROTTLE(
         logger_, *clock_, LIST_FAILURE_WARN_INTERVAL_MS, "Failed to list the endpoints of '%s': %s",
@@ -524,23 +526,28 @@ void BridgeManager::check_and_create_pubsub_bridges()
       continue;
     }
 
-    // Forget the failed endpoints that are gone.
+    // Forget the failed endpoints that are gone, all of them if the topic was made again.
     const auto failed_it = failed_endpoints_.find(topic.name);
     if (failed_it != failed_endpoints_.end()) {
       auto & failed = failed_it->second;
-      for (auto id_it = failed.begin(); id_it != failed.end();) {
+      if (failed.topic_generation != generation) {
+        failed.ids.clear();
+      }
+      for (auto id_it = failed.ids.begin(); id_it != failed.ids.end();) {
         const auto alive = std::any_of(
           endpoints.begin(), endpoints.end(),
           [id = *id_it](const topic_endpoint_ret & ep) { return ep.id == id; });
-        id_it = alive ? std::next(id_it) : failed.erase(id_it);
+        id_it = alive ? std::next(id_it) : failed.ids.erase(id_it);
       }
-      if (failed.empty()) {
+      if (failed.ids.empty()) {
         failed_endpoints_.erase(failed_it);
       }
     }
 
-    create_pubsub_bridge_if_needed(topic.name, endpoints, BridgeDirection::ROS2_TO_AGNOCAST);
-    create_pubsub_bridge_if_needed(topic.name, endpoints, BridgeDirection::AGNOCAST_TO_ROS2);
+    create_pubsub_bridge_if_needed(
+      topic.name, endpoints, generation, BridgeDirection::ROS2_TO_AGNOCAST);
+    create_pubsub_bridge_if_needed(
+      topic.name, endpoints, generation, BridgeDirection::AGNOCAST_TO_ROS2);
   }
 
   for (auto it = failed_endpoints_.begin(); it != failed_endpoints_.end();) {
@@ -684,7 +691,7 @@ bool BridgeManager::should_create_pubsub_bridge(
 
 void BridgeManager::create_pubsub_bridge_if_needed(
   const std::string & topic_name, const std::vector<topic_endpoint_ret> & endpoints,
-  BridgeDirection direction)
+  uint64_t topic_generation, BridgeDirection direction)
 {
   const bool is_r2a = (direction == BridgeDirection::ROS2_TO_AGNOCAST);
 
@@ -694,7 +701,7 @@ void BridgeManager::create_pubsub_bridge_if_needed(
   const auto source =
     std::find_if(endpoints.begin(), endpoints.end(), [&](const topic_endpoint_ret & ep) {
       return ep.is_publisher != is_r2a && !ep.is_bridge &&
-             (failed_it == failed_endpoints_.end() || failed_it->second.count(ep.id) == 0);
+             (failed_it == failed_endpoints_.end() || failed_it->second.ids.count(ep.id) == 0);
     });
   if (source == endpoints.end()) {
     return;
@@ -711,6 +718,12 @@ void BridgeManager::create_pubsub_bridge_if_needed(
   if (!should_create_pubsub_bridge(topic_name, direction)) {
     return;
   }
+
+  const auto remember_failure = [&]() {
+    auto & failed = failed_endpoints_[topic_name];
+    failed.topic_generation = topic_generation;
+    failed.ids.insert(qos_source_id);
+  };
 
   try {
     PubsubBridgeResult result;
@@ -760,12 +773,12 @@ void BridgeManager::create_pubsub_bridge_if_needed(
     RCLCPP_WARN(
       logger_, "Failed to create bridge for '%s': %s. Not using endpoint ID %d again.",
       topic_name.c_str(), e.what(), qos_source_id);
-    failed_endpoints_[topic_name].insert(qos_source_id);
+    remember_failure();
   } catch (...) {
     RCLCPP_WARN(
       logger_, "Unknown error creating bridge for '%s'. Not using endpoint ID %d again.",
       topic_name.c_str(), qos_source_id);
-    failed_endpoints_[topic_name].insert(qos_source_id);
+    remember_failure();
   }
 }
 

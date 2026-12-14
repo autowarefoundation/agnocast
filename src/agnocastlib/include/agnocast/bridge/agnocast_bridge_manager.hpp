@@ -67,8 +67,14 @@ private:
   std::unordered_map<std::string, PubsubBridgeResult> active_pubsub_r2a_bridges_;
   std::unordered_map<std::string, PubsubBridgeResult> active_pubsub_a2r_bridges_;
   // Endpoints whose QoS and type a bridge failed to be created with, by topic. They are not used
-  // again while they live, as a new endpoint may still succeed.
-  std::unordered_map<std::string, std::set<topic_local_id_t>> failed_endpoints_;
+  // again while they live, as a new endpoint may still succeed. The ids are of the topic's
+  // generation: the kernel module numbers the endpoints from 0 again when it makes the topic again.
+  struct FailedEndpoints
+  {
+    uint64_t topic_generation;
+    std::set<topic_local_id_t> ids;
+  };
+  std::unordered_map<std::string, FailedEndpoints> failed_endpoints_;
 
   // Daemon-forced cross-NS requests, keyed by topic, split by direction.
   std::unordered_map<std::string, DaemonForcedRequest> daemon_forced_r2a_;
@@ -108,7 +114,7 @@ private:
   bool should_create_pubsub_bridge(const std::string & topic_name, BridgeDirection direction) const;
   void create_pubsub_bridge_if_needed(
     const std::string & topic_name, const std::vector<topic_endpoint_ret> & endpoints,
-    BridgeDirection direction);
+    uint64_t topic_generation, BridgeDirection direction);
 };
 
 }  // namespace agnocast
