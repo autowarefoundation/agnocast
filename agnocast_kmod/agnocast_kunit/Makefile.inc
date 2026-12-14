@@ -32,6 +32,7 @@ KUNIT_TEST_OBJS := \
   agnocast_kunit_get_topic_list.o \
   agnocast_kunit_get_topic_subscriber_info.o \
   agnocast_kunit_get_topic_publisher_info.o \
+  agnocast_kunit_get_topic_endpoints.o \
   agnocast_kunit_init_memory_allocator.o \
   agnocast_kunit_eventfd.o \
   agnocast_kunit_exit_free_data.o

@@ -56,6 +56,8 @@ struct PublisherCountResult
 };
 
 BridgeMode get_bridge_mode();
+// The type name an endpoint registers with the kmod: empty when it does not fit the kmod's buffer.
+std::string type_name_for_kmod(const std::string & topic_name, const std::string & type_name);
 std::string get_bridge_node_name(uint64_t self_ipc_ns_inode);
 rclcpp::QoS get_subscriber_qos(const std::string & topic_name, topic_local_id_t subscriber_id);
 rclcpp::QoS get_publisher_qos(const std::string & topic_name, topic_local_id_t publisher_id);
