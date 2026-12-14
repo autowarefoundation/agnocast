@@ -14,10 +14,12 @@
 #include <deque>
 #include <memory>
 #include <mutex>
+#include <set>
 #include <string>
 #include <thread>
 #include <unordered_map>
 #include <utility>
+#include <vector>
 
 namespace agnocast
 {
@@ -31,8 +33,6 @@ public:
   void run();
 
 private:
-  using RequestMap = std::unordered_map<topic_local_id_t, BridgeMsgPubSubPayload>;
-
   // A cross-NS bridge request from the per-NS daemon. Unlike an intra-NS request,
   // there is no local endpoint to resolve the plugin / QoS from, so the type and
   // QoS travel in the request itself. While unexpired, the bridge is created
@@ -66,7 +66,9 @@ private:
 
   std::unordered_map<std::string, PubsubBridgeResult> active_pubsub_r2a_bridges_;
   std::unordered_map<std::string, PubsubBridgeResult> active_pubsub_a2r_bridges_;
-  std::unordered_map<std::string, RequestMap> request_cache_;
+  // Endpoints whose QoS and type a bridge failed to be created with, by topic. They are not used
+  // again while they live, as a new endpoint may still succeed.
+  std::unordered_map<std::string, std::set<topic_local_id_t>> failed_endpoints_;
 
   // Daemon-forced cross-NS requests, keyed by topic, split by direction.
   std::unordered_map<std::string, DaemonForcedRequest> daemon_forced_r2a_;
@@ -101,14 +103,12 @@ private:
   void check_and_create_pubsub_bridges();
   void check_and_remove_pubsub_bridges();
   void check_and_update_service_bridges();
-  void check_and_remove_request_cache();
   void check_and_request_shutdown();
 
   bool should_create_pubsub_bridge(const std::string & topic_name, BridgeDirection direction) const;
   void create_pubsub_bridge_if_needed(
-    const std::string & topic_name, RequestMap & requests, const std::string & message_type,
+    const std::string & topic_name, const std::vector<topic_endpoint_ret> & endpoints,
     BridgeDirection direction);
-  static void remove_invalid_requests(const std::string & topic_name, RequestMap & request_map);
 };
 
 }  // namespace agnocast

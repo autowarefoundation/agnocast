@@ -13,12 +13,16 @@
 #include <unistd.h>
 
 #include <algorithm>
+#include <cerrno>
 #include <chrono>
 #include <cstddef>
 #include <cstring>
 #include <deque>
+#include <iterator>
 #include <mutex>
+#include <set>
 #include <string>
+#include <vector>
 
 namespace agnocast
 {
@@ -130,7 +134,6 @@ void BridgeManager::worker_loop()
     }
     check_and_update_service_bridges();
 
-    check_and_remove_request_cache();
     check_and_request_shutdown();
   }
 }
@@ -198,8 +201,8 @@ void BridgeManager::parse_and_enqueue(const void * data, std::size_t size)
         return;
       }
       break;
-    case BridgeMsgType::PubSub:
-      if (!validate_variant_size(bridge_msg_wire_size<BridgeMsgPubSubPayload>())) {
+    case BridgeMsgType::Wake:
+      if (!validate_variant_size(BRIDGE_WAKE_MSG_SIZE)) {
         return;
       }
       break;
@@ -255,18 +258,10 @@ void BridgeManager::dispatch_bridge_message(const BridgeMsg & msg)
       active_service_bridges_.emplace(service_name, std::move(sb_item));
       break;
     }
-    case BridgeMsgType::PubSub: {
-      const auto & payload = msg.payload.pubsub;
-      std::string topic_name = static_cast<const char *>(payload.topic_name);
-      topic_local_id_t target_id = payload.target_id;
-      std::string message_type = static_cast<const char *>(payload.message_type);
-
-      request_cache_[topic_name][target_id] = payload;
-
-      create_pubsub_bridge_if_needed(
-        topic_name, request_cache_[topic_name], message_type, payload.direction);
+    case BridgeMsgType::Wake:
+      // The endpoints are read from the kernel module on every pass of the worker loop; the
+      // message only wakes the worker, so that a new endpoint is bridged without waiting.
       break;
-    }
     case BridgeMsgType::DaemonPubSub: {
       register_daemon_pubsub_request(msg.payload.daemon_pubsub);
       break;
@@ -424,30 +419,132 @@ std::string BridgeManager::on_socket_request()
   return response;
 }
 
+namespace
+{
+
+// Every Agnocast service request and response topic starts with this (see
+// create_service_request_topic_name() and create_service_response_topic_name()).
+constexpr const char * SERVICE_TOPIC_PREFIX = "/AGNOCAST_SRV_";
+constexpr int LIST_FAILURE_WARN_INTERVAL_MS = 10000;
+
+struct ListedTopic
+{
+  std::string name;
+  uint32_t domain_id;
+};
+
+// Called only from the worker thread. The buffers are kept and grown on -ENOBUFS.
+std::vector<ListedTopic> list_agnocast_topics(bool & ok)
+{
+  static std::vector<char> names(static_cast<size_t>(256) * TOPIC_NAME_BUFFER_SIZE);
+  static std::vector<uint32_t> domains(256);
+  ok = false;
+  for (;;) {
+    union ioctl_topic_list_args args = {};
+    args.topic_name_buffer_addr = reinterpret_cast<uint64_t>(names.data());
+    args.domain_id_buffer_addr = reinterpret_cast<uint64_t>(domains.data());
+    args.topic_name_buffer_size = static_cast<uint32_t>(domains.size());
+    if (ioctl(agnocast_fd, AGNOCAST_GET_TOPIC_LIST_CMD, &args) == 0) {
+      std::vector<ListedTopic> topics;
+      topics.reserve(args.ret_topic_num);
+      for (uint32_t i = 0; i < args.ret_topic_num; i++) {
+        const char * name = names.data() + static_cast<size_t>(i) * TOPIC_NAME_BUFFER_SIZE;
+        topics.push_back({std::string(name, strnlen(name, TOPIC_NAME_BUFFER_SIZE)), domains[i]});
+      }
+      ok = true;
+      return topics;
+    }
+    if (errno != ENOBUFS || domains.size() >= MAX_TOPIC_NUM) {
+      return {};
+    }
+    const size_t size = std::min(domains.size() * 4, static_cast<size_t>(MAX_TOPIC_NUM));
+    names.resize(size * TOPIC_NAME_BUFFER_SIZE);
+    domains.resize(size);
+  }
+}
+
+// Called only from the worker thread. The buffer is kept and grown on -ENOBUFS.
+std::vector<topic_endpoint_ret> get_topic_endpoints(
+  const std::string & topic_name, uint32_t domain_id, bool & ok)
+{
+  constexpr size_t MAX_ENDPOINT_NUM = MAX_PUBLISHER_NUM + MAX_SUBSCRIBER_NUM;
+  static std::vector<topic_endpoint_ret> buffer(16);
+  ok = false;
+  for (;;) {
+    union ioctl_topic_endpoints_args args = {};
+    args.topic_name = {topic_name.c_str(), topic_name.size()};
+    args.endpoint_ret_buffer_addr = reinterpret_cast<uint64_t>(buffer.data());
+    args.endpoint_ret_buffer_size = static_cast<uint32_t>(buffer.size());
+    args.domain_id = domain_id;
+    if (ioctl(agnocast_fd, AGNOCAST_GET_TOPIC_ENDPOINTS_CMD, &args) == 0) {
+      ok = true;
+      return {buffer.begin(), buffer.begin() + args.ret_endpoint_num};
+    }
+    if (errno != ENOBUFS || buffer.size() >= MAX_ENDPOINT_NUM) {
+      return {};
+    }
+    buffer.resize(std::min(buffer.size() * 4, MAX_ENDPOINT_NUM));
+  }
+}
+
+}  // namespace
+
 void BridgeManager::check_and_create_pubsub_bridges()
 {
-  for (auto cache_it = request_cache_.begin(); cache_it != request_cache_.end();) {
-    const auto & topic_name = cache_it->first;
-    auto & requests = cache_it->second;
+  bool listed = false;
+  const auto topics = list_agnocast_topics(listed);
+  if (!listed) {
+    RCLCPP_WARN_THROTTLE(
+      logger_, *clock_, LIST_FAILURE_WARN_INTERVAL_MS, "Failed to list the Agnocast topics: %s",
+      strerror(errno));
+    return;
+  }
 
-    if (requests.empty()) {
-      cache_it = request_cache_.erase(cache_it);
+  const uint32_t own_domain = get_ros_domain_id();
+  std::set<std::string> listed_topics;
+  for (const auto & topic : topics) {
+    // The topics of the Agnocast services carry their requests and responses within Agnocast; the
+    // service bridges handle them.
+    if (topic.domain_id != own_domain || topic.name.rfind(SERVICE_TOPIC_PREFIX, 0) == 0) {
+      continue;
+    }
+    listed_topics.insert(topic.name);
+    if (
+      active_pubsub_r2a_bridges_.count(topic.name) > 0 &&
+      active_pubsub_a2r_bridges_.count(topic.name) > 0) {
       continue;
     }
 
-    const std::string message_type =
-      static_cast<const char *>(requests.begin()->second.message_type);
-
-    create_pubsub_bridge_if_needed(
-      topic_name, requests, message_type, BridgeDirection::ROS2_TO_AGNOCAST);
-    create_pubsub_bridge_if_needed(
-      topic_name, requests, message_type, BridgeDirection::AGNOCAST_TO_ROS2);
-
-    if (requests.empty()) {
-      cache_it = request_cache_.erase(cache_it);
-    } else {
-      ++cache_it;
+    bool ok = false;
+    const auto endpoints = get_topic_endpoints(topic.name, own_domain, ok);
+    if (!ok) {
+      RCLCPP_WARN_THROTTLE(
+        logger_, *clock_, LIST_FAILURE_WARN_INTERVAL_MS, "Failed to list the endpoints of '%s': %s",
+        topic.name.c_str(), strerror(errno));
+      continue;
     }
+
+    // Forget the failed endpoints that are gone.
+    const auto failed_it = failed_endpoints_.find(topic.name);
+    if (failed_it != failed_endpoints_.end()) {
+      auto & failed = failed_it->second;
+      for (auto id_it = failed.begin(); id_it != failed.end();) {
+        const auto alive = std::any_of(
+          endpoints.begin(), endpoints.end(),
+          [id = *id_it](const topic_endpoint_ret & ep) { return ep.id == id; });
+        id_it = alive ? std::next(id_it) : failed.erase(id_it);
+      }
+      if (failed.empty()) {
+        failed_endpoints_.erase(failed_it);
+      }
+    }
+
+    create_pubsub_bridge_if_needed(topic.name, endpoints, BridgeDirection::ROS2_TO_AGNOCAST);
+    create_pubsub_bridge_if_needed(topic.name, endpoints, BridgeDirection::AGNOCAST_TO_ROS2);
+  }
+
+  for (auto it = failed_endpoints_.begin(); it != failed_endpoints_.end();) {
+    it = (listed_topics.count(it->first) > 0) ? std::next(it) : failed_endpoints_.erase(it);
   }
 }
 
@@ -545,22 +642,6 @@ void BridgeManager::check_and_update_service_bridges()
   }
 }
 
-void BridgeManager::check_and_remove_request_cache()
-{
-  for (auto cache_it = request_cache_.begin(); cache_it != request_cache_.end();) {
-    const auto & topic_name = cache_it->first;
-    auto & requests = cache_it->second;
-
-    remove_invalid_requests(topic_name, requests);
-
-    if (requests.empty()) {
-      cache_it = request_cache_.erase(cache_it);
-    } else {
-      ++cache_it;
-    }
-  }
-}
-
 void BridgeManager::check_and_request_shutdown()
 {
   struct ioctl_check_and_request_bridge_shutdown_args args = {};
@@ -602,33 +683,51 @@ bool BridgeManager::should_create_pubsub_bridge(
 }
 
 void BridgeManager::create_pubsub_bridge_if_needed(
-  const std::string & topic_name, RequestMap & requests, const std::string & message_type,
+  const std::string & topic_name, const std::vector<topic_endpoint_ret> & endpoints,
   BridgeDirection direction)
 {
+  const bool is_r2a = (direction == BridgeDirection::ROS2_TO_AGNOCAST);
+
+  // The QoS and type come from an endpoint of the application: an Agnocast subscriber for R2A, an
+  // Agnocast publisher for A2R. One that a bridge already failed to be created with is skipped.
+  const auto failed_it = failed_endpoints_.find(topic_name);
+  const auto source =
+    std::find_if(endpoints.begin(), endpoints.end(), [&](const topic_endpoint_ret & ep) {
+      return ep.is_publisher != is_r2a && !ep.is_bridge &&
+             (failed_it == failed_endpoints_.end() || failed_it->second.count(ep.id) == 0);
+    });
+  if (source == endpoints.end()) {
+    return;
+  }
+  const topic_local_id_t qos_source_id = source->id;
+  const std::string message_type(
+    static_cast<const char *>(source->type_name),
+    strnlen(static_cast<const char *>(source->type_name), sizeof(source->type_name)));
+  if (message_type.empty()) {
+    // The type name was too long for the kernel module (warned when the endpoint was made).
+    return;
+  }
+
   if (!should_create_pubsub_bridge(topic_name, direction)) {
     return;
   }
 
-  topic_local_id_t qos_source_id = -1;
-  for (const auto & [id, req] : requests) {
-    if (req.direction == direction) {
-      qos_source_id = id;
-      break;
-    }
-  }
-  if (qos_source_id == -1) {
-    return;
-  }
-
   try {
-    const bool is_r2a = (direction == BridgeDirection::ROS2_TO_AGNOCAST);
-
     PubsubBridgeResult result;
     if (is_r2a) {
-      auto qos = get_subscriber_qos(topic_name, qos_source_id);
+      const auto qos = rclcpp::QoS(source->qos_depth)
+                         .durability(
+                           source->qos_is_transient_local ? rclcpp::DurabilityPolicy::TransientLocal
+                                                          : rclcpp::DurabilityPolicy::Volatile)
+                         .reliability(
+                           source->qos_is_reliable ? rclcpp::ReliabilityPolicy::Reliable
+                                                   : rclcpp::ReliabilityPolicy::BestEffort);
       result = loader_->create_r2a_pubsub_bridge(container_node_, topic_name, message_type, qos);
     } else {
-      auto qos = get_publisher_qos(topic_name, qos_source_id);
+      const auto qos = rclcpp::QoS(source->qos_depth)
+                         .durability(
+                           source->qos_is_transient_local ? rclcpp::DurabilityPolicy::TransientLocal
+                                                          : rclcpp::DurabilityPolicy::Volatile);
       result = loader_->create_a2r_pubsub_bridge(container_node_, topic_name, message_type, qos);
     }
 
@@ -659,36 +758,14 @@ void BridgeManager::create_pubsub_bridge_if_needed(
 
   } catch (const std::exception & e) {
     RCLCPP_WARN(
-      logger_, "Failed to create bridge for '%s': %s. Removing invalid request ID %d.",
+      logger_, "Failed to create bridge for '%s': %s. Not using endpoint ID %d again.",
       topic_name.c_str(), e.what(), qos_source_id);
-    requests.erase(qos_source_id);
+    failed_endpoints_[topic_name].insert(qos_source_id);
   } catch (...) {
     RCLCPP_WARN(
-      logger_, "Unknown error creating bridge for '%s'. Removing invalid request ID %d.",
+      logger_, "Unknown error creating bridge for '%s'. Not using endpoint ID %d again.",
       topic_name.c_str(), qos_source_id);
-    requests.erase(qos_source_id);
-  }
-}
-
-void BridgeManager::remove_invalid_requests(
-  const std::string & topic_name, RequestMap & request_map)
-{
-  for (auto req_it = request_map.begin(); req_it != request_map.end();) {
-    const auto target_id = req_it->first;
-    const auto & msg = req_it->second;
-
-    // Verify liveness by attempting to retrieve QoS.
-    // If the target no longer exists, an exception is thrown.
-    try {
-      if (msg.direction == BridgeDirection::ROS2_TO_AGNOCAST) {
-        get_subscriber_qos(topic_name, target_id);
-      } else {
-        get_publisher_qos(topic_name, target_id);
-      }
-      ++req_it;
-    } catch (...) {
-      req_it = request_map.erase(req_it);
-    }
+    failed_endpoints_[topic_name].insert(qos_source_id);
   }
 }
 
