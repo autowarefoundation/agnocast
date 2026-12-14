@@ -575,6 +575,15 @@ void CallbackIsolatedAgnocastExecutor::stop_callback_group(
   }
 
   if (retiring_finished.valid()) {
+    // From a child that spin() is stopping too, only cancelled, as before spin() kept its children
+    // findable: spin() stops and joins them all anyway, and two such children waiting for each
+    // other would never finish.
+    if (called_from_a_child) {
+      if (auto executor = retiring_executor.lock()) {
+        executor->cancel();
+      }
+      return;
+    }
     // spin() is stopping it, but one at a time: cancelled here too, so that a caller spin() waits
     // for does not wait on a child whose cancel was undone.
     cancel_until_finished(retiring_finished, [&retiring_executor]() {
@@ -584,11 +593,8 @@ void CallbackIsolatedAgnocastExecutor::stop_callback_group(
     });
     // Then until spin() has joined it, as for a child found above, so that its executor is gone
     // before the caller drops what the group runs. spin() joins the children in turn, so this waits
-    // for the children joined before it too: their callbacks must not wait for the caller. Not from
-    // a child thread, as a child waiting for a later one's join would never be joined itself.
-    if (!called_from_a_child) {
-      retiring_joined.wait();
-    }
+    // for the children joined before it too: their callbacks must not wait for the caller.
+    retiring_joined.wait();
     return;
   }
 
