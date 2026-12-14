@@ -270,9 +270,9 @@ void GenericPublisher::load_type_support(const std::string & topic_type)
   // fail to load or an invalid message type name is provided. These
   // exceptions are not handled here, causing the constructor to exit
   // immediately.
-  ts_lib_ = rclcpp::get_typesupport_library(topic_type, "rosidl_typesupport_cpp");
+  ts_lib_ = get_typesupport_library_cached(topic_type, "rosidl_typesupport_cpp");
   ts_lib_introspection_ =
-    rclcpp::get_typesupport_library(topic_type, "rosidl_typesupport_introspection_cpp");
+    get_typesupport_library_cached(topic_type, "rosidl_typesupport_introspection_cpp");
 #if RCLCPP_VERSION_MAJOR >= 28
   type_support_handle_ =
     rclcpp::get_message_typesupport_handle(topic_type, "rosidl_typesupport_cpp", *ts_lib_);

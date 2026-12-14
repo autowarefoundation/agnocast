@@ -38,7 +38,7 @@ std::function<bool(const ipc_shared_ptr<void> &, const std::shared_ptr<void> &)>
   static const std::string ts_identifier = "rosidl_typesupport_cpp";
 
   std::shared_ptr<rcpputils::SharedLibrary> ts_lib =
-    rclcpp::get_typesupport_library(message_type, ts_identifier);
+    get_typesupport_library_cached(message_type, ts_identifier);
 
 #if RCLCPP_VERSION_MAJOR >= 28
   const rosidl_message_type_support_t * ts_handle =
@@ -229,7 +229,10 @@ void * BridgeLoader::get_bridge_factory_symbol(
 {
   const char * type_label = is_service ? "service" : "message";
   std::string snake_type = convert_type_to_snake_case(type_name);
-  std::vector<std::string> lib_paths = generate_library_paths();
+  if (!library_paths_) {
+    library_paths_ = generate_library_paths();
+  }
+  const std::vector<std::string> & lib_paths = *library_paths_;
 
   std::string last_dlopen_error;
   void * handle = load_library_from_paths(lib_paths, last_dlopen_error);
