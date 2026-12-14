@@ -15,9 +15,7 @@ import launch_testing.asserts
 import yaml
 from ament_index_python.packages import get_package_prefix
 
-CONFIG_DIR = os.path.join(
-    tempfile.gettempdir(), 'agnocast_test_thread_configurator_precedence'
-)
+CONFIG_DIR = os.path.join(tempfile.gettempdir(), 'agnocast_test_thread_configurator_precedence')
 CONFIG_FILE = os.path.join(CONFIG_DIR, 'template.yaml')
 
 TARGET_NODE = '/test_publisher_component'
@@ -36,24 +34,19 @@ def _run_prerun():
     os.makedirs(CONFIG_DIR)
 
     tc_prefix = get_package_prefix('agnocast_cie_thread_configurator')
-    prerun_exe = os.path.join(
-        tc_prefix, 'lib', 'agnocast_cie_thread_configurator', 'prerun_node'
-    )
+    prerun_exe = os.path.join(tc_prefix, 'lib', 'agnocast_cie_thread_configurator', 'prerun_node')
 
     e2e_prefix = get_package_prefix('agnocast_e2e_test')
-    publisher_exe = os.path.join(
-        e2e_prefix, 'lib', 'agnocast_e2e_test', 'test_cie_publisher'
-    )
+    publisher_exe = os.path.join(e2e_prefix, 'lib', 'agnocast_e2e_test', 'test_cie_publisher')
 
-    prerun_log = tempfile.NamedTemporaryFile(
-        mode='w', suffix='.log', delete=False
-    )
-    prerun_proc = subprocess.Popen(
-        [prerun_exe],
-        cwd=CONFIG_DIR,
-        stdout=prerun_log,
-        stderr=subprocess.STDOUT,
-    )
+    with tempfile.NamedTemporaryFile(mode='w', suffix='.log', delete=False) as prerun_log:
+        prerun_proc = subprocess.Popen(
+            [prerun_exe],
+            cwd=CONFIG_DIR,
+            stdout=prerun_log,
+            stderr=subprocess.STDOUT,
+        )
+        prerun_log_name = prerun_log.name
     publisher_proc = subprocess.Popen(
         [publisher_exe],
         stdout=subprocess.DEVNULL,
@@ -73,16 +66,14 @@ def _run_prerun():
                 proc.kill()
                 proc.wait()
 
-    prerun_log.close()
     if not os.path.exists(CONFIG_FILE):
-        with open(prerun_log.name) as f:
+        with open(prerun_log_name) as f:
             prerun_output = f.read()
-        os.unlink(prerun_log.name)
+        os.unlink(prerun_log_name)
         raise RuntimeError(
-            f'prerun_node failed to generate {CONFIG_FILE}.\n'
-            f'Output:\n{prerun_output}'
+            f'prerun_node failed to generate {CONFIG_FILE}.\nOutput:\n{prerun_output}'
         )
-    os.unlink(prerun_log.name)
+    os.unlink(prerun_log_name)
 
 
 def _write_config(cfg):
@@ -104,13 +95,10 @@ def _add_wildcard_alongside_exact_entries():
     with open(CONFIG_FILE) as f:
         cfg = yaml.load(f, Loader=yaml.BaseLoader)
     _PUBLISHER_ENTRIES = [
-        e for e in cfg.get('callback_groups', [])
-        if e['id'].split('@', 1)[0] == TARGET_NODE
+        e for e in cfg.get('callback_groups', []) if e['id'].split('@', 1)[0] == TARGET_NODE
     ]
     if len(_PUBLISHER_ENTRIES) == 0:
-        raise RuntimeError(
-            f'prerun produced no callback_groups for {TARGET_NODE}'
-        )
+        raise RuntimeError(f'prerun produced no callback_groups for {TARGET_NODE}')
     wildcard_entry = {
         'id': WILDCARD_ID,
         'domain_id': _PUBLISHER_ENTRIES[0].get('domain_id', 0),
@@ -141,24 +129,21 @@ def generate_test_description():
     )
 
     return (
-        launch.LaunchDescription([
-            launch.actions.SetEnvironmentVariable(
-                'RCUTILS_LOGGING_BUFFERED_STREAM', '0'
-            ),
-
-            thread_configurator,
-
-            # Start the target app after DDS discovery has time to settle.
-            launch.actions.TimerAction(
-                period=2.0,
-                actions=[test_app],
-            ),
-
-            launch.actions.TimerAction(
-                period=8.0,
-                actions=[launch_testing.actions.ReadyToTest()],
-            ),
-        ]),
+        launch.LaunchDescription(
+            [
+                launch.actions.SetEnvironmentVariable('RCUTILS_LOGGING_BUFFERED_STREAM', '0'),
+                thread_configurator,
+                # Start the target app after DDS discovery has time to settle.
+                launch.actions.TimerAction(
+                    period=2.0,
+                    actions=[test_app],
+                ),
+                launch.actions.TimerAction(
+                    period=8.0,
+                    actions=[launch_testing.actions.ReadyToTest()],
+                ),
+            ]
+        ),
         {
             'thread_configurator': thread_configurator,
             'test_app': test_app,
@@ -167,9 +152,7 @@ def generate_test_description():
 
 
 class TestThreadConfiguratorPrecedence(unittest.TestCase):
-
-    def test_every_instance_matches_an_entry(
-            self, proc_output, thread_configurator):
+    def test_every_instance_matches_an_entry(self, proc_output, thread_configurator):
         # Positive half of the precedence proof (the negative half is the
         # post-shutdown wildcard-never-matched check): the "| <id>" shape
         # only occurs in the matched-announcement log; the no-configuration
@@ -177,7 +160,7 @@ class TestThreadConfiguratorPrecedence(unittest.TestCase):
         # nothing at all would pass vacuously.
         for entry in _PUBLISHER_ENTRIES:
             proc_output.assertWaitFor(
-                f"| {entry['id']}",
+                f'| {entry["id"]}',
                 timeout=20.0,
                 process=thread_configurator,
             )
@@ -185,7 +168,6 @@ class TestThreadConfiguratorPrecedence(unittest.TestCase):
 
 @launch_testing.post_shutdown_test()
 class TestThreadConfiguratorPrecedenceShutdown(unittest.TestCase):
-
     def test_wildcard_never_matched(self, proc_output):
         # Negative half of the precedence proof, deterministic only here: the
         # processes have exited, so the captured output is complete.
@@ -198,9 +180,7 @@ class TestThreadConfiguratorPrecedenceShutdown(unittest.TestCase):
             )
 
     def test_exit_codes(self, proc_info):
-        launch_testing.asserts.assertExitCodes(
-            proc_info, allowable_exit_codes=[0, -signal.SIGINT]
-        )
+        launch_testing.asserts.assertExitCodes(proc_info, allowable_exit_codes=[0, -signal.SIGINT])
 
     @classmethod
     def tearDownClass(cls):

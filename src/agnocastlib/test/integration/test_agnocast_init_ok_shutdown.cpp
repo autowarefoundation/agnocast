@@ -9,6 +9,7 @@
 #include <atomic>
 #include <chrono>
 #include <csignal>
+#include <ctime>
 #include <thread>
 
 namespace
@@ -84,6 +85,46 @@ void expect_spin_returns_when_cancelled_before_spin(const std::string & executor
   wait_until_or_fail(
     [&]() { return spin_exited.load(); }, 2s,
     executor_name + " spin() did not return after a cancel() that preceded it.");
+
+  if (spin_thread.joinable()) {
+    spin_thread.join();
+  }
+
+  agnocast::shutdown();
+}
+
+// Verifies that spin() runs again after cancel() stopped the previous spin(). A wakeup that the
+// earlier cancel() left on the shutdown eventfd must not make the new spin() busy-loop.
+template <typename ExecutorT>
+void expect_spin_runs_again_after_cancel(const std::string & executor_name)
+{
+  agnocast::init(0, nullptr);
+  auto executor = std::make_shared<ExecutorT>();
+
+  std::thread first_spin_thread([&]() { executor->spin(); });
+  // Let the first spin() block in epoll_wait(), so that cancel() leaves a wakeup in the eventfd
+  // after that spin() returns.
+  std::this_thread::sleep_for(100ms);
+  executor->cancel();
+  first_spin_thread.join();
+
+  const std::clock_t cpu_time_before = std::clock();
+  std::atomic_bool spin_exited{false};
+  std::thread spin_thread([&]() {
+    executor->spin();
+    spin_exited.store(true);
+  });
+
+  std::this_thread::sleep_for(500ms);
+  EXPECT_FALSE(spin_exited.load()) << executor_name << " spin() returned without a new cancel().";
+  const std::clock_t cpu_time_ms = (std::clock() - cpu_time_before) * 1000 / CLOCKS_PER_SEC;
+  EXPECT_LT(cpu_time_ms, 100) << executor_name << " spin() used " << cpu_time_ms
+                              << " ms of CPU time in 500 ms without callbacks.";
+
+  executor->cancel();
+  wait_until_or_fail(
+    [&]() { return spin_exited.load(); }, 2s,
+    executor_name + " spin() did not return after cancel().");
 
   if (spin_thread.joinable()) {
     spin_thread.join();
@@ -228,6 +269,18 @@ TEST_F(InitOkShutdownTest, CancelBeforeSpinStopsAgnocastOnlyCallbackIsolatedExec
 {
   expect_spin_returns_when_cancelled_before_spin<agnocast::AgnocastOnlyCallbackIsolatedExecutor>(
     "AgnocastOnlyCallbackIsolatedExecutor");
+}
+
+TEST_F(InitOkShutdownTest, SpinRunsAgainAfterCancelAgnocastOnlySingleThreadedExecutor)
+{
+  expect_spin_runs_again_after_cancel<agnocast::AgnocastOnlySingleThreadedExecutor>(
+    "AgnocastOnlySingleThreadedExecutor");
+}
+
+TEST_F(InitOkShutdownTest, SpinRunsAgainAfterCancelAgnocastOnlyMultiThreadedExecutor)
+{
+  expect_spin_runs_again_after_cancel<agnocast::AgnocastOnlyMultiThreadedExecutor>(
+    "AgnocastOnlyMultiThreadedExecutor");
 }
 
 TEST_F(InitOkShutdownTest, CustomLoopUsingOkCanExitCleanly)

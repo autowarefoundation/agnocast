@@ -344,13 +344,22 @@ def test_main_returns_error_when_wrapper_unavailable(monkeypatch):
     assert agent.main(argv=[]) == 1
 
 
+def _make_mock_logger() -> MagicMock:
+    """Mock only the logger methods that the agent calls.
+
+    rclpy in ROS 2 Lyrical has no ``warn()``. With this spec, a ``warn()`` call raises
+    AttributeError on every distro.
+    """
+    return MagicMock(spec=['debug', 'info', 'warning', 'error'])
+
+
 def _idle_gate_self(should_exit_ret, commit_ret):
     """Build a duck-typed DiscoveryAgent for exercising _maybe_exit_when_idle without rclpy/kmod."""
     lib = MagicMock()
     lib.agnocast_discovery_agent_should_exit.return_value = should_exit_ret
     lib.agnocast_discovery_agent_commit_exit.return_value = commit_ret
     return SimpleNamespace(
-        _lib=lib, _domain_id=0, _ipc_ns_inode=1, get_logger=lambda: MagicMock())
+        _lib=lib, _domain_id=0, _ipc_ns_inode=1, get_logger=_make_mock_logger)
 
 
 def test_idle_exit_commits_then_exits_when_domain_stays_empty():

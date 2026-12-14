@@ -296,7 +296,7 @@ private:
   void request_shutdown();
 
   void on_signal();
-  std::string on_socket_request() const;
+  static std::string on_socket_request();
 
   void check_and_request_shutdown();
 

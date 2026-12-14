@@ -4,6 +4,7 @@
 Installed to `lib/<pkg>/discovery_agent` for `ros2 run` (and as a `bin/` console script),
 alongside the new name. Warns on stderr and then runs the agent.
 """
+
 import sys
 
 from ros2agnocast_discovery_agent.agent import main_deprecated_alias

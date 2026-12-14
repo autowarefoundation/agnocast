@@ -25,6 +25,8 @@
 #include <rclcpp/client.hpp>
 #include <rclcpp/node.hpp>
 
+#include <rclcpp/version.h>
+
 #include <future>
 #include <map>
 #include <memory>
@@ -70,8 +72,15 @@ public:
   // --- rclcpp::ClientBase overrides (driven by the executor) ---
   std::shared_ptr<void> create_response() override;
   std::shared_ptr<rmw_request_id_t> create_request_header() override;
+  // rclcpp 31 takes the shared pointers by const reference.
+#if RCLCPP_VERSION_MAJOR >= 31
+  void handle_response(
+    const std::shared_ptr<rmw_request_id_t> & request_header,
+    const std::shared_ptr<void> & response) override;
+#else
   void handle_response(
     std::shared_ptr<rmw_request_id_t> request_header, std::shared_ptr<void> response) override;
+#endif
 
   SharedFutureAndRequestId async_send_request(const void *& request, CallbackType && cb);
 

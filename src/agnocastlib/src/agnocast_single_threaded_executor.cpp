@@ -50,7 +50,11 @@ void SingleThreadedAgnocastExecutor::spin()
     exit(EXIT_FAILURE);
   }
 
-  RCPPUTILS_SCOPE_EXIT(this->spinning.store(false););
+  RCPPUTILS_SCOPE_EXIT(this->cancel_requested_.store(false); this->spinning.store(false););
+
+  if (cancel_requested_.load()) {
+    return;
+  }
 
   while (rclcpp::ok(this->context_) && spinning.load()) {
     if (epoll_update_tracker_.take_update_request()) {

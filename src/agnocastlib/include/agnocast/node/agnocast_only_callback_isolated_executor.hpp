@@ -63,6 +63,7 @@ public:
   void spin() override;
 
   /// Request the executor to stop spinning. Causes the current or next spin() call to return.
+  /// This executor is one-shot. After cancel(), every later spin() returns at once.
   AGNOCAST_PUBLIC
   void cancel() override;
 

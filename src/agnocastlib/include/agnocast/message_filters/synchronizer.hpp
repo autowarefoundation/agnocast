@@ -4,9 +4,9 @@
 #include "agnocast/message_filters/message_event.hpp"
 #include "agnocast/message_filters/signal9.hpp"
 
-#include <message_filters/connection.h>
-#include <message_filters/null_types.h>
-#include <message_filters/synchronizer.h>
+#include <message_filters/connection.hpp>
+#include <message_filters/null_types.hpp>
+#include <message_filters/synchronizer.hpp>
 
 #include <cstdint>
 #include <string>
@@ -379,8 +379,12 @@ template <
   typename M7, typename M8>
 struct PolicyBase
 {
-  using RealTypeCount = typename ::message_filters::mp_count<
-    std::tuple<M0, M1, M2, M3, M4, M5, M6, M7, M8>, NullType>::type;
+  using RealTypeCount = std::integral_constant<
+    int, !std::is_same<M0, NullType>::value + !std::is_same<M1, NullType>::value +
+           !std::is_same<M2, NullType>::value + !std::is_same<M3, NullType>::value +
+           !std::is_same<M4, NullType>::value + !std::is_same<M5, NullType>::value +
+           !std::is_same<M6, NullType>::value + !std::is_same<M7, NullType>::value +
+           !std::is_same<M8, NullType>::value>;
   using Messages = std::tuple<M0, M1, M2, M3, M4, M5, M6, M7, M8>;
   using Signal = Signal9<M0, M1, M2, M3, M4, M5, M6, M7, M8>;
   using Events = std::tuple<

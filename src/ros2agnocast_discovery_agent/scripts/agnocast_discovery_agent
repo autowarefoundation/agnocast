@@ -5,6 +5,7 @@ ament_python's `entry_points` would normally produce a binary in `bin/`, but
 `ros2 run` looks in `lib/<pkg>/`. The setup.py installs this file to
 `lib/<pkg>/agnocast_discovery_agent` so the standard ros2 run rule finds it.
 """
+
 import sys
 
 from ros2agnocast_discovery_agent.agent import main

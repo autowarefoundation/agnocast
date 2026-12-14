@@ -26,6 +26,7 @@ def _args(**kwargs) -> argparse.Namespace:
 # -a / --all, --all-topics
 # ---------------------------------------------------------------------------
 
+
 class TestAllFlag:
     def test_all_activates_any_topic(self):
         f = _make_should_activate(_args(all=True))
@@ -44,6 +45,7 @@ class TestAllFlag:
 # --topics
 # ---------------------------------------------------------------------------
 
+
 class TestTopicsFlag:
     def test_topic_in_list_is_activated(self):
         f = _make_should_activate(_args(topics=['/foo', '/bar']))
@@ -60,6 +62,7 @@ class TestTopicsFlag:
 # In Jazzy, positional topics land in args.topics_positional.
 # In Humble, they land in args.topics (same dest as --topics).
 # ---------------------------------------------------------------------------
+
 
 class TestPositionalTopics:
     def test_topics_positional_is_activated(self):
@@ -84,6 +87,7 @@ class TestPositionalTopics:
 # -e / --regex
 # ---------------------------------------------------------------------------
 
+
 class TestRegex:
     def test_regex_match_is_activated(self):
         f = _make_should_activate(_args(regex=r'^/sensor'))
@@ -100,7 +104,7 @@ class TestRegex:
         assert f('/hoge/foo/bar', ANY_TYPE) is True
         assert f('/foo/hoge/bar', ANY_TYPE) is False  # ^/hoge/ is anchored
         assert f('/fuga/foo/bar', ANY_TYPE) is True
-        assert f('/foo/fuga/bar', ANY_TYPE) is True   # /fuga/ is unanchored
+        assert f('/foo/fuga/bar', ANY_TYPE) is True  # /fuga/ is unanchored
         assert f('/other', ANY_TYPE) is False
         assert f('/hoge_extra', ANY_TYPE) is False
 
@@ -115,6 +119,7 @@ class TestRegex:
 # ---------------------------------------------------------------------------
 # Relaxed default: no positive criteria -> True
 # ---------------------------------------------------------------------------
+
 
 class TestRelaxedDefault:
     def test_no_criteria_returns_true(self):

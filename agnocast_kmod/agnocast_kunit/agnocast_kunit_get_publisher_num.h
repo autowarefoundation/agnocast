@@ -8,7 +8,8 @@
     KUNIT_CASE(test_case_get_publisher_num_with_exit),                                          \
     KUNIT_CASE(test_case_get_publisher_num_no_publisher),                                       \
     KUNIT_CASE(test_case_get_publisher_num_bridge_not_counted),                                 \
-    KUNIT_CASE(test_case_get_publisher_num_ros2_publisher_num)
+    KUNIT_CASE(test_case_get_publisher_num_ros2_publisher_num),                                 \
+    KUNIT_CASE(test_case_get_publisher_num_unknown_topic)
 
 void test_case_get_publisher_num_normal(struct kunit * test);
 void test_case_get_publisher_num_many(struct kunit * test);
@@ -17,3 +18,4 @@ void test_case_get_publisher_num_with_exit(struct kunit * test);
 void test_case_get_publisher_num_no_publisher(struct kunit * test);
 void test_case_get_publisher_num_bridge_not_counted(struct kunit * test);
 void test_case_get_publisher_num_ros2_publisher_num(struct kunit * test);
+void test_case_get_publisher_num_unknown_topic(struct kunit * test);

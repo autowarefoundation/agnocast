@@ -29,8 +29,14 @@ public:
 
   // rclcpp 28+ (Jazzy) added this method to NodeLoggingInterface.
 #if RCLCPP_VERSION_MAJOR >= 28
+// rclcpp 31 takes the shared pointer by const reference.
+#if RCLCPP_VERSION_MAJOR >= 31
+  void create_logger_services(
+    const rclcpp::node_interfaces::NodeServicesInterface::SharedPtr & node_services) override;
+#else
   void create_logger_services(
     rclcpp::node_interfaces::NodeServicesInterface::SharedPtr node_services) override;
+#endif
 #endif
 
 private:

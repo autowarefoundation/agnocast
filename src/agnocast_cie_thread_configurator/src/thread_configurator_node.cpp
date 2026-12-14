@@ -680,6 +680,9 @@ const std::vector<rclcpp::Node::SharedPtr> & ThreadConfiguratorNode::get_domain_
 void ThreadConfiguratorNode::callback_group_callback(
   size_t domain_id, const agnocast_cie_config_msgs::msg::CallbackGroupInfo::SharedPtr msg)
 {
+  // Held across issue_syscalls(), because a reapply replaces callback_group_configs_ and so
+  // invalidates config.
+  std::lock_guard<std::mutex> lock(callback_group_state_mutex_);
   ThreadConfig * config = nullptr;
   bool already_seen = false;
 
@@ -843,6 +846,7 @@ void ThreadConfiguratorNode::on_reapply_config_request(
   // picked up at the next announcement (see ReapplyConfig.srv). 'applied' is
   // intentionally NOT carried: a syscall failure below must leave
   // applied=false, not the stale 'true' that a verbatim carry-over would imply.
+  std::unique_lock<std::mutex> callback_group_lock(callback_group_state_mutex_);
   for (auto & cfg : new_cb) {
     if (cfg.is_wildcard()) {
       auto it = node_to_wildcard_config_.find(std::make_pair(cfg.domain_id, cfg.wildcard_prefix()));
@@ -934,6 +938,7 @@ void ThreadConfiguratorNode::on_reapply_config_request(
       response->failed_callback_groups.push_back(std::move(key));
     }
   }
+  callback_group_lock.unlock();
 
   {
     std::lock_guard<std::mutex> lk(non_ros_state_mutex_);

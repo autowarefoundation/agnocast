@@ -24,10 +24,22 @@
 # pragma warning(disable: 4100)
 #endif
 
+// Keep every wrapper a real out-of-line call. The build farm builds this library with LTO, and
+// when a wrapper body is empty (tracepoints excluded, or 2.3.4 on Jazzy) GCC drops the calls to it
+// from inside the library. With noipa each call stays and goes through the PLT whatever the body
+// is, so a preloaded library can still interpose these functions.
+#if defined(__GNUC__) && !defined(__clang__)
+# define AGNOCAST_TRACEPOINT_KEEP __attribute__((noipa))
+#elif defined(__clang__)
+# define AGNOCAST_TRACEPOINT_KEEP __attribute__((noinline))
+#else
+# define AGNOCAST_TRACEPOINT_KEEP
+#endif
+
 // In Jazzy, TRACEPOINT macro is for calling tracepoints, not defining function names.
 // We need to define the functions explicitly with ros_trace_ prefix.
 
-void ros_trace_agnocast_init(
+AGNOCAST_TRACEPOINT_KEEP void ros_trace_agnocast_init(
   const void * context_handle)
 {
   CONDITIONAL_TP(
@@ -35,7 +47,7 @@ void ros_trace_agnocast_init(
     context_handle);
 }
 
-void ros_trace_agnocast_node_init(
+AGNOCAST_TRACEPOINT_KEEP void ros_trace_agnocast_node_init(
   const void * node_handle,
   const char * node_name,
   const char * namespace_arg)
@@ -47,7 +59,7 @@ void ros_trace_agnocast_node_init(
     namespace_arg);
 }
 
-void ros_trace_agnocast_publisher_init(
+AGNOCAST_TRACEPOINT_KEEP void ros_trace_agnocast_publisher_init(
   const void * publisher_handle,
   const void * node_handle,
   const char * topic_name,
@@ -61,7 +73,7 @@ void ros_trace_agnocast_publisher_init(
     queue_depth);
 }
 
-void ros_trace_agnocast_subscription_init(
+AGNOCAST_TRACEPOINT_KEEP void ros_trace_agnocast_subscription_init(
   const void * subscription_handle,
   const void * node_handle,
   const void * callback,
@@ -83,7 +95,7 @@ void ros_trace_agnocast_subscription_init(
     pid_callback_info_id);
 }
 
-void ros_trace_agnocast_timer_init(
+AGNOCAST_TRACEPOINT_KEEP void ros_trace_agnocast_timer_init(
   const void * timer_handle,
   const void * node_handle,
   const void * callback,
@@ -101,7 +113,7 @@ void ros_trace_agnocast_timer_init(
     period);
 }
 
-void ros_trace_agnocast_add_callback_group(
+AGNOCAST_TRACEPOINT_KEEP void ros_trace_agnocast_add_callback_group(
   const void * executor_addr,
   const void * node_handle,
   const void * callback_group_addr,
@@ -115,7 +127,7 @@ void ros_trace_agnocast_add_callback_group(
     group_type_name);
 }
 
-void ros_trace_agnocast_publish(
+AGNOCAST_TRACEPOINT_KEEP void ros_trace_agnocast_publish(
   const void * publisher_handle,
   const int64_t entry_id)
 {
@@ -125,7 +137,7 @@ void ros_trace_agnocast_publish(
     entry_id);
 }
 
-void ros_trace_agnocast_create_callable(
+AGNOCAST_TRACEPOINT_KEEP void ros_trace_agnocast_create_callable(
   const void * callable,
   const int64_t entry_id,
   const uint64_t pid_callback_info_id)
@@ -137,7 +149,7 @@ void ros_trace_agnocast_create_callable(
     pid_callback_info_id);
 }
 
-void ros_trace_agnocast_create_timer_callable(
+AGNOCAST_TRACEPOINT_KEEP void ros_trace_agnocast_create_timer_callable(
   const void * callable,
   const void * timer_handle)
 {
@@ -147,7 +159,7 @@ void ros_trace_agnocast_create_timer_callable(
     timer_handle);
 }
 
-void ros_trace_agnocast_callable_start(
+AGNOCAST_TRACEPOINT_KEEP void ros_trace_agnocast_callable_start(
   const void * callable)
 {
   CONDITIONAL_TP(
@@ -155,7 +167,7 @@ void ros_trace_agnocast_callable_start(
     callable);
 }
 
-void ros_trace_agnocast_callable_end(
+AGNOCAST_TRACEPOINT_KEEP void ros_trace_agnocast_callable_end(
   const void * callable)
 {
   CONDITIONAL_TP(
@@ -163,7 +175,7 @@ void ros_trace_agnocast_callable_end(
     callable);
 }
 
-void ros_trace_agnocast_take(
+AGNOCAST_TRACEPOINT_KEEP void ros_trace_agnocast_take(
   const void * subscription_handle,
   const void * message,
   const int64_t entry_id)
@@ -175,7 +187,7 @@ void ros_trace_agnocast_take(
     entry_id);
 }
 
-void ros_trace_agnocast_construct_executor(
+AGNOCAST_TRACEPOINT_KEEP void ros_trace_agnocast_construct_executor(
   const void * executor_addr,
   const char * executor_type_name)
 {

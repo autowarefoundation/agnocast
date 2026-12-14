@@ -1,6 +1,7 @@
 import re
 
 from ros2bag.verb.record import RecordVerb
+
 from ros2agnocast._a2r_bridge_activator import A2rBridgeActivator
 
 
@@ -20,7 +21,9 @@ def _make_should_activate(args):
     # `all` exists in all versions; `all_topics` is Jazzy+ only (not present in Humble).
     all_flag = getattr(args, 'all', False) or getattr(args, 'all_topics', False)
     # Both belong to a mutually exclusive group, so combining them is safe.
-    topics = set(getattr(args, 'topics', None) or []) | set(getattr(args, 'topics_positional', None) or [])
+    topics = set(getattr(args, 'topics', None) or []) | set(
+        getattr(args, 'topics_positional', None) or []
+    )
     regex_str = getattr(args, 'regex', None) or ''
     regex = None
     if regex_str:
@@ -42,12 +45,9 @@ def _make_should_activate(args):
         if regex is not None and regex.search(topic_name):
             return True
 
-        # No positive criteria at all -> relaxed default
-        if not topics and not regex_str:
-            return True
-
-        # Topic does not match any inclusion criterion
-        return False
+        # No positive criteria at all -> relaxed default; otherwise this topic
+        # does not match any inclusion criterion.
+        return not topics and not regex_str
 
     return should_activate
 

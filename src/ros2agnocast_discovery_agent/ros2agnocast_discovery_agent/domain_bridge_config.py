@@ -6,9 +6,10 @@ rule injection that opens same-IPC-namespace zero-copy cross-domain delivery. Th
 topic name, its ``remap`` target, and the domain pair matter here; ``type`` and
 other fields are ignored.
 """
-from collections import namedtuple
+
 import glob
 import os
+from collections import namedtuple
 
 import yaml
 
@@ -28,7 +29,7 @@ _UINT32_MAX = 0xFFFFFFFF
 
 
 def default_config_dir():
-    """Return the drop-in directory beside ``DEFAULT_CONFIG_PATH`` (``/etc/agnocast/domain_bridge.d``).
+    """Return the drop-in directory beside ``DEFAULT_CONFIG_PATH``.
 
     Derived, not a constant, so moving the default path in a test moves the directory too.
     """
@@ -102,7 +103,7 @@ def _as_bool(value, field, topic_name):
 
 
 def _as_topic_name(value):
-    """Coerce a YAML topic key or ``remap`` target to the absolute name domain_bridge resolves it to.
+    """Coerce a YAML topic key or ``remap`` target to the absolute name used by ``domain_bridge``.
 
     ``domain_bridge`` resolves a relative name against the root, so ``my_topic`` and
     ``/my_topic`` name the same topic there. Matching that here keeps a shared config

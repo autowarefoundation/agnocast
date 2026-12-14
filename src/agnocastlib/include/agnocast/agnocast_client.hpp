@@ -15,9 +15,9 @@
 #include "rclcpp/node_interfaces/node_base_interface.hpp"
 #include "rclcpp/rclcpp.hpp"
 
-#if AGNOCAST_HAS_SERVICE_INTROSPECTION
-#include <service_msgs/msg/service_event_info.hpp>
-#endif
+#include <rclcpp/serialized_message.hpp>
+
+#include <rmw/rmw.h>
 
 #include <atomic>
 #include <chrono>
@@ -97,17 +97,13 @@ protected:
   std::string service_name_;
   std::string response_topic_name_;
   std::function<bool()> check_context_ok_;
-#if AGNOCAST_HAS_SERVICE_INTROSPECTION
-  std::unique_ptr<ServiceEventPublisher> event_publisher_;
-#endif
+  ServiceIntrospection introspection_;
 
   // Defined in the .cpp: agnocast::Node is only forward-declared here.
   rclcpp::Logger get_logger() const;
 
   template <typename NodeT>
-  void init_base(
-    NodeT * node, const std::string & service_name,
-    [[maybe_unused]] const std::string & service_type)
+  void init_base(NodeT * node, const std::string & service_name, const std::string & service_type)
   {
     node_ = node;
     node_name_ = node->get_fully_qualified_name();
@@ -121,9 +117,7 @@ protected:
       }
     };
 
-#if AGNOCAST_HAS_SERVICE_INTROSPECTION
-    event_publisher_ = std::make_unique<ServiceEventPublisher>(node_, service_name_, service_type);
-#endif
+    introspection_.init(node_, service_name_, service_type);
   }
 
 public:
@@ -168,7 +162,7 @@ public:
     const rclcpp::Clock::SharedPtr & clock, const rclcpp::QoS & qos_service_event_pub,
     rcl_service_introspection_state_t introspection_state)
   {
-    event_publisher_->configure(clock, qos_service_event_pub, introspection_state);
+    introspection_.configure(clock, qos_service_event_pub, introspection_state);
   }
 #endif
 
@@ -227,27 +221,6 @@ private:
   typename ServiceRequestPublisher::SharedPtr publisher_;
   typename ServiceResponseSubscriber::SharedPtr subscriber_;
 
-#if AGNOCAST_HAS_SERVICE_INTROSPECTION
-  // Must be called before publish(). Only CONTENTS puts the payload in the event, so the other
-  // states pay nothing; raising to CONTENTS in between costs that one event its payload.
-  std::optional<typename ServiceT::Request> copy_request_if_contents(
-    const ipc_shared_ptr<RequestT> & request)
-  {
-    if (event_publisher_->introspection_state() != RCL_SERVICE_INTROSPECTION_CONTENTS) {
-      return std::nullopt;
-    }
-    return static_cast<const typename ServiceT::Request &>(*request);
-  }
-
-  void publish_request_sent_event(
-    const int64_t seqno, const std::optional<typename ServiceT::Request> & request)
-  {
-    event_publisher_->publish_service_event_message(
-      service_msgs::msg::ServiceEventInfo::REQUEST_SENT, request ? &*request : nullptr, seqno,
-      get_gid().data);
-  }
-#endif
-
   template <typename Func>
   int64_t send_request_impl(
     ipc_shared_ptr<typename ServiceT::Request> && request, ResponseCallInfo && call_info,
@@ -262,15 +235,19 @@ private:
         seqno2_response_call_info_.try_emplace(seqno, std::move(call_info)).first->second);
     }
 
-#if AGNOCAST_HAS_SERVICE_INTROSPECTION
-    const auto sent_request = copy_request_if_contents(internal_request);
-#endif
+    // publish() releases ownership of the request, so copy it before publish() (CONTENTS mode
+    // only). If configure() switches the mode to CONTENTS after this check, this REQUEST_SENT event
+    // goes out without the payload; later requests include it.
+    const std::optional<typename ServiceT::Request> sent_request =
+      introspection_.want_contents()
+        ? std::optional<typename ServiceT::Request>(
+            static_cast<const typename ServiceT::Request &>(*internal_request))
+        : std::nullopt;
 
     publisher_->publish(std::move(internal_request));
 
-#if AGNOCAST_HAS_SERVICE_INTROSPECTION
-    publish_request_sent_event(seqno, sent_request);
-#endif
+    introspection_.publish_request_sent_event(
+      sent_request ? &*sent_request : nullptr, seqno, get_gid().data);
 
     return seqno;
   }
@@ -309,13 +286,9 @@ private:
       /* --- critical section end --- */
       lock.unlock();
 
-#if AGNOCAST_HAS_SERVICE_INTROSPECTION
       // Must precede the move into the promise, which leaves `response` empty.
-      event_publisher_->publish_service_event_message(
-        service_msgs::msg::ServiceEventInfo::RESPONSE_RECEIVED,
-        static_cast<const typename ServiceT::Response *>(response.get()),
-        response->ResponseMeta::seqno, get_gid().data);
-#endif
+      introspection_.publish_response_received_event(
+        response.get(), response->ResponseMeta::seqno, get_gid().data);
 
       info.promise.set_value(ipc_shared_ptr<typename ServiceT::Response>(std::move(response)));
       if (info.callback.has_value()) {
@@ -443,19 +416,58 @@ private:
 
   ServiceTsBundle service_ts_bundle_;
 
-#if AGNOCAST_HAS_SERVICE_INTROSPECTION
-  // Must be called before publish(). Only CONTENTS puts the payload in the event, so the other
-  // states pay nothing; raising to CONTENTS in between costs that one event its payload.
-  std::optional<std::shared_ptr<void>> copy_request_if_contents(const void * payload);
-
-  void publish_request_sent_event(
-    const int64_t seqno, const std::optional<std::shared_ptr<void>> & request);
-#endif
-
   template <typename Func>
   int64_t send_request_impl(
     ipc_shared_ptr<void> && request, ResponseCallInfo && call_info, Func && take_future)
   {
+#if AGNOCAST_HAS_SERVICE_INTROSPECTION
+    auto copy_request_if_contents =
+      [this](const void * request) -> std::optional<std::shared_ptr<void>> {
+      if (!introspection_.want_contents()) {
+        return std::nullopt;
+      }
+
+      // NOTE: request_typesupport only exists from Iron on.
+      const auto * request_ts = service_ts_bundle_.service_ts->request_typesupport;
+
+      rclcpp::SerializedMessage serialized;
+      if (
+        rmw_serialize(request, request_ts, &serialized.get_rcl_serialized_message()) !=
+        RMW_RET_OK) {
+        RCLCPP_ERROR(
+          get_logger(),
+          "rmw_serialize() failed; only publishing metadata for this REQUEST_SENT service event");
+        rmw_reset_error();
+        return std::nullopt;
+      }
+
+      // Allocate and initialize memory for the copy.
+      auto * members = service_ts_bundle_.request_members;
+      void * copied_raw = ::operator new(members->size_of_);
+      members->init_function(copied_raw, rosidl_runtime_cpp::MessageInitialization::SKIP);
+      std::shared_ptr<void> copied(copied_raw, [members](void * p) {
+        members->fini_function(p);
+        ::operator delete(p);
+      });
+
+      if (
+        rmw_deserialize(&serialized.get_rcl_serialized_message(), request_ts, copied.get()) !=
+        RMW_RET_OK) {
+        RCLCPP_ERROR(
+          get_logger(),
+          "rmw_deserialize() failed; only publishing metadata for this REQUEST_SENT service event");
+        rmw_reset_error();
+        return std::nullopt;
+      }
+
+      return copied;
+    };
+#else
+    auto copy_request_if_contents = [](const void *) -> std::optional<std::shared_ptr<void>> {
+      return std::nullopt;
+    };
+#endif  // AGNOCAST_HAS_SERVICE_INTROSPECTION
+
     auto generic_request_wrapper =
       GenericRequestWrapper(service_ts_bundle_.request_members, std::move(request));
     const int64_t seqno = generic_request_wrapper.seqno();
@@ -466,18 +478,18 @@ private:
         seqno2_response_call_info_.try_emplace(seqno, std::move(call_info)).first->second);
     }
 
-#if AGNOCAST_HAS_SERVICE_INTROSPECTION
-    const std::optional<std::shared_ptr<void>> sent_request =
+    // publish() releases ownership of the request, so copy it before publish() (CONTENTS mode
+    // only). If configure() switches the mode to CONTENTS after this check, this REQUEST_SENT event
+    // goes out without the payload; later requests include it.
+    std::optional<std::shared_ptr<void>> sent_request =
       copy_request_if_contents(generic_request_wrapper.get());
-#endif
 
     publisher_->publish(std::move(generic_request_wrapper).take_request(), [this](void * p) {
       GenericRequestWrapper::free(p, this->service_ts_bundle_.request_members);
     });
 
-#if AGNOCAST_HAS_SERVICE_INTROSPECTION
-    publish_request_sent_event(seqno, sent_request);
-#endif
+    introspection_.publish_request_sent_event(
+      sent_request ? sent_request->get() : nullptr, seqno, get_gid().data);
 
     return seqno;
   }
@@ -523,11 +535,9 @@ private:
       /* --- critical section end --- */
       lock.unlock();
 
-#if AGNOCAST_HAS_SERVICE_INTROSPECTION
-      event_publisher_->publish_service_event_message(
-        service_msgs::msg::ServiceEventInfo::RESPONSE_RECEIVED, generic_response_wrapper.get(),
-        response_seqno, get_gid().data);
-#endif
+      // Must precede the move into the promise, which leaves `response` empty.
+      introspection_.publish_response_received_event(
+        generic_response_wrapper.get(), response_seqno, get_gid().data);
 
       info.promise.set_value(std::move(generic_response_wrapper).take_response());
       if (info.callback.has_value()) {

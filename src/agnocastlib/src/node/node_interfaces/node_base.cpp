@@ -234,6 +234,7 @@ std::atomic_bool & NodeBase::get_associated_with_executor_atomic()
   return associated_with_executor_;
 }
 
+#if !RCLCPP_VERSION_GTE(29, 6, 1)
 rclcpp::GuardCondition & NodeBase::get_notify_guard_condition()
 {
   std::lock_guard<std::recursive_mutex> lock(notify_guard_condition_mutex_);
@@ -244,6 +245,7 @@ rclcpp::GuardCondition & NodeBase::get_notify_guard_condition()
   }
   return notify_guard_condition_.value();
 }
+#endif
 
 bool NodeBase::get_use_intra_process_default() const
 {

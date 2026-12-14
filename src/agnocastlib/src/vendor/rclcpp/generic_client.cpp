@@ -83,8 +83,13 @@ std::shared_ptr<rmw_request_id_t> GenericClient::create_request_header()
   return std::make_shared<rmw_request_id_t>();
 }
 
+#if RCLCPP_VERSION_MAJOR >= 31
+void GenericClient::handle_response(
+  const std::shared_ptr<rmw_request_id_t> & request_header, const std::shared_ptr<void> & response)
+#else
 void GenericClient::handle_response(
   std::shared_ptr<rmw_request_id_t> request_header, std::shared_ptr<void> response)
+#endif
 {
   auto optional_pending_request =
     this->get_and_erase_pending_request(request_header->sequence_number);

@@ -138,7 +138,7 @@ topics:
   chatter:
     type: std_msgs/msg/String
 """
-    with pytest.raises(ValueError):
+    with pytest.raises(ValueError, match='not_a_number'):
         parse_domain_bridge_config(text)
 
 
@@ -151,7 +151,7 @@ topics:
   chatter:
     type: std_msgs/msg/String
 """
-    with pytest.raises(ValueError):
+    with pytest.raises(ValueError, match='out of range'):
         parse_domain_bridge_config(text)
 
 
@@ -163,12 +163,13 @@ topics:
   chatter:
     type: std_msgs/msg/String
 """
-    with pytest.raises(ValueError):
+    with pytest.raises(ValueError, match='out of range'):
         parse_domain_bridge_config(text)
 
 
 # Malformed structure must raise a caught exception (ValueError/TypeError), not
 # AttributeError, so the daemon runs without rules instead of crashing.
+
 
 def test_non_mapping_root_raises():
     with pytest.raises((ValueError, TypeError)):
@@ -305,7 +306,7 @@ topics:
   /chatter:
     reversed: yes please
 """
-    with pytest.raises(ValueError):
+    with pytest.raises(ValueError, match='must be a boolean'):
         parse_domain_bridge_config(text)
 
 
@@ -317,7 +318,7 @@ topics:
   /chatter:
     bidirectional: yes please
 """
-    with pytest.raises(ValueError):
+    with pytest.raises(ValueError, match='must be a boolean'):
         parse_domain_bridge_config(text)
 
 
@@ -328,8 +329,7 @@ def test_resolve_config_paths_prefers_the_env_var(monkeypatch):
 
 def test_resolve_config_paths_splits_the_env_var_on_the_separator(monkeypatch):
     monkeypatch.setenv(domain_bridge_config.CONFIG_ENV, '/a.yaml:/b.yaml:/c.yaml')
-    assert domain_bridge_config.resolve_config_paths() == (
-        ['/a.yaml', '/b.yaml', '/c.yaml'], True)
+    assert domain_bridge_config.resolve_config_paths() == (['/a.yaml', '/b.yaml', '/c.yaml'], True)
 
 
 def _patch_default(monkeypatch, tmp_path):
@@ -362,7 +362,9 @@ def test_the_drop_ins_are_read_after_the_default_file(monkeypatch, tmp_path):
     (drop_in_dir / '10-lidar.yaml').write_text('topics:\n')
 
     assert domain_bridge_config.resolve_config_paths() == (
-        [str(default), str(drop_in_dir / '10-lidar.yaml')], False)
+        [str(default), str(drop_in_dir / '10-lidar.yaml')],
+        False,
+    )
 
 
 def test_the_drop_ins_are_read_in_name_order_without_the_default_file(monkeypatch, tmp_path):
@@ -415,14 +417,17 @@ def test_load_accumulates_rules_from_every_config_in_order(tmp_path):
 
     assert [r.path for r in results] == [first, second]
     assert [rule for r in results for rule in r.rules] == [
-        ('/chatter', '/chatter', 1, 2), ('/image', '/image', 3, 4)]
+        ('/chatter', '/chatter', 1, 2),
+        ('/image', '/image', 3, 4),
+    ]
     assert all(r.error is None for r in results)
 
 
 def test_load_keeps_the_domain_defaults_local_to_each_config(tmp_path):
     """Matching domain_bridge, where 'from_domain'/'to_domain' never leak between files."""
     with_defaults = _write(
-        tmp_path, 'a.yaml', 'from_domain: 1\nto_domain: 2\ntopics:\n  chatter:\n')
+        tmp_path, 'a.yaml', 'from_domain: 1\nto_domain: 2\ntopics:\n  chatter:\n'
+    )
     without = _write(tmp_path, 'b.yaml', 'topics:\n  image:\n')
 
     results = domain_bridge_config.load_domain_bridge_rules([with_defaults, without])
