@@ -386,3 +386,51 @@ TEST_F(CallbackIsolatedAgnocastExecutorTest, cancel_from_child_callback_does_not
 
   EXPECT_TRUE(spin_finished);
 }
+
+// Regression test: a stop_callback_group() that comes while spin() is shutting down must still wait
+// for the group's in-flight callback. spin() moves its children out of the child lists before
+// joining them, so the stop used to find no child and return while the callback was still running.
+TEST_F(CallbackIsolatedAgnocastExecutorTest, stop_callback_group_waits_for_a_child_spin_is_stopping)
+{
+  executor =
+    std::make_shared<agnocast::CallbackIsolatedAgnocastExecutor>(rclcpp::ExecutorOptions{}, 1, 1);
+  auto node = std::make_shared<rclcpp::Node>("test_node");
+  auto group = node->create_callback_group(rclcpp::CallbackGroupType::MutuallyExclusive);
+
+  std::atomic_bool callback_started{false};
+  std::atomic_bool callback_finished{false};
+  auto timer = node->create_wall_timer(
+    std::chrono::milliseconds(10),
+    [&]() {
+      if (callback_started.exchange(true)) {
+        return;
+      }
+      // Long enough for spin() to start its shutdown and for stop_callback_group() to be called.
+      std::this_thread::sleep_for(std::chrono::milliseconds(500));
+      callback_finished = true;
+    },
+    group);
+  executor->add_node(node);
+
+  std::thread spin_thread([this]() { executor->spin(); });
+  {
+    auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(10);
+    while (!callback_started) {
+      ASSERT_LT(std::chrono::steady_clock::now(), deadline)
+        << "Timed out waiting for the callback to start";
+      std::this_thread::sleep_for(std::chrono::milliseconds(5));
+    }
+  }
+
+  // Act: let spin() leave its monitoring loop (polling every 1 ms) and take the children out, then
+  // stop the group while spin() is still joining its child.
+  executor->cancel();
+  std::this_thread::sleep_for(std::chrono::milliseconds(100));
+  ASSERT_FALSE(callback_finished) << "The callback must still be running when stop is called";
+  executor->stop_callback_group(group);
+
+  // Assert
+  EXPECT_TRUE(callback_finished) << "stop_callback_group() must wait for the in-flight callback";
+
+  spin_thread.join();
+}

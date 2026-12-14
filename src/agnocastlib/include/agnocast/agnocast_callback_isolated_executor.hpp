@@ -6,6 +6,10 @@
 
 #include <atomic>
 #include <future>
+#include <memory>
+#include <mutex>
+#include <thread>
+#include <vector>
 
 namespace agnocast
 {
@@ -54,7 +58,7 @@ private:
     std::owner_less<rclcpp::CallbackGroup::WeakPtr>>
     weak_groups_to_nodes_ RCPPUTILS_TSA_GUARDED_BY(mutex_);
 
-  // Mutex to protect the aligned child resource vectors below.
+  // Mutex to protect the aligned child resource vectors below and retiring_children_.
   mutable std::mutex child_resources_mutex_;
 
   // Callback groups corresponding to each child executor, used by stop_callback_group()
@@ -72,6 +76,18 @@ private:
   // already finished when shutdown requests cancellation.
   std::vector<std::shared_future<void>> child_finished_
     RCPPUTILS_TSA_GUARDED_BY(child_resources_mutex_);
+
+  // The children spin() stops on its way out, which a stop_callback_group() meanwhile waits for.
+  struct RetiringChild
+  {
+    rclcpp::CallbackGroup::WeakPtr group;
+    rclcpp::Executor::WeakPtr executor;
+    std::shared_future<void> finished;
+    // Ready once spin() has joined the thread, so that the executor is gone too.
+    std::shared_future<void> joined;
+    std::thread::id thread_id;
+  };
+  std::vector<RetiringChild> retiring_children_ RCPPUTILS_TSA_GUARDED_BY(child_resources_mutex_);
 
   std::vector<rclcpp::CallbackGroup::WeakPtr> get_manually_added_callback_groups_internal() const
     RCPPUTILS_TSA_REQUIRES(mutex_);

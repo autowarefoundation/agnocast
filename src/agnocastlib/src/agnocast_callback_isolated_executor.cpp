@@ -13,6 +13,19 @@ namespace agnocast
 namespace
 {
 
+// rclcpp::Executor::cancel() only stops an active spin. A cancellation before the worker enters
+// spin() is overwritten by spinning.exchange(true). Retry until the worker reports completion;
+// polling is_spinning() alone would miss a worker that has already exited. The caller must not hold
+// a mutex needed by the worker's callbacks.
+template <typename Cancel>
+void cancel_until_finished(const std::shared_future<void> & finished, Cancel cancel)
+{
+  while (finished.wait_for(std::chrono::milliseconds(0)) != std::future_status::ready) {
+    cancel();
+    finished.wait_for(std::chrono::milliseconds(1));
+  }
+}
+
 // The caller must own the thread, must not call from that thread, and must not hold a mutex
 // needed by its callbacks. The worker must make finished ready when it exits.
 template <typename Cancel>
@@ -21,13 +34,7 @@ void cancel_and_join(std::thread & thread, const std::shared_future<void> & fini
   if (!thread.joinable()) {
     return;
   }
-  // rclcpp::Executor::cancel() only stops an active spin. A cancellation before the worker
-  // enters spin() is overwritten by spinning.exchange(true). Retry until the worker reports
-  // completion; polling is_spinning() alone would miss a worker that has already exited.
-  while (finished.wait_for(std::chrono::milliseconds(0)) != std::future_status::ready) {
-    cancel();
-    finished.wait_for(std::chrono::milliseconds(1));
-  }
+  cancel_until_finished(finished, cancel);
   thread.join();
 }
 
@@ -142,12 +149,37 @@ void CallbackIsolatedAgnocastExecutor::spin()
       });
     };
 
+  // A group collected above may be removed before its child is spawned: remove_callback_group()
+  // and then stop_callback_group() can run in between, the latter finding no child to stop. It is
+  // checked again while child_resources_mutex_ (which stop_callback_group() takes) is held, so a
+  // group is spawned only if still added, and a stop that comes after the spawn finds the child.
+  // Lock order: child_resources_mutex_, then mutex_.
+  const auto still_added = [this](const rclcpp::CallbackGroup::SharedPtr & group) {
+    std::lock_guard<std::mutex> guard{mutex_};
+    if (weak_groups_to_nodes_.count(group) > 0) {
+      return true;
+    }
+    if (!group->automatically_add_to_executor_with_node()) {
+      return false;
+    }
+    for (const auto & weak_node : weak_nodes_) {
+      auto node = weak_node.lock();
+      if (node && node->callback_group_in_node(group)) {
+        return true;
+      }
+    }
+    return false;
+  };
+
   {
     std::lock_guard<std::mutex> guard{child_resources_mutex_};
     if (!spinning.load()) {
       return;
     }
     for (auto & [group, node] : groups_and_nodes) {
+      if (!still_added(group)) {
+        continue;
+      }
       spawn_child_executor(group, node);
     }
   }  // guard child_resources_mutex_
@@ -207,7 +239,7 @@ void CallbackIsolatedAgnocastExecutor::spin()
       break;
     }
     for (auto & [group, node] : new_groups) {
-      if (group->get_associated_with_executor_atomic().load()) {
+      if (group->get_associated_with_executor_atomic().load() || !still_added(group)) {
         continue;
       }
       spawn_child_executor(group, node);
@@ -218,11 +250,20 @@ void CallbackIsolatedAgnocastExecutor::spin()
   // Move child resources out under the lock, then cancel and join OUTSIDE the lock.
   // A child thread's callback may call cancel() which acquires child_resources_mutex_,
   // so holding it during thread.join() would deadlock.
+  // The children are kept findable in retiring_children_ until joined, so that a
+  // stop_callback_group() meanwhile waits for its child instead of returning at once.
   std::vector<std::thread> threads_to_join;
   std::vector<rclcpp::Executor::WeakPtr> executors_to_cancel;
   std::vector<std::shared_future<void>> finished;
+  std::vector<std::promise<void>> joined;
   {
     std::lock_guard<std::mutex> guard{child_resources_mutex_};
+    joined.resize(child_threads_.size());
+    for (size_t i = 0; i < child_threads_.size(); ++i) {
+      retiring_children_.push_back(
+        {child_callback_groups_[i], weak_child_executors_[i], child_finished_[i],
+         joined[i].get_future().share(), child_threads_[i].get_id()});
+    }
     threads_to_join = std::move(child_threads_);
     executors_to_cancel = std::move(weak_child_executors_);
     finished = std::move(child_finished_);
@@ -246,7 +287,10 @@ void CallbackIsolatedAgnocastExecutor::spin()
   };
   for (size_t i = 0; i < threads_to_join.size(); ++i) {
     cancel_and_join(threads_to_join[i], finished[i], cancel_children);
+    joined[i].set_value();
   }
+  std::lock_guard<std::mutex> guard{child_resources_mutex_};
+  retiring_children_.clear();
 }
 
 void CallbackIsolatedAgnocastExecutor::add_callback_group(
@@ -476,6 +520,10 @@ void CallbackIsolatedAgnocastExecutor::stop_callback_group(
   rclcpp::Executor::SharedPtr executor_to_cancel;
   std::shared_future<void> finished;
   bool found = false;
+  rclcpp::Executor::WeakPtr retiring_executor;
+  std::shared_future<void> retiring_finished;
+  std::shared_future<void> retiring_joined;
+  bool called_from_a_child = false;
 
   {
     std::lock_guard<std::mutex> guard{child_resources_mutex_};
@@ -502,6 +550,39 @@ void CallbackIsolatedAgnocastExecutor::stop_callback_group(
         break;
       }
     }
+    if (!found) {
+      for (const auto & retiring : retiring_children_) {
+        called_from_a_child |= (retiring.thread_id == std::this_thread::get_id());
+      }
+      for (const auto & retiring : retiring_children_) {
+        if (
+          retiring.group.lock() == group_ptr && retiring.thread_id != std::this_thread::get_id()) {
+          retiring_executor = retiring.executor;
+          retiring_finished = retiring.finished;
+          retiring_joined = retiring.joined;
+          break;
+        }
+      }
+    }
+  }
+
+  if (retiring_finished.valid()) {
+    // spin() is stopping it, but one at a time: cancelled here too, so that a caller spin() waits
+    // for does not wait on a child whose cancel was undone.
+    cancel_until_finished(retiring_finished, [&retiring_executor]() {
+      if (auto executor = retiring_executor.lock()) {
+        executor->cancel();
+      }
+    });
+    // Then until spin() has joined it, so that its executor is gone before the caller drops what
+    // the group runs. Not from a child thread: spin() joins the children in turn, so a child
+    // waiting for a later one's join would never be joined itself. Only in the bridge, whose worker
+    // holds no lock here: an application thread holding one that an earlier child waits for would
+    // never see its child joined either.
+    if (!called_from_a_child && agnocast::is_bridge_process) {
+      retiring_joined.wait();
+    }
+    return;
   }
 
   if (found && thread_to_join.joinable()) {
