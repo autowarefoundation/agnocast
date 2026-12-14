@@ -23,6 +23,8 @@ jobs:
             os: ubuntu-22.04
           - ros_distro: jazzy
             os: ubuntu-24.04
+          - ros_distro: lyrical
+            os: ubuntu-26.04
     runs-on: ${{ matrix.os }}
     env:
       ROS_DISTRO: ${{ matrix.ros_distro }}
@@ -49,7 +51,8 @@ jobs:
         echo "$CHANGED_FILES" >> "$GITHUB_OUTPUT"
         echo "EOF" >> "$GITHUB_OUTPUT"
 
-        if echo "$CHANGED_FILES" | grep -qE '(agnocastlib|agnocast_components|agnocast_ioctl_wrapper|agnocast_cie_thread_configurator)/.*\.(c|cpp|h|hpp)$'; then
+        if grep -qxF '.github/workflows/build-and-test-agnocastlib-components-heaphook.yaml' <<< "$CHANGED_FILES" ||
+           grep -qE '(agnocastlib|agnocast_components|agnocast_ioctl_wrapper|agnocast_cie_thread_configurator)/.*\.(c|cpp|h|hpp)$' <<< "$CHANGED_FILES"; then
           echo "code_changed=true" >> "$GITHUB_OUTPUT"
         else
           echo "code_changed=false" >> "$GITHUB_OUTPUT"
@@ -79,6 +82,11 @@ jobs:
         echo "deb [arch=$(dpkg --print-architecture) signed-by=/usr/share/keyrings/ros-archive-keyring.gpg] http://packages.ros.org/ros2/ubuntu $(. /etc/os-release && echo $UBUNTU_CODENAME) main" | sudo tee /etc/apt/sources.list.d/ros2.list > /dev/null
         sudo apt-get update
         sudo apt-get install -y --no-install-recommends ros-${{ env.ROS_DISTRO }}-desktop python3-colcon-common-extensions ros-${{ env.ROS_DISTRO }}-ament-cmake python3-colcon-mixin ros-${{ env.ROS_DISTRO }}-ament-package
+        # The callback-isolated executor cancellation test segfaults with Fast DDS on Lyrical.
+        if [ "$ROS_DISTRO" = "lyrical" ]; then
+          sudo apt-get install -y --no-install-recommends ros-lyrical-rmw-cyclonedds-cpp
+          echo "RMW_IMPLEMENTATION=rmw_cyclonedds_cpp" >> "$GITHUB_ENV"
+        fi
 
     - name: Cache rosdep
       if: github.event_name == 'push' || (steps.check_diff.outputs.code_changed == 'true' || steps.check_diff.outputs.heaphook_changed == 'true')
@@ -185,12 +193,9 @@ jobs:
     - name: Generate coverage report
       if: github.event_name == 'pull_request' && steps.check_diff.outputs.code_changed == 'true'
       run: |
-        # Jazzy (Ubuntu 24.04, GCC 13) needs --gcov-ignore-parse-errors=negative_hits.warn
-        # as a workaround for GCC Bug 68080 where gcov produces negative branch counts
-        # in template-heavy C++ code (e.g., "branch 10 taken -1"). This doesn't occur on
-        # Humble (Ubuntu 22.04, GCC 11), and older gcovr doesn't support this flag syntax.
+        # GCC bug 68080 can produce negative branch counts. Humble's gcovr lacks this flag.
         GCOVR_EXTRA_ARGS=""
-        if [ "${{ env.ROS_DISTRO }}" = "jazzy" ]; then
+        if [ "$ROS_DISTRO" != "humble" ]; then
           GCOVR_EXTRA_ARGS="--gcov-ignore-parse-errors=negative_hits.warn"
         fi
         gcovr -r . --exclude ".*/test/.*" --exclude ".*/_deps/.*" $GCOVR_EXTRA_ARGS --txt > coverage.txt
