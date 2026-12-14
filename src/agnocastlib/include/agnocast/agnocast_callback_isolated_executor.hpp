@@ -78,6 +78,7 @@ private:
     RCPPUTILS_TSA_GUARDED_BY(child_resources_mutex_);
 
   // The children spin() stops on its way out, which a stop_callback_group() meanwhile waits for.
+  // Each is taken out as soon as spin() has joined it.
   struct RetiringChild
   {
     rclcpp::CallbackGroup::WeakPtr group;
@@ -86,6 +87,9 @@ private:
     // Ready once spin() has joined the thread, so that the executor is gone too.
     std::shared_future<void> joined;
     std::thread::id thread_id;
+    // Identifies the entry to the spin() that added it, which may not be the only spin() still
+    // stopping children: cancel() lets the executor be spun again before the first spin() returns.
+    const void * owner;
   };
   std::vector<RetiringChild> retiring_children_ RCPPUTILS_TSA_GUARDED_BY(child_resources_mutex_);
 

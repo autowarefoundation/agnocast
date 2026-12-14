@@ -4,6 +4,7 @@
 #include <agnocast/cie_client_utils.hpp>
 #include <rclcpp/rclcpp.hpp>
 
+#include <algorithm>
 #include <chrono>
 #include <future>
 #include <thread>
@@ -251,7 +252,9 @@ void CallbackIsolatedAgnocastExecutor::spin()
   // A child thread's callback may call cancel() which acquires child_resources_mutex_,
   // so holding it during thread.join() would deadlock.
   // The children are kept findable in retiring_children_ until joined, so that a
-  // stop_callback_group() meanwhile waits for its child instead of returning at once.
+  // stop_callback_group() meanwhile waits for its child instead of returning at once. Each entry is
+  // taken out right after its join, so that no joined thread's id (which a new thread may reuse) is
+  // left to compare.
   std::vector<std::thread> threads_to_join;
   std::vector<rclcpp::Executor::WeakPtr> executors_to_cancel;
   std::vector<std::shared_future<void>> finished;
@@ -262,7 +265,7 @@ void CallbackIsolatedAgnocastExecutor::spin()
     for (size_t i = 0; i < child_threads_.size(); ++i) {
       retiring_children_.push_back(
         {child_callback_groups_[i], weak_child_executors_[i], child_finished_[i],
-         joined[i].get_future().share(), child_threads_[i].get_id()});
+         joined[i].get_future().share(), child_threads_[i].get_id(), &joined[i]});
     }
     threads_to_join = std::move(child_threads_);
     executors_to_cancel = std::move(weak_child_executors_);
@@ -288,9 +291,14 @@ void CallbackIsolatedAgnocastExecutor::spin()
   for (size_t i = 0; i < threads_to_join.size(); ++i) {
     cancel_and_join(threads_to_join[i], finished[i], cancel_children);
     joined[i].set_value();
+    std::lock_guard<std::mutex> guard{child_resources_mutex_};
+    const void * const owner = &joined[i];
+    retiring_children_.erase(
+      std::remove_if(
+        retiring_children_.begin(), retiring_children_.end(),
+        [owner](const RetiringChild & retiring) { return retiring.owner == owner; }),
+      retiring_children_.end());
   }
-  std::lock_guard<std::mutex> guard{child_resources_mutex_};
-  retiring_children_.clear();
 }
 
 void CallbackIsolatedAgnocastExecutor::add_callback_group(
