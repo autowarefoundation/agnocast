@@ -62,42 +62,6 @@ void CallbackIsolatedAgnocastExecutor::spin()
     return;
   }
 
-  std::vector<std::pair<
-    rclcpp::CallbackGroup::SharedPtr, rclcpp::node_interfaces::NodeBaseInterface::SharedPtr>>
-    groups_and_nodes;
-
-  {
-    std::lock_guard<std::mutex> guard{mutex_};
-
-    for (const auto & weak_group_to_node : weak_groups_to_nodes_) {
-      auto group = weak_group_to_node.first.lock();
-      if (!group) {
-        continue;
-      }
-
-      auto node = weak_group_to_node.second.lock();
-      if (!node) {
-        continue;
-      }
-
-      groups_and_nodes.emplace_back(group, node);
-    }
-
-    for (const auto & weak_node : weak_nodes_) {
-      auto node = weak_node.lock();
-      if (!node) {
-        continue;
-      }
-
-      node->for_each_callback_group(
-        [&groups_and_nodes, node](const rclcpp::CallbackGroup::SharedPtr & group) {
-          if (group && group->automatically_add_to_executor_with_node()) {
-            groups_and_nodes.emplace_back(group, node);
-          }
-        });
-    }
-  }  // guard mutex_
-
   std::mutex client_publisher_mutex;
   auto client_publisher = agnocast::create_rclcpp_client_publisher();
 
@@ -147,37 +111,53 @@ void CallbackIsolatedAgnocastExecutor::spin()
       });
     };
 
-  // A group collected above may be removed before its child is spawned: remove_callback_group()
-  // and then stop_callback_group() can run in between, the latter finding no child to stop. It is
-  // checked again while child_resources_mutex_ (which stop_callback_group() takes) is held, so a
-  // group is spawned only if still added, and a stop that comes after the spawn finds the child.
-  // Lock order: child_resources_mutex_, then mutex_.
-  const auto still_added = [this](const rclcpp::CallbackGroup::SharedPtr & group) {
-    std::lock_guard<std::mutex> guard{mutex_};
-    if (weak_groups_to_nodes_.count(group) > 0) {
-      return true;
-    }
-    if (!group->automatically_add_to_executor_with_node()) {
-      return false;
-    }
-    for (const auto & weak_node : weak_nodes_) {
-      auto node = weak_node.lock();
-      if (node && node->callback_group_in_node(group)) {
-        return true;
-      }
-    }
-    return false;
-  };
-
+  // The groups are collected and spawned under child_resources_mutex_, which stop_callback_group()
+  // takes, so that a remove_callback_group() and then a stop_callback_group() either complete
+  // before the collection or find the spawned child. Lock order: child_resources_mutex_, then
+  // mutex_.
   {
     std::lock_guard<std::mutex> guard{child_resources_mutex_};
     if (!spinning.load()) {
       return;
     }
-    for (auto & [group, node] : groups_and_nodes) {
-      if (!still_added(group)) {
-        continue;
+
+    std::vector<std::pair<
+      rclcpp::CallbackGroup::SharedPtr, rclcpp::node_interfaces::NodeBaseInterface::SharedPtr>>
+      groups_and_nodes;
+
+    {
+      std::lock_guard<std::mutex> guard{mutex_};
+
+      for (const auto & weak_group_to_node : weak_groups_to_nodes_) {
+        auto group = weak_group_to_node.first.lock();
+        if (!group) {
+          continue;
+        }
+
+        auto node = weak_group_to_node.second.lock();
+        if (!node) {
+          continue;
+        }
+
+        groups_and_nodes.emplace_back(group, node);
       }
+
+      for (const auto & weak_node : weak_nodes_) {
+        auto node = weak_node.lock();
+        if (!node) {
+          continue;
+        }
+
+        node->for_each_callback_group(
+          [&groups_and_nodes, node](const rclcpp::CallbackGroup::SharedPtr & group) {
+            if (group && group->automatically_add_to_executor_with_node()) {
+              groups_and_nodes.emplace_back(group, node);
+            }
+          });
+      }
+    }  // guard mutex_
+
+    for (auto & [group, node] : groups_and_nodes) {
       spawn_child_executor(group, node);
     }
   }  // guard child_resources_mutex_
@@ -186,6 +166,12 @@ void CallbackIsolatedAgnocastExecutor::spin()
   while (spinning.load() && rclcpp::ok()) {
     std::this_thread::sleep_for(std::chrono::milliseconds(monitor_polling_interval_ms_));
 
+    if (!spinning.load() || !rclcpp::ok()) {
+      break;
+    }
+
+    // Collected and spawned under child_resources_mutex_, as above.
+    std::lock_guard<std::mutex> child_guard{child_resources_mutex_};
     if (!spinning.load() || !rclcpp::ok()) {
       break;
     }
@@ -232,12 +218,8 @@ void CallbackIsolatedAgnocastExecutor::spin()
       continue;
     }
 
-    std::lock_guard<std::mutex> guard{child_resources_mutex_};
-    if (!spinning.load() || !rclcpp::ok()) {
-      break;
-    }
     for (auto & [group, node] : new_groups) {
-      if (group->get_associated_with_executor_atomic().load() || !still_added(group)) {
+      if (group->get_associated_with_executor_atomic().load()) {
         continue;
       }
       spawn_child_executor(group, node);
