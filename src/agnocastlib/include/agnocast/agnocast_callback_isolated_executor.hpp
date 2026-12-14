@@ -122,6 +122,7 @@ public:
   void cancel();
 
   /// Stop the child executor running the given callback group, join its thread, and remove it.
+  /// If spin() is already stopping that child on its way out, wait until spin() has joined it.
   /// If group_ptr is nullptr or not found, this is a no-op.
   void stop_callback_group(const rclcpp::CallbackGroup::SharedPtr & group_ptr);
 

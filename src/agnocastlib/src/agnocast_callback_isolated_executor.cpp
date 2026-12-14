@@ -582,12 +582,11 @@ void CallbackIsolatedAgnocastExecutor::stop_callback_group(
         executor->cancel();
       }
     });
-    // Then until spin() has joined it, so that its executor is gone before the caller drops what
-    // the group runs. Not from a child thread: spin() joins the children in turn, so a child
-    // waiting for a later one's join would never be joined itself. Only in the bridge, whose worker
-    // holds no lock here: an application thread holding one that an earlier child waits for would
-    // never see its child joined either.
-    if (!called_from_a_child && agnocast::is_bridge_process) {
+    // Then until spin() has joined it, as for a child found above, so that its executor is gone
+    // before the caller drops what the group runs. spin() joins the children in turn, so this waits
+    // for the children joined before it too: their callbacks must not wait for the caller. Not from
+    // a child thread, as a child waiting for a later one's join would never be joined itself.
+    if (!called_from_a_child) {
       retiring_joined.wait();
     }
     return;
