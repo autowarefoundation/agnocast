@@ -82,8 +82,6 @@ private:
   struct RetiringChild
   {
     rclcpp::CallbackGroup::WeakPtr group;
-    rclcpp::Executor::WeakPtr executor;
-    std::shared_future<void> finished;
     // Ready once spin() has joined the thread, so that the executor is gone too.
     std::shared_future<void> joined;
     // Identifies the entry to the spin() that added it, which may not be the only spin() still

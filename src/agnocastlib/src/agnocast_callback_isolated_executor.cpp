@@ -17,19 +17,6 @@ namespace
 // The executor whose child the current thread runs, set as the child thread starts.
 thread_local const void * child_thread_owner = nullptr;
 
-// rclcpp::Executor::cancel() only stops an active spin. A cancellation before the worker enters
-// spin() is overwritten by spinning.exchange(true). Retry until the worker reports completion;
-// polling is_spinning() alone would miss a worker that has already exited. The caller must not hold
-// a mutex needed by the worker's callbacks.
-template <typename Cancel>
-void cancel_until_finished(const std::shared_future<void> & finished, Cancel cancel)
-{
-  while (finished.wait_for(std::chrono::milliseconds(0)) != std::future_status::ready) {
-    cancel();
-    finished.wait_for(std::chrono::milliseconds(1));
-  }
-}
-
 // The caller must own the thread, must not call from that thread, and must not hold a mutex
 // needed by its callbacks. The worker must make finished ready when it exits.
 template <typename Cancel>
@@ -38,7 +25,13 @@ void cancel_and_join(std::thread & thread, const std::shared_future<void> & fini
   if (!thread.joinable()) {
     return;
   }
-  cancel_until_finished(finished, cancel);
+  // rclcpp::Executor::cancel() only stops an active spin. A cancellation before the worker
+  // enters spin() is overwritten by spinning.exchange(true). Retry until the worker reports
+  // completion; polling is_spinning() alone would miss a worker that has already exited.
+  while (finished.wait_for(std::chrono::milliseconds(0)) != std::future_status::ready) {
+    cancel();
+    finished.wait_for(std::chrono::milliseconds(1));
+  }
   thread.join();
 }
 
@@ -267,8 +260,7 @@ void CallbackIsolatedAgnocastExecutor::spin()
     joined.resize(child_threads_.size());
     for (size_t i = 0; i < child_threads_.size(); ++i) {
       retiring_children_.push_back(
-        {child_callback_groups_[i], weak_child_executors_[i], child_finished_[i],
-         joined[i].get_future().share(), &joined[i]});
+        {child_callback_groups_[i], joined[i].get_future().share(), &joined[i]});
     }
     threads_to_join = std::move(child_threads_);
     executors_to_cancel = std::move(weak_child_executors_);
@@ -531,8 +523,6 @@ void CallbackIsolatedAgnocastExecutor::stop_callback_group(
   rclcpp::Executor::SharedPtr executor_to_cancel;
   std::shared_future<void> finished;
   bool found = false;
-  rclcpp::Executor::WeakPtr retiring_executor;
-  std::shared_future<void> retiring_finished;
   std::shared_future<void> retiring_joined;
   const bool called_from_a_child = (child_thread_owner == this);
 
@@ -564,8 +554,6 @@ void CallbackIsolatedAgnocastExecutor::stop_callback_group(
     if (!found) {
       for (const auto & retiring : retiring_children_) {
         if (retiring.group.lock() == group_ptr) {
-          retiring_executor = retiring.executor;
-          retiring_finished = retiring.finished;
           retiring_joined = retiring.joined;
           break;
         }
@@ -573,27 +561,16 @@ void CallbackIsolatedAgnocastExecutor::stop_callback_group(
     }
   }
 
-  if (retiring_finished.valid()) {
-    // From a child thread of this executor, only cancelled, as before spin() kept its children
-    // findable: spin() stops and joins them all anyway, and a child waiting for one that spin()
-    // joins later, or for one that waits for it, would never finish.
-    if (called_from_a_child) {
-      if (auto executor = retiring_executor.lock()) {
-        executor->cancel();
-      }
-      return;
+  if (retiring_joined.valid()) {
+    // spin() is stopping it, cancelling it until it finishes, so this only waits until spin() has
+    // joined it, as for a child found above, so that its executor is gone before the caller drops
+    // what the group runs. spin() joins the children in turn, so this waits for the children joined
+    // before it too: their callbacks must not wait for the caller. Not from a child thread of this
+    // executor, which returns as before spin() kept its children findable: a child waiting for one
+    // that spin() joins later, or for one that waits for it, would never finish.
+    if (!called_from_a_child) {
+      retiring_joined.wait();
     }
-    // spin() is stopping it, but one at a time: cancelled here too, so that a caller spin() waits
-    // for does not wait on a child whose cancel was undone.
-    cancel_until_finished(retiring_finished, [&retiring_executor]() {
-      if (auto executor = retiring_executor.lock()) {
-        executor->cancel();
-      }
-    });
-    // Then until spin() has joined it, as for a child found above, so that its executor is gone
-    // before the caller drops what the group runs. spin() joins the children in turn, so this waits
-    // for the children joined before it too: their callbacks must not wait for the caller.
-    retiring_joined.wait();
     return;
   }
 
