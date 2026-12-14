@@ -82,11 +82,6 @@ jobs:
         echo "deb [arch=$(dpkg --print-architecture) signed-by=/usr/share/keyrings/ros-archive-keyring.gpg] http://packages.ros.org/ros2/ubuntu $(. /etc/os-release && echo $UBUNTU_CODENAME) main" | sudo tee /etc/apt/sources.list.d/ros2.list > /dev/null
         sudo apt-get update
         sudo apt-get install -y --no-install-recommends ros-${{ env.ROS_DISTRO }}-desktop python3-colcon-common-extensions ros-${{ env.ROS_DISTRO }}-ament-cmake python3-colcon-mixin ros-${{ env.ROS_DISTRO }}-ament-package
-        # The callback-isolated executor cancellation test segfaults with Fast DDS on Lyrical.
-        if [ "$ROS_DISTRO" = "lyrical" ]; then
-          sudo apt-get install -y --no-install-recommends ros-lyrical-rmw-cyclonedds-cpp
-          echo "RMW_IMPLEMENTATION=rmw_cyclonedds_cpp" >> "$GITHUB_ENV"
-        fi
 
     - name: Cache rosdep
       if: github.event_name == 'push' || (steps.check_diff.outputs.code_changed == 'true' || steps.check_diff.outputs.heaphook_changed == 'true')
