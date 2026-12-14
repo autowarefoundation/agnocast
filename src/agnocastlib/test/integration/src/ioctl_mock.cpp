@@ -8,11 +8,6 @@
 extern "C" int ioctl(int fd, unsigned long request, ...)
 {
   using agnocast::ioctl_receive_msg_args;
-  using agnocast::ioctl_update_entry_args;
-
-  if (request == AGNOCAST_RELEASE_SUB_REF_CMD) {
-    return 0;
-  }
 
   va_list args;
   va_start(args, request);
