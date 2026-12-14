@@ -4,6 +4,7 @@
 #include <gtest/gtest.h>
 
 #include <chrono>
+#include <functional>
 #include <future>
 #include <thread>
 
@@ -233,8 +234,8 @@ TEST_F(CallbackIsolatedAgnocastExecutorTest, stop_callback_group_waits_and_stops
     group_a);
 
   std::atomic_int callback_b_count{0};
-  auto timer_b =
-    node->create_wall_timer(std::chrono::milliseconds(10), [&]() { callback_b_count++; }, group_b);
+  auto timer_b = node->create_wall_timer(
+    std::chrono::milliseconds(10), [&]() { callback_b_count++; }, group_b);
 
   executor->add_node(node);
 
@@ -388,8 +389,9 @@ TEST_F(CallbackIsolatedAgnocastExecutorTest, cancel_from_child_callback_does_not
 }
 
 // Regression test: a stop_callback_group() that comes while spin() is shutting down must still wait
-// for the group's in-flight callback. spin() moves its children out of the child lists before
-// joining them, so the stop used to find no child and return while the callback was still running.
+// for the group's in-flight callback and for its child executor to be gone. spin() moves its
+// children out of the child lists before joining them, so the stop used to find no child and return
+// while the callback was still running.
 TEST_F(CallbackIsolatedAgnocastExecutorTest, stop_callback_group_waits_for_a_child_spin_is_stopping)
 {
   executor =
@@ -397,40 +399,57 @@ TEST_F(CallbackIsolatedAgnocastExecutorTest, stop_callback_group_waits_for_a_chi
   auto node = std::make_shared<rclcpp::Node>("test_node");
   auto group = node->create_callback_group(rclcpp::CallbackGroupType::MutuallyExclusive);
 
+  // The callback runs until the test releases it, or for 10 s at most.
   std::atomic_bool callback_started{false};
-  std::atomic_bool callback_finished{false};
+  std::atomic_bool release_callback{false};
   auto timer = node->create_wall_timer(
     std::chrono::milliseconds(10),
     [&]() {
       if (callback_started.exchange(true)) {
         return;
       }
-      // Long enough for spin() to start its shutdown and for stop_callback_group() to be called.
-      std::this_thread::sleep_for(std::chrono::milliseconds(500));
-      callback_finished = true;
+      const auto deadline = std::chrono::steady_clock::now() + 10s;
+      while (!release_callback && std::chrono::steady_clock::now() < deadline) {
+        std::this_thread::sleep_for(1ms);
+      }
     },
     group);
   executor->add_node(node);
 
   std::thread spin_thread([this]() { executor->spin(); });
+  // Whatever fails below, the callback is released and spin() is cancelled and joined.
+  struct Cleanup
   {
-    auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(10);
+    std::function<void()> run;
+    ~Cleanup() { run(); }
+  } cleanup{[&]() {
+    release_callback = true;
+    executor->cancel();
+    spin_thread.join();
+  }};
+
+  {
+    const auto deadline = std::chrono::steady_clock::now() + 10s;
     while (!callback_started) {
       ASSERT_LT(std::chrono::steady_clock::now(), deadline)
         << "Timed out waiting for the callback to start";
-      std::this_thread::sleep_for(std::chrono::milliseconds(5));
+      std::this_thread::sleep_for(5ms);
     }
   }
 
   // Act: let spin() leave its monitoring loop (polling every 1 ms) and take the children out, then
   // stop the group while spin() is still joining its child.
   executor->cancel();
-  std::this_thread::sleep_for(std::chrono::milliseconds(100));
-  ASSERT_FALSE(callback_finished) << "The callback must still be running when stop is called";
-  executor->stop_callback_group(group);
+  std::this_thread::sleep_for(100ms);
+  auto stopped = std::async(
+    std::launch::async, [executor = executor, group]() { executor->stop_callback_group(group); });
 
   // Assert
-  EXPECT_TRUE(callback_finished) << "stop_callback_group() must wait for the in-flight callback";
-
-  spin_thread.join();
+  EXPECT_EQ(stopped.wait_for(200ms), std::future_status::timeout)
+    << "stop_callback_group() must wait for the in-flight callback";
+  release_callback = true;
+  ASSERT_EQ(stopped.wait_for(10s), std::future_status::ready)
+    << "stop_callback_group() must return once the callback has finished";
+  EXPECT_FALSE(group->get_associated_with_executor_atomic().load())
+    << "The child executor must be gone once stop_callback_group() returns";
 }
