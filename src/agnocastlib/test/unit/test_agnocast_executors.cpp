@@ -2,7 +2,10 @@
 #include "agnocast/node/agnocast_node.hpp"
 
 #include <gtest/gtest.h>
+#include <sys/resource.h>
+#include <unistd.h>
 
+#include <atomic>
 #include <chrono>
 #include <future>
 #include <thread>
@@ -233,8 +236,8 @@ TEST_F(CallbackIsolatedAgnocastExecutorTest, stop_callback_group_waits_and_stops
     group_a);
 
   std::atomic_int callback_b_count{0};
-  auto timer_b =
-    node->create_wall_timer(std::chrono::milliseconds(10), [&]() { callback_b_count++; }, group_b);
+  auto timer_b = node->create_wall_timer(
+    std::chrono::milliseconds(10), [&]() { callback_b_count++; }, group_b);
 
   executor->add_node(node);
 
@@ -432,5 +435,51 @@ TEST_F(CallbackIsolatedAgnocastExecutorTest, stop_callback_group_waits_for_a_chi
   // Assert
   EXPECT_TRUE(callback_finished) << "stop_callback_group() must wait for the in-flight callback";
 
+  spin_thread.join();
+}
+
+// Regression test: a child thread that cannot be made must not end spin(). The group is left
+// without a child and spawned again once threads can be made.
+TEST_F(CallbackIsolatedAgnocastExecutorTest, spawns_a_child_again_after_a_thread_could_not_be_made)
+{
+  if (geteuid() == 0) {
+    GTEST_SKIP() << "RLIMIT_NPROC does not limit root";
+  }
+  executor =
+    std::make_shared<agnocast::CallbackIsolatedAgnocastExecutor>(rclcpp::ExecutorOptions{}, 1, 1);
+  auto node = std::make_shared<rclcpp::Node>("test_node");
+  auto group = node->create_callback_group(rclcpp::CallbackGroupType::MutuallyExclusive);
+  std::atomic_bool fired{false};
+  auto timer = node->create_wall_timer(
+    std::chrono::milliseconds(10), [&]() { fired = true; }, group);
+  executor->add_node(node);
+
+  // The thread that spins is made before threads are limited.
+  std::promise<void> start;
+  std::thread spin_thread([this, started = start.get_future()]() {
+    started.wait();
+    executor->spin();
+  });
+
+  // Act: no thread can be made while RLIMIT_NPROC is below the threads this user already runs.
+  rlimit original{};
+  ASSERT_EQ(getrlimit(RLIMIT_NPROC, &original), 0);
+  rlimit limited = original;
+  limited.rlim_cur = 1;
+  ASSERT_EQ(setrlimit(RLIMIT_NPROC, &limited), 0);
+  start.set_value();
+  std::this_thread::sleep_for(std::chrono::milliseconds(200));
+  const bool fired_while_limited = fired;
+  ASSERT_EQ(setrlimit(RLIMIT_NPROC, &original), 0);
+
+  // Assert
+  EXPECT_FALSE(fired_while_limited) << "The child thread must not have been made";
+  const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(2);
+  while (!fired && std::chrono::steady_clock::now() < deadline) {
+    std::this_thread::sleep_for(std::chrono::milliseconds(5));
+  }
+  EXPECT_TRUE(fired) << "The group must be spawned again once threads can be made";
+
+  executor->cancel();
   spin_thread.join();
 }
