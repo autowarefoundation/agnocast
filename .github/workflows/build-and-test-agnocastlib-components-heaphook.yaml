@@ -129,8 +129,11 @@ jobs:
     #     subprocess fails to import ament_package
     #   - Root cause: CMake invokes /usr/bin/python3 directly without passing
     #     environment variables. Why Humble works despite this is unclear.
+    # Lyrical gets ament_package and its metadata from setup.bash. Linking only the module breaks the import.
     - name: Setup ROS Python packages for system Python
-      if: github.event_name == 'push' || (steps.check_diff.outputs.code_changed == 'true' || steps.check_diff.outputs.heaphook_changed == 'true')
+      if: >-
+        matrix.ros_distro != 'lyrical' &&
+        (github.event_name == 'push' || steps.check_diff.outputs.code_changed == 'true' || steps.check_diff.outputs.heaphook_changed == 'true')
       run: |
         # Get the ROS Python site-packages path
         ROS_PYTHON_PATH=$(python3 -c "import sys; print(f'/opt/ros/${{ env.ROS_DISTRO }}/lib/python{sys.version_info.major}.{sys.version_info.minor}/site-packages')")
