@@ -82,11 +82,8 @@ private:
   struct RetiringChild
   {
     rclcpp::CallbackGroup::WeakPtr group;
-    rclcpp::Executor::WeakPtr executor;
-    std::shared_future<void> finished;
     // Ready once spin() has joined the thread, so that the executor is gone too.
     std::shared_future<void> joined;
-    std::thread::id thread_id;
     // Identifies the entry to the spin() that added it, which may not be the only spin() still
     // stopping children: cancel() lets the executor be spun again before the first spin() returns.
     const void * owner;
