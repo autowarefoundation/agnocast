@@ -1,10 +1,9 @@
 name: checkpatch
 
+# No paths filter: checkpatch is a required status check, so it must report on
+# every PR. The steps below are skipped when the kmod sources did not change.
 on:
   pull_request:
-    paths:
-      - 'agnocast_kmod/**'
-      - 'src/agnocast_ioctl_wrapper/include/**'
 
 permissions:
   contents: read
@@ -26,7 +25,20 @@ jobs:
       - name: Fetch base branch
         run: git fetch origin ${{ github.base_ref }}
 
+      - name: Check for kmod changes
+        id: check_changes
+        run: |
+          set -euo pipefail
+          if git diff --name-only origin/${{ github.base_ref }}...HEAD -- \
+              agnocast_kmod/ src/agnocast_ioctl_wrapper/include/ | grep -q .; then
+            echo "kmod_changed=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "No kmod changes, skipping checkpatch"
+            echo "kmod_changed=false" >> "$GITHUB_OUTPUT"
+          fi
+
       - name: Download checkpatch.pl
+        if: steps.check_changes.outputs.kmod_changed == 'true'
         env:
           # Pinned to a specific Linux kernel commit for reproducibility and supply-chain safety.
           # Bump this SHA periodically to pick up checkpatch updates.
@@ -39,6 +51,7 @@ jobs:
           chmod +x checkpatch.pl
 
       - name: Run checkpatch on PR diff
+        if: steps.check_changes.outputs.kmod_changed == 'true'
         run: |
           IGNORE="LEADING_SPACE,POINTER_LOCATION,SUSPECT_CODE_INDENT,CODE_INDENT"
           IGNORE="$IGNORE,LINE_SPACING,BRACES,OPEN_BRACE,SPLIT_STRING,BLOCK_COMMENT_STYLE"
