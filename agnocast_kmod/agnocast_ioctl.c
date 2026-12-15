@@ -2146,7 +2146,7 @@ static uint32_t fill_topic_endpoints(
       ep->is_publisher = true;
       ep->qos_depth = pub_info->qos_depth;
       ep->qos_is_transient_local = pub_info->qos_is_transient_local;
-      ep->qos_is_reliable = true;
+      ep->qos_is_reliable = false;  // Publishers do not have reliability QoS
       ep->is_bridge = pub_info->is_bridge;
       strscpy(ep->type_name, pub_info->type_name, TYPE_NAME_BUFFER_SIZE);
     }
