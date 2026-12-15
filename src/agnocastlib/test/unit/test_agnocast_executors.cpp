@@ -537,11 +537,13 @@ TEST_F(BridgeIdleChildTest, stop_callback_group_wakes_an_idle_child)
   executor =
     std::make_shared<agnocast::CallbackIsolatedAgnocastExecutor>(rclcpp::ExecutorOptions{}, 50, 1);
   auto node = std::make_shared<rclcpp::Node>("test_node");
-  auto group = node->create_callback_group(rclcpp::CallbackGroupType::MutuallyExclusive);
+  // Added by hand and removed before the stop, so that the monitoring loop does not spawn a child
+  // for it again once the stop has dropped the old one.
+  auto group = node->create_callback_group(rclcpp::CallbackGroupType::MutuallyExclusive, false);
   auto clock = std::make_shared<rclcpp::Clock>(RCL_STEADY_TIME);
   auto idle_timer = agnocast::create_timer(
     node.get(), clock, rclcpp::Duration(std::chrono::hours(1)), []() {}, group);
-  executor->add_node(node);
+  executor->add_callback_group(group, node->get_node_base_interface());
 
   std::thread spin_thread([this]() { executor->spin(); });
   struct Cleanup
@@ -566,6 +568,7 @@ TEST_F(BridgeIdleChildTest, stop_callback_group_wakes_an_idle_child)
   std::this_thread::sleep_for(100ms);
 
   // Act
+  executor->remove_callback_group(group);
   auto stopped = std::async(
     std::launch::async, [executor = executor, group]() { executor->stop_callback_group(group); });
 
