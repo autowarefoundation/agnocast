@@ -278,15 +278,6 @@ void CallbackIsolatedAgnocastExecutor::spin()
   }
 }
 
-bool CallbackIsolatedAgnocastExecutor::is_child_retiring_for_test(
-  const rclcpp::CallbackGroup::SharedPtr & group_ptr) const
-{
-  std::lock_guard<std::mutex> guard{child_resources_mutex_};
-  return std::any_of(
-    retiring_children_.begin(), retiring_children_.end(),
-    [&group_ptr](const RetiringChild & retiring) { return retiring.group.lock() == group_ptr; });
-}
-
 void CallbackIsolatedAgnocastExecutor::add_callback_group(
   CallbackGroupArg group_ptr, NodeBaseArg node_ptr, bool notify)
 {
