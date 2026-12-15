@@ -123,6 +123,10 @@ public:
   /// If group_ptr is nullptr or not found, this is a no-op.
   void stop_callback_group(const rclcpp::CallbackGroup::SharedPtr & group_ptr);
 
+  /// Test seam: whether spin() is stopping the child of the given callback group on its way out, so
+  /// that a stop_callback_group() now waits for spin() to join it.
+  bool is_child_retiring_for_test(const rclcpp::CallbackGroup::SharedPtr & group_ptr) const;
+
   /// Add a callback group to this executor.
   /// @param group_ptr Callback group to add.
   /// @param node_ptr Node the group belongs to.
