@@ -2136,8 +2136,8 @@ static uint32_t fill_topic_endpoints(
   hash_for_each(wrapper->topic->pub_info_htable, bkt_pub_info, pub_info, node)
   {
     if (pub_info->domain_id != wrapper->domain_id) continue;
-    // A publisher only kept for the entries a subscriber still references is gone, and so is one
-    // whose process exited, until the exit worker removes it.
+    // A publisher kept only for the entries a subscriber still references is gone: one removed by
+    // its owner, or one whose process exited, which the exit worker keeps until they are released.
     if (pub_info->removed || !owner_is_alive(ns, pub_info->pid)) continue;
 
     if (num < capacity) {
