@@ -191,6 +191,23 @@ TEST_F(AgnocastPublisherTest, test_borrow_dropped_without_publish)
   EXPECT_EQ(publish_core_mock_called_count, 0);
 }
 
+TEST_F(AgnocastPublisherTest, failed_borrow_preserves_outstanding_loan)
+{
+  struct ThrowingMessage
+  {
+    ThrowingMessage() { throw std::runtime_error("message construction failed"); }
+  };
+  agnocast::Publisher<ThrowingMessage> publisher(
+    node.get(), "/throwing", dummy_qos, {}, agnocast::PublisherRole::AgnocastOnly);
+  auto message = dummy_publisher->borrow_loaned_message();
+
+  EXPECT_THROW(publisher.borrow_loaned_message(), std::runtime_error);
+  EXPECT_EQ(agnocast_get_borrowed_publisher_num(), 1);
+
+  message.reset();
+  EXPECT_EQ(agnocast_get_borrowed_publisher_num(), 0);
+}
+
 TEST_F(AgnocastPublisherTest, test_multiple_borrows_mixed_publish_and_drop)
 {
   // Scenario: three borrows — publish first, drop second via scope, publish third.
