@@ -78,7 +78,10 @@ void * map_area(
   const int shm_mode = 0666;
   int shm_fd = shm_open(shm_name.c_str(), oflag, shm_mode);
   if (shm_fd == -1) {
-    RCLCPP_ERROR(logger, "shm_open failed: %s", strerror(errno));
+    const int open_errno = errno;
+    RCLCPP_ERROR(
+      logger, "shm_open failed: %s (pool=%s operation=%s caller_pid=%d)", strerror(open_errno),
+      shm_name.c_str(), writable ? "create" : "open", static_cast<int>(getpid()));
     close(agnocast_fd);
     return nullptr;
   }
