@@ -240,8 +240,16 @@ public:
   ipc_shared_ptr<MessageT> borrow_loaned_message()
   {
     increment_borrowed_publisher_num();
-    MessageT * ptr = new MessageT();
-    return ipc_shared_ptr<MessageT>(ptr, topic_name_.c_str(), id_);
+    // Both message construction and allocation of the loan's control block can throw.
+    MessageT * ptr = nullptr;
+    try {
+      ptr = new MessageT();
+      return ipc_shared_ptr<MessageT>(ptr, topic_name_, id_);
+    } catch (...) {
+      decrement_borrowed_publisher_num();
+      delete ptr;
+      throw;
+    }
   }
 
   /**
@@ -254,7 +262,7 @@ public:
   AGNOCAST_PUBLIC
   void publish(ipc_shared_ptr<MessageT> && message)
   {
-    if (!message || topic_name_ != message.get_topic_name()) {
+    if (!message || !message.matches_topic(topic_name_)) {
       RCLCPP_ERROR(logger, "Invalid message to publish.");
       close(agnocast_fd);
       exit(EXIT_FAILURE);
