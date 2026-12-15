@@ -51,14 +51,16 @@ jobs:
         echo "$CHANGED_FILES" >> "$GITHUB_OUTPUT"
         echo "EOF" >> "$GITHUB_OUTPUT"
 
-        if grep -qxF '.github/workflows/build-and-test-agnocastlib-components-heaphook.yaml' <<< "$CHANGED_FILES" ||
+        WORKFLOW_FILE='.github/workflows/build-and-test-agnocastlib-components-heaphook.yaml'
+        if grep -qxF "$WORKFLOW_FILE" <<< "$CHANGED_FILES" ||
            grep -qE '(agnocastlib|agnocast_components|agnocast_ioctl_wrapper|agnocast_cie_thread_configurator)/.*\.(c|cpp|h|hpp)$' <<< "$CHANGED_FILES"; then
           echo "code_changed=true" >> "$GITHUB_OUTPUT"
         else
           echo "code_changed=false" >> "$GITHUB_OUTPUT"
         fi
 
-        if echo "$CHANGED_FILES" | grep -qE '^agnocast_heaphook/|test_agnocast_heaphook\.cpp$'; then
+        if grep -qxF "$WORKFLOW_FILE" <<< "$CHANGED_FILES" ||
+           grep -qE '^agnocast_heaphook/|test_agnocast_heaphook\.cpp$' <<< "$CHANGED_FILES"; then
           echo "heaphook_changed=true" >> "$GITHUB_OUTPUT"
         else
           echo "heaphook_changed=false" >> "$GITHUB_OUTPUT"
