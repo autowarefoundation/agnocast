@@ -20,6 +20,14 @@ void DummyEventHandler::handle(EpollEventLocalID event_local_id)
     event_local_id);
 }
 
+void WakeEventHandler::handle(EpollEventLocalID event_local_id)
+{
+  // EFD_NONBLOCK: a wake already drained returns EAGAIN, which is fine.
+  uint64_t counter = 0;
+  const ssize_t ret = read(static_cast<int>(event_local_id), &counter, sizeof(counter));
+  (void)ret;
+}
+
 EpollManager::EpollManager(EventHandlerArray sources)
 : epoll_fd_(epoll_create1(0)), sources_(std::move(sources))
 {
@@ -39,6 +47,17 @@ EpollManager::EpollManager(EventHandlerArray sources)
         std::to_string(source_type));
     }
   }
+}
+
+void EpollManager::replace_source(std::unique_ptr<EpollEventHandler> handler)
+{
+  // Only a real event type: a Dummy handler has none to stand for.
+  const auto type = handler ? static_cast<uint32_t>(handler->get_type())
+                            : static_cast<uint32_t>(EpollEventType::NrEventType);
+  if (type >= static_cast<uint32_t>(EpollEventType::NrEventType)) {
+    throw std::invalid_argument("replace_source: not a handler of an event type");
+  }
+  sources_[type] = std::move(handler);
 }
 
 EpollManager::~EpollManager()

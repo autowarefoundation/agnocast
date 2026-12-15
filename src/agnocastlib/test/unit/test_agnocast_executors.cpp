@@ -1,8 +1,11 @@
+#include "agnocast/agnocast.hpp"
 #include "agnocast/agnocast_callback_isolated_executor.hpp"
+#include "agnocast/agnocast_utils.hpp"
 #include "agnocast/node/agnocast_node.hpp"
 
 #include <gtest/gtest.h>
 
+#include <atomic>
 #include <chrono>
 #include <functional>
 #include <future>
@@ -459,4 +462,115 @@ TEST_F(CallbackIsolatedAgnocastExecutorTest, stop_callback_group_waits_for_a_chi
     << "stop_callback_group() must return once the callback has finished";
   EXPECT_FALSE(group->get_associated_with_executor_atomic().load())
     << "The child executor must be gone once stop_callback_group() returns";
+}
+
+// In the bridge, an Agnocast child waits without a timeout while its group has no ROS 2 entity, so
+// only its wake eventfd brings it back. These tests give the group an Agnocast timer that never
+// fires during the test, so the child has nothing else to wake it.
+class BridgeIdleChildTest : public CallbackIsolatedAgnocastExecutorTest
+{
+protected:
+  void SetUp() override
+  {
+    CallbackIsolatedAgnocastExecutorTest::SetUp();
+    agnocast::is_bridge_process = true;
+  }
+
+  void TearDown() override
+  {
+    agnocast::is_bridge_process = false;
+    CallbackIsolatedAgnocastExecutorTest::TearDown();
+  }
+};
+
+// An Agnocast entity added to the group while the child waits must be picked up: the update request
+// wakes the child.
+TEST_F(BridgeIdleChildTest, picks_up_an_agnocast_timer_added_while_idle)
+{
+  executor =
+    std::make_shared<agnocast::CallbackIsolatedAgnocastExecutor>(rclcpp::ExecutorOptions{}, 50, 1);
+  auto node = std::make_shared<rclcpp::Node>("test_node");
+  auto group = node->create_callback_group(rclcpp::CallbackGroupType::MutuallyExclusive);
+  auto clock = std::make_shared<rclcpp::Clock>(RCL_STEADY_TIME);
+  auto idle_timer = agnocast::create_timer(
+    node.get(), clock, rclcpp::Duration(std::chrono::hours(1)), []() {}, group);
+  executor->add_node(node);
+
+  std::thread spin_thread([this]() { executor->spin(); });
+  struct Cleanup
+  {
+    std::function<void()> run;
+    ~Cleanup() { run(); }
+  } cleanup{[&]() {
+    executor->cancel();
+    spin_thread.join();
+  }};
+
+  {
+    const auto deadline = std::chrono::steady_clock::now() + 10s;
+    while (!group->get_associated_with_executor_atomic().load()) {
+      ASSERT_LT(std::chrono::steady_clock::now(), deadline)
+        << "Timed out waiting for the child to start";
+      std::this_thread::sleep_for(5ms);
+    }
+  }
+  // Let the child reach its untimed wait.
+  std::this_thread::sleep_for(100ms);
+
+  // Act
+  std::atomic_bool fired{false};
+  auto timer = agnocast::create_timer(
+    node.get(), clock, rclcpp::Duration(std::chrono::milliseconds(10)),
+    [&fired]() { fired = true; }, group);
+
+  // Assert
+  const auto deadline = std::chrono::steady_clock::now() + 5s;
+  while (!fired && std::chrono::steady_clock::now() < deadline) {
+    std::this_thread::sleep_for(5ms);
+  }
+  EXPECT_TRUE(fired) << "The idle child must wake up for a timer added to its group";
+}
+
+// stop_callback_group() and cancel() must wake an idle child instead of waiting for it forever.
+TEST_F(BridgeIdleChildTest, stop_callback_group_wakes_an_idle_child)
+{
+  executor =
+    std::make_shared<agnocast::CallbackIsolatedAgnocastExecutor>(rclcpp::ExecutorOptions{}, 50, 1);
+  auto node = std::make_shared<rclcpp::Node>("test_node");
+  auto group = node->create_callback_group(rclcpp::CallbackGroupType::MutuallyExclusive);
+  auto clock = std::make_shared<rclcpp::Clock>(RCL_STEADY_TIME);
+  auto idle_timer = agnocast::create_timer(
+    node.get(), clock, rclcpp::Duration(std::chrono::hours(1)), []() {}, group);
+  executor->add_node(node);
+
+  std::thread spin_thread([this]() { executor->spin(); });
+  struct Cleanup
+  {
+    std::function<void()> run;
+    ~Cleanup() { run(); }
+  } cleanup{[&]() {
+    executor->cancel();
+    if (spin_thread.joinable()) {
+      spin_thread.join();
+    }
+  }};
+
+  {
+    const auto deadline = std::chrono::steady_clock::now() + 10s;
+    while (!group->get_associated_with_executor_atomic().load()) {
+      ASSERT_LT(std::chrono::steady_clock::now(), deadline)
+        << "Timed out waiting for the child to start";
+      std::this_thread::sleep_for(5ms);
+    }
+  }
+  std::this_thread::sleep_for(100ms);
+
+  // Act
+  auto stopped = std::async(
+    std::launch::async, [executor = executor, group]() { executor->stop_callback_group(group); });
+
+  // Assert
+  ASSERT_EQ(stopped.wait_for(5s), std::future_status::ready)
+    << "stop_callback_group() must wake the idle child";
+  EXPECT_FALSE(group->get_associated_with_executor_atomic().load());
 }

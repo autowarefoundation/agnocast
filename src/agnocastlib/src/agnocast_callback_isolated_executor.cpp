@@ -1,12 +1,20 @@
 #include <agnocast/agnocast.hpp>
 #include <agnocast/agnocast_callback_isolated_executor.hpp>
+#include <agnocast/agnocast_epoll.hpp>
 #include <agnocast/agnocast_single_threaded_executor.hpp>
+#include <agnocast/agnocast_utils.hpp>
 #include <agnocast/cie_client_utils.hpp>
 #include <rclcpp/rclcpp.hpp>
 
+#include <sys/eventfd.h>
+#include <unistd.h>
+
 #include <algorithm>
+#include <cerrno>
 #include <chrono>
+#include <cstring>
 #include <future>
+#include <memory>
 #include <thread>
 
 namespace agnocast
@@ -16,6 +24,144 @@ namespace
 
 // The executor whose child the current thread runs, set as the child thread starts.
 thread_local const void * child_thread_owner = nullptr;
+
+// The bridge's Agnocast child for one group. The base class wakes every next_exec_timeout_ms to
+// look for ROS 2 work (which does not wake its epoll), new Agnocast entities (an update request
+// only sets a flag) and a stop (cancel() only clears a flag). While the group has no ROS 2 entity
+// this waits without a timeout instead, and update requests and cancel_child() write an eventfd
+// that wakes it. An idle bridge thread then costs no wakeups instead of 20 a second.
+class BlockingDedicatedAgnocastExecutor : public SingleThreadedAgnocastExecutor
+{
+  const int timeout_ms_;
+  // -1 when it could not be made: then this child wakes every timeout_ms_, as the base class does.
+  const int wake_fd_;
+  rclcpp::CallbackGroup::SharedPtr group_;
+
+  static int make_wake_fd(EpollManager & epoll_manager)
+  {
+    // The wake eventfd is this executor's only event of the Shutdown type, whose handler here reads
+    // it; other executors keep the default handler.
+    epoll_manager.replace_source(std::make_unique<WakeEventHandler>());
+    const int fd = eventfd(0, EFD_NONBLOCK | EFD_CLOEXEC);
+    if (fd == -1) {
+      return -1;
+    }
+    if (!epoll_manager.add_event(
+          fd, EpollEventType::Shutdown, static_cast<EpollEventLocalID>(fd))) {
+      const int saved = errno;
+      close(fd);
+      errno = saved;
+      return -1;
+    }
+    return fd;
+  }
+
+  bool group_has_ros2_entity() const
+  {
+    bool found = false;
+    group_->collect_all_ptrs(
+      [&found](const rclcpp::SubscriptionBase::SharedPtr &) { found = true; },
+      [&found](const rclcpp::ServiceBase::SharedPtr &) { found = true; },
+      [&found](const rclcpp::ClientBase::SharedPtr &) { found = true; },
+      [&found](const rclcpp::TimerBase::SharedPtr &) { found = true; },
+      [&found](const rclcpp::Waitable::SharedPtr &) { found = true; });
+    return found;
+  }
+
+public:
+  explicit BlockingDedicatedAgnocastExecutor(int next_exec_timeout_ms)
+  : SingleThreadedAgnocastExecutor(rclcpp::ExecutorOptions{}, next_exec_timeout_ms),
+    timeout_ms_(next_exec_timeout_ms),
+    wake_fd_(make_wake_fd(*epoll_manager_))
+  {
+    if (wake_fd_ == -1) {
+      // Not fatal: only this child's idle wakeups come back.
+      RCLCPP_WARN(
+        logger, "Could not set up a wake eventfd (%s); this bridge thread wakes every %d ms",
+        strerror(errno), timeout_ms_);
+      return;
+    }
+    epoll_update_tracker_.set_wake_fd(wake_fd_);
+  }
+
+  ~BlockingDedicatedAgnocastExecutor() override
+  {
+    if (wake_fd_ != -1) {
+      epoll_update_tracker_.set_wake_fd(-1);
+      close(wake_fd_);
+    }
+  }
+
+  BlockingDedicatedAgnocastExecutor(const BlockingDedicatedAgnocastExecutor &) = delete;
+  BlockingDedicatedAgnocastExecutor & operator=(const BlockingDedicatedAgnocastExecutor &) = delete;
+  BlockingDedicatedAgnocastExecutor(BlockingDedicatedAgnocastExecutor &&) = delete;
+  BlockingDedicatedAgnocastExecutor & operator=(BlockingDedicatedAgnocastExecutor &&) = delete;
+
+  void dedicate(
+    const rclcpp::CallbackGroup::SharedPtr & group,
+    const rclcpp::node_interfaces::NodeBaseInterface::SharedPtr & node)
+  {
+    group_ = group;
+    dedicate_to_callback_group(group, node);
+  }
+
+  void wake() const
+  {
+    if (wake_fd_ == -1) {
+      return;
+    }
+    const uint64_t one = 1;
+    const ssize_t ret = write(wake_fd_, &one, sizeof(one));
+    (void)ret;
+  }
+
+  // The base class's loop, with the wait made untimed while the group has no ROS 2 entity. A ROS 2
+  // entity added to the group while it waits is noticed at the next wake; the bridge adds a group
+  // only after making its entities. The base class's mixed-group warning is not given.
+  void spin() override
+  {
+    if (spinning.exchange(true)) {
+      RCLCPP_ERROR(logger, "spin() called while already spinning");
+      close(agnocast_fd);
+      exit(EXIT_FAILURE);
+    }
+
+    RCPPUTILS_SCOPE_EXIT(this->cancel_requested_.store(false); this->spinning.store(false););
+
+    if (cancel_requested_.load()) {
+      return;
+    }
+
+    while (rclcpp::ok(this->context_) && spinning.load()) {
+      if (epoll_update_tracker_.take_update_request()) {
+        prepare_epoll();
+      }
+
+      const int timeout_ms = (wake_fd_ == -1 || group_has_ros2_entity()) ? timeout_ms_ : -1;
+      agnocast::AgnocastExecutable agnocast_executable;
+      if (get_next_agnocast_executable(agnocast_executable, timeout_ms)) {
+        execute_agnocast_executable(agnocast_executable);
+      }
+
+      rclcpp::AnyExecutable any_executable;
+      if (get_next_executable(any_executable, std::chrono::nanoseconds(0))) {
+        execute_any_executable(any_executable);
+      }
+    }
+  }
+};
+
+// rclcpp::Executor::cancel() is not virtual, so a blocking child is woken here.
+// Its own cancel() also sets the flag that keeps a cancel() made before spin() from being lost.
+void cancel_child(const std::shared_ptr<rclcpp::Executor> & executor)
+{
+  if (auto blocking = std::dynamic_pointer_cast<BlockingDedicatedAgnocastExecutor>(executor)) {
+    blocking->cancel();
+    blocking->wake();
+    return;
+  }
+  executor->cancel();
+}
 
 // The caller must own the thread, must not call from that thread, and must not hold a mutex
 // needed by its callbacks. The worker must make finished ready when it exits.
@@ -83,6 +229,10 @@ void CallbackIsolatedAgnocastExecutor::spin()
         executor = std::make_shared<rclcpp::executors::SingleThreadedExecutor>();
         std::static_pointer_cast<rclcpp::executors::SingleThreadedExecutor>(executor)
           ->add_callback_group(group, node);
+      } else if (agnocast::is_bridge_process) {
+        auto blocking = std::make_shared<BlockingDedicatedAgnocastExecutor>(next_exec_timeout_ms_);
+        blocking->dedicate(group, node);
+        executor = std::move(blocking);
       } else {
         executor = std::make_shared<SingleThreadedAgnocastExecutor>(
           rclcpp::ExecutorOptions{}, next_exec_timeout_ms_);
@@ -261,7 +411,7 @@ void CallbackIsolatedAgnocastExecutor::spin()
         continue;
       }
       if (auto executor = executors_to_cancel[i].lock()) {
-        executor->cancel();
+        cancel_child(executor);
       }
     }
   };
@@ -498,7 +648,7 @@ void CallbackIsolatedAgnocastExecutor::cancel()
   std::lock_guard<std::mutex> guard{child_resources_mutex_};
   for (auto & weak_child_executor : weak_child_executors_) {
     if (auto child_executor = weak_child_executor.lock()) {
-      child_executor->cancel();
+      cancel_child(child_executor);
     }
   }
 }
@@ -568,7 +718,7 @@ void CallbackIsolatedAgnocastExecutor::stop_callback_group(
   if (found && thread_to_join.joinable()) {
     if (thread_to_join.get_id() == std::this_thread::get_id()) {
       if (executor_to_cancel) {
-        executor_to_cancel->cancel();
+        cancel_child(executor_to_cancel);
       }
       RCLCPP_ERROR(
         logger,
@@ -577,7 +727,7 @@ void CallbackIsolatedAgnocastExecutor::stop_callback_group(
     } else {
       cancel_and_join(thread_to_join, finished, [&executor_to_cancel]() {
         if (executor_to_cancel) {
-          executor_to_cancel->cancel();
+          cancel_child(executor_to_cancel);
         }
       });
     }
