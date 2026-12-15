@@ -237,8 +237,8 @@ TEST_F(CallbackIsolatedAgnocastExecutorTest, stop_callback_group_waits_and_stops
     group_a);
 
   std::atomic_int callback_b_count{0};
-  auto timer_b = node->create_wall_timer(
-    std::chrono::milliseconds(10), [&]() { callback_b_count++; }, group_b);
+  auto timer_b =
+    node->create_wall_timer(std::chrono::milliseconds(10), [&]() { callback_b_count++; }, group_b);
 
   executor->add_node(node);
 
@@ -441,7 +441,9 @@ TEST_F(CallbackIsolatedAgnocastExecutorTest, stop_callback_group_waits_for_a_chi
   }
 
   // Act: let spin() leave its monitoring loop (polling every 1 ms) and take the children out, then
-  // stop the group while spin() is still joining its child.
+  // stop the group while spin() is still joining its child. If the stop comes before spin() has
+  // taken the child out, it stops the child itself instead, and the assertions below still hold:
+  // the contract checked is that stop_callback_group() returns only after the in-flight callback.
   executor->cancel();
   std::this_thread::sleep_for(100ms);
   auto stopped = std::async(
