@@ -471,8 +471,8 @@ TEST_F(CallbackIsolatedAgnocastExecutorTest, spawns_a_child_again_after_a_thread
   auto node = std::make_shared<rclcpp::Node>("test_node");
   auto group = node->create_callback_group(rclcpp::CallbackGroupType::MutuallyExclusive);
   std::atomic_bool fired{false};
-  auto timer = node->create_wall_timer(
-    std::chrono::milliseconds(10), [&]() { fired = true; }, group);
+  auto timer =
+    node->create_wall_timer(std::chrono::milliseconds(10), [&]() { fired = true; }, group);
   executor->add_node(node);
 
   // The thread that spins is made before threads are limited.
