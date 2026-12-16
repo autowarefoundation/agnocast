@@ -108,7 +108,9 @@ public:
     int next_exec_timeout_ms = 50, int monitor_polling_interval_ms = 100);
 
   /// Block the calling thread and process callbacks in a loop until rclcpp::shutdown() is called or
-  /// the executor is cancelled.
+  /// the executor is cancelled. A callback group whose child thread cannot be made (the thread
+  /// limit is reached, for instance) is tried again every monitoring round until one can, rather
+  /// than ending spin() for every group, for availability; the error is logged at most every 10 s.
   AGNOCAST_PUBLIC
   void spin() override;
 
