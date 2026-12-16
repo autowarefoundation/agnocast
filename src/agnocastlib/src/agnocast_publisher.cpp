@@ -117,13 +117,8 @@ uint32_t get_subscription_count_core(const std::string & topic_name)
     inter_count--;
   }
 
-  uint32_t ros2_count = args.ret_ros2_subscriber_num;
-  // If an R2A bridge exists, exclude the ROS 2 subscriber created by the bridge
-  if (args.ret_r2a_bridge_exist && ros2_count > 0) {
-    ros2_count--;
-  }
-
-  return inter_count + args.ret_same_process_subscriber_num + ros2_count;
+  // The bridge manager writes only the ROS 2 subscribers outside the bridge.
+  return inter_count + args.ret_same_process_subscriber_num + args.ret_ros2_subscriber_num;
 }
 
 uint32_t get_same_process_subscription_count_core(const std::string & topic_name)

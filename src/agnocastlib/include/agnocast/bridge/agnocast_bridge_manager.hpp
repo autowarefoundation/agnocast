@@ -12,6 +12,7 @@
 #include <chrono>
 #include <condition_variable>
 #include <deque>
+#include <map>
 #include <memory>
 #include <mutex>
 #include <set>
@@ -33,16 +34,39 @@ public:
   void run();
 
 private:
-  // A cross-NS bridge request from the per-NS daemon. Unlike an intra-NS request,
-  // there is no local endpoint to resolve the plugin / QoS from, so the type and
-  // QoS travel in the request itself. While unexpired, the bridge is created
-  // without a same-graph DDS counterpart (the peer NS's bridge creates it) and is
-  // shielded from demand-based teardown.
-  struct DaemonForcedRequest
+  // A part that could not be made is tried again while it is still wanted, after a wait that
+  // doubles from 1 s up to 30 s. The WARN is logged on the first failure and whenever the error
+  // changes, so a part that never works does not fill the log.
+  struct RetryState
+  {
+    std::string error;
+    std::chrono::steady_clock::time_point next_try;
+    uint32_t failures = 0;
+  };
+
+  // The R2A parts of a topic, made once the topic has an Agnocast subscriber of the application,
+  // without waiting for a ROS 2 publisher.
+  struct R2APart
+  {
+    PubsubBridgeResult bridge;
+    // The kernel module's generation of the topic the parts were made for: a topic made again may
+    // carry another type.
+    uint64_t topic_generation = 0;
+  };
+
+  // The A2R parts of a topic, made once the topic has an Agnocast publisher of the application. The
+  // ROS 2 writer is made at once, so that ROS 2 subscribers find the topic; the receiver, which
+  // takes the messages from the Agnocast publishers, only while the topic has a ROS 2 subscriber
+  // outside the bridge.
+  struct A2RPart
   {
     std::string message_type;
-    rclcpp::QoS qos;
-    std::chrono::steady_clock::time_point forced_until;
+    rclcpp::QoS receiver_qos{1};
+    uint64_t topic_generation = 0;
+    std::shared_ptr<rclcpp::GenericPublisher> writer;
+    std::shared_ptr<void> receiver;
+    rclcpp::CallbackGroup::SharedPtr receiver_group;
+    RetryState receiver_retry;
   };
 
   rclcpp::Logger logger_;
@@ -64,21 +88,16 @@ private:
 
   std::atomic_bool shutdown_requested_ = false;
 
-  std::unordered_map<std::string, PubsubBridgeResult> active_pubsub_r2a_bridges_;
-  std::unordered_map<std::string, PubsubBridgeResult> active_pubsub_a2r_bridges_;
-  // Endpoints whose QoS and type a bridge failed to be created with, by topic. They are not used
-  // again while they live, as a new endpoint may still succeed. The ids are of the topic's
-  // generation: the kernel module numbers the endpoints from 0 again when it makes the topic again.
-  struct FailedEndpoints
-  {
-    uint64_t topic_generation;
-    std::set<topic_local_id_t> ids;
-  };
-  std::unordered_map<std::string, FailedEndpoints> failed_endpoints_;
-
-  // Daemon-forced cross-NS requests, keyed by topic, split by direction.
-  std::unordered_map<std::string, DaemonForcedRequest> daemon_forced_r2a_;
-  std::unordered_map<std::string, DaemonForcedRequest> daemon_forced_a2r_;
+  std::unordered_map<std::string, R2APart> r2a_parts_;
+  std::unordered_map<std::string, A2RPart> a2r_parts_;
+  // The parts that could not be made, by topic and direction (true for R2A).
+  std::map<std::pair<std::string, bool>, RetryState> failed_parts_;
+  // The ROS 2 side (the A2R receivers and the ROS 2 counts written to the kernel module) is synced
+  // for every topic on a change of the ROS 2 graph and every ROS2_FULL_SYNC_INTERVAL, otherwise
+  // only for a topic whose parts were just made or whose sync is to be tried again.
+  rclcpp::Event::SharedPtr graph_event_;
+  std::chrono::steady_clock::time_point last_full_ros2_sync_{};
+  std::unordered_map<std::string, RetryState> failed_ros2_syncs_;
 
   std::unordered_map<std::string, ServiceBridgeItem> active_service_bridges_;
 
@@ -98,23 +117,27 @@ private:
   void on_signal();
   static std::string on_socket_request();
 
-  void register_daemon_pubsub_request(const BridgeMsgDaemonPubSubPayload & req);
   void register_daemon_service_request(const BridgeMsgDaemonServicePayload & req);
-  bool is_daemon_forced(const std::string & topic_name, BridgeDirection direction) const;
-  void create_daemon_forced_bridges();
-  void activate_daemon_forced_bridge(
-    const std::string & topic_name, const std::string & message_type, const rclcpp::QoS & qos,
-    bool is_r2a);
 
-  void check_and_create_pubsub_bridges();
-  void check_and_remove_pubsub_bridges();
+  // Makes the parts of every Agnocast topic of the domain that has an Agnocast endpoint of the
+  // application, drops the parts of the topics that no longer have one, then syncs the ROS 2 side.
+  void sync_pubsub_bridges();
+  // `source` is the endpoint whose QoS and type the parts are made with. Returns whether they were
+  // made.
+  bool create_pubsub_parts(
+    const std::string & topic_name, const topic_endpoint_ret & source, uint64_t topic_generation,
+    bool is_r2a);
+  // Makes or drops the A2R receiver of the topic, and writes the topic's ROS 2 publishers and
+  // subscribers outside the bridge to the kernel module. Throws if they cannot be written.
+  void sync_ros2_side(const std::string & topic_name);
+  void start_a2r_receiver(const std::string & topic_name, A2RPart & part);
+  void stop_group(const rclcpp::CallbackGroup::SharedPtr & group);
   void check_and_update_service_bridges();
   void check_and_request_shutdown();
 
-  bool should_create_pubsub_bridge(const std::string & topic_name, BridgeDirection direction) const;
-  void create_pubsub_bridge_if_needed(
-    const std::string & topic_name, const std::vector<topic_endpoint_ret> & endpoints,
-    uint64_t topic_generation, BridgeDirection direction);
+  static bool retry_due(const RetryState & state);
+  // Returns whether the failure is worth a WARN.
+  static bool note_failure(RetryState & state, const std::string & error);
 };
 
 }  // namespace agnocast

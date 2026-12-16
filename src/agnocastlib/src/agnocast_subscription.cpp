@@ -131,13 +131,8 @@ uint32_t get_publisher_count_core(const std::string & topic_name)
     count--;
   }
 
-  uint32_t ros2_count = args.ret_ros2_publisher_num;
-  // If an A2R bridge exists, exclude the ROS 2 publisher created by the bridge
-  if (args.ret_a2r_bridge_exist && ros2_count > 0) {
-    ros2_count--;
-  }
-
-  return count + ros2_count;
+  // The bridge manager writes only the ROS 2 publishers outside the bridge.
+  return count + args.ret_ros2_publisher_num;
 }
 
 void close_notify_eventfd(int notify_eventfd)
