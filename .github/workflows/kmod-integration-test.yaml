@@ -29,7 +29,8 @@ jobs:
       relevant: ${{ steps.check_diff.outputs.relevant }}
     steps:
     - name: Set PR fetch depth
-      run: echo "PR_FETCH_DEPTH=$(( ${{ github.event.pull_request.commits }} + 1 ))" >> "${GITHUB_ENV}"
+      # Include the merge commit and the base commit in addition to the PR commits.
+      run: echo "PR_FETCH_DEPTH=$(( ${{ github.event.pull_request.commits }} + 2 ))" >> "${GITHUB_ENV}"
 
     - name: Checkout repository
       uses: actions/checkout@v4
