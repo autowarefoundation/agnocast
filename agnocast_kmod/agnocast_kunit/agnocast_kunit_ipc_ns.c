@@ -674,8 +674,8 @@ void test_case_ipc_ns_add_subscriber_without_memory(struct kunit * test)
   // Act
   union ioctl_add_subscriber_args args;
   const int ret = agnocast_ioctl_add_subscriber(
-    TOPIC_NAME, &other_ipc_ns, NODE_NAME, "", OTHER_PID, 1, false, true, false, false, false, 0,
-    &args);
+    TOPIC_NAME, &other_ipc_ns, NODE_NAME, "", OTHER_PID, 1, false, true, false, false, false, false,
+    0, &args);
 
   // Assert
   KUNIT_EXPECT_EQ(test, ret, -ENOMEM);

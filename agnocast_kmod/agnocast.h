@@ -27,8 +27,12 @@ int agnocast_ioctl_add_subscriber(
   const char * topic_name, const struct ipc_namespace * ipc_ns, const char * node_name,
   const char * type_name, const pid_t subscriber_pid, const uint32_t qos_depth,
   const bool qos_is_transient_local, const bool qos_is_reliable, const bool is_take_sub,
-  const bool ignore_local_publications, const bool is_bridge, const int32_t eventfd,
-  union ioctl_add_subscriber_args * ioctl_ret);
+  const bool ignore_local_publications, const bool is_bridge, const bool paused,
+  const int32_t eventfd, union ioctl_add_subscriber_args * ioctl_ret);
+
+int agnocast_ioctl_set_bridge_route(
+  const char * topic_name, const struct ipc_namespace * ipc_ns, const pid_t caller_pid,
+  const struct ioctl_set_bridge_route_args * route_args);
 
 int agnocast_ioctl_get_topic_endpoints(
   const char * topic_name, const struct ipc_namespace * ipc_ns,
