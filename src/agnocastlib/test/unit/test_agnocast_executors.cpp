@@ -2,11 +2,15 @@
 #include "agnocast/node/agnocast_node.hpp"
 
 #include <gtest/gtest.h>
+#include <rcutils/logging.h>
 #include <sys/resource.h>
 #include <unistd.h>
 
 #include <atomic>
 #include <chrono>
+#include <cstdarg>
+#include <cstdio>
+#include <cstring>
 #include <functional>
 #include <future>
 #include <thread>
@@ -459,6 +463,29 @@ TEST_F(CallbackIsolatedAgnocastExecutorTest, stop_callback_group_waits_for_a_chi
     << "The child executor must be gone once stop_callback_group() returns";
 }
 
+namespace
+{
+
+// Set by spawn_failure_log_handler once CallbackIsolatedAgnocastExecutor reports a child thread it
+// could not make.
+std::atomic_bool spawn_failure_logged{false};
+
+void spawn_failure_log_handler(
+  const rcutils_log_location_t * /*location*/, int /*severity*/, const char * /*name*/,
+  rcutils_time_point_value_t /*timestamp*/, const char * format, va_list * args)
+{
+  char buf[1024];
+  va_list args_copy;
+  va_copy(args_copy, *args);
+  vsnprintf(buf, sizeof(buf), format, args_copy);
+  va_end(args_copy);
+  if (std::strstr(buf, "Could not start a child thread") != nullptr) {
+    spawn_failure_logged = true;
+  }
+}
+
+}  // namespace
+
 // Regression test: a child thread that cannot be made must not end spin(). The group is left
 // without a child and spawned again once threads can be made.
 TEST_F(CallbackIsolatedAgnocastExecutorTest, spawns_a_child_again_after_a_thread_could_not_be_made)
@@ -474,6 +501,11 @@ TEST_F(CallbackIsolatedAgnocastExecutorTest, spawns_a_child_again_after_a_thread
   auto timer =
     node->create_wall_timer(std::chrono::milliseconds(10), [&]() { fired = true; }, group);
   executor->add_node(node);
+
+  // The log of the failed spawn shows that a spawn was tried while threads were limited.
+  spawn_failure_logged = false;
+  const auto previous_handler = rcutils_logging_get_output_handler();
+  rcutils_logging_set_output_handler(spawn_failure_log_handler);
 
   // The thread that spins is made before threads are limited.
   std::promise<void> start;
@@ -494,7 +526,11 @@ TEST_F(CallbackIsolatedAgnocastExecutorTest, spawns_a_child_again_after_a_thread
     limited = setrlimit(RLIMIT_NPROC, &lowered) == 0;
   }
   start.set_value();
-  std::this_thread::sleep_for(std::chrono::milliseconds(200));
+  const auto log_deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+  while (limited && !spawn_failure_logged && std::chrono::steady_clock::now() < log_deadline) {
+    std::this_thread::sleep_for(std::chrono::milliseconds(5));
+  }
+  const bool logged = spawn_failure_logged;
   const bool fired_while_limited = fired;
   const bool restored = !limited || setrlimit(RLIMIT_NPROC, &original) == 0;
 
@@ -506,11 +542,13 @@ TEST_F(CallbackIsolatedAgnocastExecutorTest, spawns_a_child_again_after_a_thread
 
   executor->cancel();
   spin_thread.join();
+  rcutils_logging_set_output_handler(previous_handler);
 
   // Assert
   ASSERT_TRUE(got_limit);
   ASSERT_TRUE(limited);
   ASSERT_TRUE(restored) << "RLIMIT_NPROC could not be restored";
+  EXPECT_TRUE(logged) << "No child thread failed to be made while threads were limited";
   EXPECT_FALSE(fired_while_limited) << "The child thread must not have been made";
   EXPECT_TRUE(fired_after_restore) << "The group must be spawned again once threads can be made";
 }
