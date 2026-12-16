@@ -169,12 +169,11 @@ void PublisherBase::init_base(
 
   if (role == PublisherRole::Default) {
     if (!type_name.empty()) {
-      register_pubsub_bridge_by_type_name(
-        topic_name_, id_, type_name, BridgeDirection::AGNOCAST_TO_ROS2);
+      notify_bridge_of_pubsub();
     } else {
       RCLCPP_ERROR(
         logger,
-        "A2R bridge registration is skipped because the type_name is empty (topic: '%s'). "
+        "The A2R bridge does not use this publisher, as its type name is empty (topic: '%s'). "
         "Please make sure to specify the valid message type in normal use case.",
         topic_name_.c_str());
     }
