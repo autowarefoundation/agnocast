@@ -12,12 +12,18 @@ override_dh_auto_build:
 override_dh_auto_clean:
 	cargo clean
 
+override_dh_clean:
+	# Cargo checks the checksum of each vendored Cargo.toml.orig.
+	dh_clean -XCargo.toml.orig
+
 override_dh_auto_install:
-	if [ "$$(dpkg-parsechangelog -S Distribution)" = "jammy" ]; then \
-		ROS_DISTRO=humble; \
-	else \
-		ROS_DISTRO=jazzy; \
-	fi; \
+	suite=$$(dpkg-parsechangelog -S Distribution); \
+	case "$$suite" in \
+		jammy) ROS_DISTRO=humble ;; \
+		noble) ROS_DISTRO=jazzy ;; \
+		resolute) ROS_DISTRO=lyrical ;; \
+		*) echo "Unsupported Ubuntu release: $$suite" >&2; exit 1 ;; \
+	esac; \
 	install -D -m 0755 target/release/libagnocast_heaphook.so \
 		debian/agnocast-heaphook-v2.4.2/opt/ros/$$ROS_DISTRO/lib/libagnocast_heaphook.so
 
