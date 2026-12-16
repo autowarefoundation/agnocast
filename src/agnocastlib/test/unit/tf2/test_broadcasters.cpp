@@ -44,6 +44,8 @@ void reset_capture_state()
 
 namespace agnocast
 {
+extern thread_local uint32_t borrowed_publisher_num;
+
 void release_subscriber_reference(const std::string &, const topic_local_id_t, const int64_t)
 {
 }
@@ -101,6 +103,7 @@ class TransformBroadcasterTest : public ::testing::Test
 protected:
   void SetUp() override
   {
+    agnocast::borrowed_publisher_num = 0;
     agnocast::init(0, nullptr);
     reset_capture_state();
     rclcpp::NodeOptions options;
@@ -108,7 +111,12 @@ protected:
     node_ = std::make_shared<agnocast::Node>("tf_broadcaster_test_node", options);
   }
 
-  void TearDown() override { agnocast::shutdown(); }
+  void TearDown() override
+  {
+    EXPECT_EQ(agnocast::agnocast_get_borrowed_publisher_num(), 0u);
+    agnocast::borrowed_publisher_num = 0;
+    agnocast::shutdown();
+  }
 
   agnocast::Node::SharedPtr node_;
 };
@@ -118,6 +126,7 @@ class StaticTransformBroadcasterTest : public ::testing::Test
 protected:
   void SetUp() override
   {
+    agnocast::borrowed_publisher_num = 0;
     agnocast::init(0, nullptr);
     reset_capture_state();
     rclcpp::NodeOptions options;
@@ -125,7 +134,12 @@ protected:
     node_ = std::make_shared<agnocast::Node>("static_tf_broadcaster_test_node", options);
   }
 
-  void TearDown() override { agnocast::shutdown(); }
+  void TearDown() override
+  {
+    EXPECT_EQ(agnocast::agnocast_get_borrowed_publisher_num(), 0u);
+    agnocast::borrowed_publisher_num = 0;
+    agnocast::shutdown();
+  }
 
   agnocast::Node::SharedPtr node_;
 };
