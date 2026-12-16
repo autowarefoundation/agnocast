@@ -18,7 +18,7 @@ jobs:
     runs-on: ubuntu-24.04
     strategy:
       matrix:
-        ros_distro: [humble, jazzy]
+        ros_distro: [humble, jazzy, lyrical]
     steps:
       - name: Check if coverage artifact exists
         id: check_artifact
