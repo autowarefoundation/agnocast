@@ -67,6 +67,13 @@ std::string type_name_for_kmod(const std::string & topic_name, const std::string
   return {};
 }
 
+BridgeGroup bridge_group_of(const topic_endpoint_ret & endpoint)
+{
+  return BridgeGroup{
+    !endpoint.is_publisher, endpoint.qos_depth, endpoint.qos_is_transient_local,
+    !endpoint.is_publisher && endpoint.qos_is_reliable};
+}
+
 std::map<BridgeGroup, std::string> group_bridge_endpoints(
   const std::vector<topic_endpoint_ret> & endpoints)
 {
@@ -75,11 +82,9 @@ std::map<BridgeGroup, std::string> group_bridge_endpoints(
     if (ep.is_bridge || ep.type_name[0] == '\0') {
       continue;
     }
-    const BridgeGroup group{
-      !ep.is_publisher, ep.qos_depth, ep.qos_is_transient_local,
-      !ep.is_publisher && ep.qos_is_reliable};
     const auto * type_name = static_cast<const char *>(ep.type_name);
-    groups.emplace(group, std::string(type_name, strnlen(type_name, sizeof(ep.type_name))));
+    groups.emplace(
+      bridge_group_of(ep), std::string(type_name, strnlen(type_name, sizeof(ep.type_name))));
   }
   return groups;
 }

@@ -130,6 +130,11 @@ uint32_t register_callback(
   return callback_info_id;
 }
 
+// The publisher of the message whose callback is running on this thread, or -1 outside one. The
+// bridge's receivers use it to pass each publisher's messages on through a ROS 2 publisher of its
+// own.
+topic_local_id_t get_receiving_publisher_id();
+
 void receive_and_execute_message(
   uint32_t callback_info_id, pid_t my_pid, const CallbackInfo & callback_info,
   std::mutex & ready_agnocast_executables_mutex,

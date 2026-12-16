@@ -1227,6 +1227,10 @@ static int is_entry_deliverable(
       en->publisher_id, en->entry_id, wrapper->key, __func__);
     return -ENODATA;
   }
+  // A bridge subscriber does not take the messages of a publisher removed by its owner but kept for
+  // a subscriber's reference: the bridge no longer lists it, so they would reach ROS 2 from a
+  // publisher that is not there. An exited one's are left out below for everyone.
+  if (sub_info->is_bridge && pub_info->removed) return 0;
 
   const struct process_info * proc_info = agnocast_find_process_info(ns, pub_info->pid);
   if (!proc_info || proc_info->exited) {
@@ -1309,6 +1313,7 @@ static int receive_msg_core(
 
     ioctl_ret->ret_entry_ids[ioctl_ret->ret_entry_num] = en->entry_id;
     ioctl_ret->ret_entry_addrs[ioctl_ret->ret_entry_num] = en->msg_virtual_address;
+    ioctl_ret->ret_publisher_ids[ioctl_ret->ret_entry_num] = en->publisher_id;
     ioctl_ret->ret_entry_num++;
   }
 
@@ -2209,6 +2214,43 @@ int agnocast_ioctl_set_bridge_route(
     // wake it, and a running subscriber receives only when woken.
     if (hand_latest && sub_info->notify_ctx) agnocast_eventfd_signal(sub_info->notify_ctx);
   }
+
+unlock:
+  agnocast_ns_write_unlock(ns);
+  return ret;
+}
+
+// Takes the namespace lock for write, as a route change does.
+int agnocast_ioctl_set_bridge_qos(
+  const char * topic_name, const struct ipc_namespace * ipc_ns, const pid_t caller_pid,
+  const struct ioctl_set_bridge_qos_args * qos_args)
+{
+  int ret = 0;
+
+  if (qos_args->qos_depth == 0 || qos_args->qos_depth > BRIDGE_QOS_DEPTH_MAX) return -EINVAL;
+
+  struct agnocast_ns * ns = agnocast_ns_write_lock(ipc_ns);
+  struct topic_wrapper * wrapper = ns ? find_topic_for_current(ns, topic_name) : NULL;
+  if (!wrapper) {
+    ret = -EINVAL;
+    goto unlock;
+  }
+
+  struct subscriber_info * sub_info = find_subscriber_info(wrapper, qos_args->id);
+  if (!sub_info || !sub_info->is_bridge) {
+    ret = -EINVAL;
+    goto unlock;
+  }
+  if (sub_info->pid != caller_pid) {
+    ret = -EPERM;
+    goto unlock;
+  }
+  // A subscriber's durability stays: where it starts receiving was set when it was added.
+  if (qos_args->qos_is_transient_local != sub_info->qos_is_transient_local) {
+    ret = -EINVAL;
+    goto unlock;
+  }
+  sub_info->qos_depth = qos_args->qos_depth;
 
 unlock:
   agnocast_ns_write_unlock(ns);
@@ -3592,6 +3634,20 @@ static long set_bridge_route_cmd(struct ioctl_set_bridge_route_args __user * arg
   return agnocast_ioctl_set_bridge_route(topic_name_buf, ipc_ns, current->tgid, &route_args);
 }
 
+static long set_bridge_qos_cmd(struct ioctl_set_bridge_qos_args __user * arg)
+{
+  const struct ipc_namespace * ipc_ns = current->nsproxy->ipc_ns;
+
+  struct ioctl_set_bridge_qos_args qos_args;
+  if (copy_from_user(&qos_args, arg, sizeof(qos_args))) return -EFAULT;
+
+  char topic_name_buf[TOPIC_NAME_BUFFER_SIZE];
+  long ret = copy_name_from_user(topic_name_buf, sizeof(topic_name_buf), &qos_args.topic_name);
+  if (ret) return ret;
+
+  return agnocast_ioctl_set_bridge_qos(topic_name_buf, ipc_ns, current->tgid, &qos_args);
+}
+
 static long get_topic_endpoints_cmd(union ioctl_topic_endpoints_args __user * arg)
 {
   int ret = 0;
@@ -3924,6 +3980,8 @@ long agnocast_ioctl(struct file * file, unsigned int cmd, unsigned long arg)
       return get_topic_endpoints_cmd((union ioctl_topic_endpoints_args __user *)arg);
     case AGNOCAST_SET_BRIDGE_ROUTE_CMD:
       return set_bridge_route_cmd((struct ioctl_set_bridge_route_args __user *)arg);
+    case AGNOCAST_SET_BRIDGE_QOS_CMD:
+      return set_bridge_qos_cmd((struct ioctl_set_bridge_qos_args __user *)arg);
     case AGNOCAST_GET_SUBSCRIBER_QOS_CMD:
       return get_subscriber_qos_cmd((struct ioctl_get_subscriber_qos_args __user *)arg);
     case AGNOCAST_GET_PUBLISHER_QOS_CMD:

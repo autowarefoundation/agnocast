@@ -8,8 +8,8 @@
 #include <kunit/test.h>
 #include <linux/string.h>
 
-// The bridge's route ioctl (SET_BRIDGE_ROUTE): routing a bridge endpoint to a QoS group, and
-// pausing and resuming a bridge subscriber.
+// The bridge's route and QoS ioctls: SET_BRIDGE_ROUTE routes a bridge endpoint to a QoS group and
+// pauses and resumes a bridge subscriber; SET_BRIDGE_QOS changes a bridge subscriber's depth.
 
 static char * TOPIC_NAME = "/kunit_test_topic";
 static char * NODE_NAME = "/kunit_test_node";
@@ -176,6 +176,7 @@ void test_case_bridge_route_by_qos_takes_only_its_group(struct kunit * test)
   union ioctl_receive_msg_args ret;
   KUNIT_EXPECT_EQ(test, receive(test, sub, &ret), 1);
   KUNIT_EXPECT_EQ(test, ret.ret_entry_ids[0], entry_a);
+  KUNIT_EXPECT_EQ(test, ret.ret_publisher_ids[0], pub_a);
 }
 
 // A bridge publisher routed to a QoS group (the R2A sender) reaches only the non-bridge
@@ -377,4 +378,124 @@ void test_case_bridge_route_resume_skips_a_held_entry(struct kunit * test)
     test, agnocast_ioctl_set_bridge_route(TOPIC_NAME, current->nsproxy->ipc_ns, owner, &args), 0);
 
   KUNIT_EXPECT_EQ(test, receive(test, sub, &ret), 0);
+}
+
+static struct ioctl_set_bridge_qos_args bridge_qos(
+  const topic_local_id_t id, const uint32_t depth, const bool transient_local)
+{
+  struct ioctl_set_bridge_qos_args args = {0};
+  args.id = id;
+  args.qos_depth = depth;
+  args.qos_is_transient_local = transient_local;
+  return args;
+}
+
+void test_case_bridge_qos_only_from_the_endpoint_owner(struct kunit * test)
+{
+  const pid_t owner = 2000;
+  const topic_local_id_t sub = setup_subscriber(test, owner, 1, false, true);
+  struct ioctl_set_bridge_qos_args args = bridge_qos(sub, 7, false);
+
+  KUNIT_EXPECT_EQ(
+    test, agnocast_ioctl_set_bridge_qos(TOPIC_NAME, current->nsproxy->ipc_ns, 3000, &args), -EPERM);
+  KUNIT_EXPECT_EQ(
+    test, agnocast_ioctl_set_bridge_qos(TOPIC_NAME, current->nsproxy->ipc_ns, owner, &args), 0);
+
+  struct ioctl_get_subscriber_qos_args qos = {0};
+  KUNIT_ASSERT_EQ(
+    test, agnocast_ioctl_get_subscriber_qos(TOPIC_NAME, current->nsproxy->ipc_ns, sub, &qos), 0);
+  KUNIT_EXPECT_EQ(test, qos.ret_depth, (uint32_t)7);
+  KUNIT_EXPECT_FALSE(test, qos.ret_is_transient_local);
+}
+
+void test_case_bridge_qos_rejects_a_non_bridge_endpoint(struct kunit * test)
+{
+  const pid_t owner = 2000;
+  const topic_local_id_t sub = setup_subscriber(test, owner, 1, false, false);
+  struct ioctl_set_bridge_qos_args args = bridge_qos(sub, 7, false);
+
+  KUNIT_EXPECT_EQ(
+    test, agnocast_ioctl_set_bridge_qos(TOPIC_NAME, current->nsproxy->ipc_ns, owner, &args),
+    -EINVAL);
+}
+
+// A depth over the cap is refused, so that the kmod's depth arithmetic cannot overflow.
+void test_case_bridge_qos_rejects_a_depth_over_the_cap(struct kunit * test)
+{
+  const pid_t owner = 2000;
+  const topic_local_id_t sub = setup_subscriber(test, owner, 1, false, true);
+  struct ioctl_set_bridge_qos_args args = bridge_qos(sub, BRIDGE_QOS_DEPTH_MAX + 1, false);
+  KUNIT_EXPECT_EQ(
+    test, agnocast_ioctl_set_bridge_qos(TOPIC_NAME, current->nsproxy->ipc_ns, owner, &args),
+    -EINVAL);
+  args.qos_depth = BRIDGE_QOS_DEPTH_MAX;
+  KUNIT_EXPECT_EQ(
+    test, agnocast_ioctl_set_bridge_qos(TOPIC_NAME, current->nsproxy->ipc_ns, owner, &args), 0);
+}
+
+void test_case_bridge_qos_rejects_zero_depth(struct kunit * test)
+{
+  const pid_t owner = 2000;
+  const topic_local_id_t sub = setup_subscriber(test, owner, 1, false, true);
+  struct ioctl_set_bridge_qos_args args = bridge_qos(sub, 0, false);
+
+  KUNIT_EXPECT_EQ(
+    test, agnocast_ioctl_set_bridge_qos(TOPIC_NAME, current->nsproxy->ipc_ns, owner, &args),
+    -EINVAL);
+}
+
+// A subscriber's durability cannot be changed: where it starts receiving was set when it was added.
+// A publisher's can.
+void test_case_bridge_qos_keeps_a_subscriber_durability(struct kunit * test)
+{
+  const pid_t owner = 2000;
+  const topic_local_id_t sub = setup_subscriber(test, owner, 1, false, true);
+  struct ioctl_set_bridge_qos_args args = bridge_qos(sub, 1, true);
+  KUNIT_EXPECT_EQ(
+    test, agnocast_ioctl_set_bridge_qos(TOPIC_NAME, current->nsproxy->ipc_ns, owner, &args),
+    -EINVAL);
+}
+
+// A transient-local bridge subscriber whose depth was raised while paused takes as many of the
+// latest messages as its new depth when it is resumed.
+void test_case_bridge_qos_deeper_subscriber_takes_more_of_the_latest(struct kunit * test)
+{
+  uint64_t addr;
+  const topic_local_id_t pub = setup_publisher(test, 1000, 3, true, false, &addr);
+  publish(test, pub, addr);
+  publish(test, pub, addr);
+  publish(test, pub, addr);
+  const pid_t owner = 2000;
+  const topic_local_id_t sub = setup_subscriber(test, owner, 1, true, true);
+  struct ioctl_set_bridge_route_args route = subscriber_route(sub);
+  route.paused = true;
+  KUNIT_ASSERT_EQ(
+    test, agnocast_ioctl_set_bridge_route(TOPIC_NAME, current->nsproxy->ipc_ns, owner, &route), 0);
+
+  struct ioctl_set_bridge_qos_args args = bridge_qos(sub, 3, true);
+  KUNIT_ASSERT_EQ(
+    test, agnocast_ioctl_set_bridge_qos(TOPIC_NAME, current->nsproxy->ipc_ns, owner, &args), 0);
+  route.paused = false;
+  KUNIT_ASSERT_EQ(
+    test, agnocast_ioctl_set_bridge_route(TOPIC_NAME, current->nsproxy->ipc_ns, owner, &route), 0);
+
+  union ioctl_receive_msg_args ret;
+  KUNIT_EXPECT_EQ(test, receive(test, sub, &ret), 3);
+}
+
+// A bridge subscriber is not handed the messages of a publisher removed but kept for another
+// subscriber's reference.
+void test_case_bridge_subscriber_skips_a_removed_publisher(struct kunit * test)
+{
+  uint64_t addr;
+  const topic_local_id_t pub = setup_publisher(test, 1000, 1, true, false, &addr);
+  const topic_local_id_t holder = setup_subscriber(test, 2000, 1, true, false);
+  publish(test, pub, addr);
+  union ioctl_receive_msg_args ret;
+  KUNIT_ASSERT_EQ(test, receive(test, holder, &ret), 1);  // Keeps the publisher in the kmod.
+  KUNIT_ASSERT_EQ(
+    test, agnocast_ioctl_remove_publisher(TOPIC_NAME, current->nsproxy->ipc_ns, pub), 0);
+
+  const topic_local_id_t bridge_sub = setup_subscriber(test, 3000, 1, true, true);
+  KUNIT_EXPECT_EQ(test, receive(test, bridge_sub, &ret), 0);
 }

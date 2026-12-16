@@ -19,6 +19,16 @@ const int callback_map_bkt_cnt = 100;  // arbitrary size to prevent rehash
 std::unordered_map<uint32_t, CallbackInfo> id2_callback_info(callback_map_bkt_cnt);
 std::atomic<uint32_t> next_callback_info_id;
 
+namespace
+{
+thread_local topic_local_id_t receiving_publisher_id = -1;
+}  // namespace
+
+topic_local_id_t get_receiving_publisher_id()
+{
+  return receiving_publisher_id;
+}
+
 uint32_t allocate_callback_info_id()
 {
   const uint32_t callback_info_id = next_callback_info_id.fetch_add(1);
@@ -70,7 +80,8 @@ void receive_and_execute_message(
   }
 
   // Process entries from oldest to newest (ioctl returns oldest first)
-  for (const auto & entry : entries) {
+  for (size_t entry_index = 0; entry_index < entries.size(); entry_index++) {
+    const auto & entry = entries[entry_index];
     const auto & [entry_id, entry_addr] = entry;
     [[maybe_unused]] const void * callback_addr = &entry;  // For CARET
 
@@ -96,7 +107,11 @@ void receive_and_execute_message(
     // earlier, we will not change the name in order to avoid requiring changes to be made to the
     // implementation of CARET.
     TRACEPOINT(agnocast_callable_start, callback_addr);
+    // Read from the ioctl's reply, which outlives the loop, so that the receive allocates nothing
+    // more for it.
+    receiving_publisher_id = receive_args.ret_publisher_ids[entry_index];
     callback_info.callback(std::move(*typed_msg));
+    receiving_publisher_id = -1;
     // NOTE: agnocast_callable_end should be renamed to agnocast_callback_end. As mentioned earlier,
     // we will not change the name in order to avoid requiring changes to be made to the
     // implementation of CARET.
