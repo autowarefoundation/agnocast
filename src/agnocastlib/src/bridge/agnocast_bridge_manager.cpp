@@ -879,6 +879,17 @@ void BridgeManager::show_service(const BridgeMsgServicePayload & payload)
     drop_r2a_service(shown);
   }
 
+  // An A2R bridge of the name relays the Agnocast clients to ROS 2. Left until the next sync, it
+  // would run beside this R2A bridge, whose ROS 2 service it then calls: a request would be served
+  // twice or go round. Its Agnocast clients reach the Agnocast service directly, and the bridge is
+  // made again from a2r_client_types_ once no Agnocast service of the name is left.
+  if (const auto a2r = a2r_services_.find(service_name); a2r != a2r_services_.end()) {
+    RCLCPP_INFO(
+      logger_, "Dropping the A2R bridge of service '%s': an Agnocast service registered",
+      service_name.c_str());
+    drop_a2r_service(a2r);
+  }
+
   std::vector<rclcpp::CallbackGroup::SharedPtr> added_groups;
   std::string error;
   try {
