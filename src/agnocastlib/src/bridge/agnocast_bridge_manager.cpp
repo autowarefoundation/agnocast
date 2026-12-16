@@ -537,6 +537,24 @@ void BridgeManager::sync_pubsub_bridges()
 
     for (const auto & [group, message_type] : group_bridge_endpoints(endpoints)) {
       const PartKey key{topic.name, group};
+
+      // The group came back with another type within one sync. Its generation is the same, since
+      // the parts' own endpoints keep the topic: left out, its parts are dropped below and made
+      // again with the new type next sync.
+      const std::string * made_type = nullptr;
+      if (group.is_r2a) {
+        const auto it = r2a_parts_.find(key);
+        made_type = it != r2a_parts_.end() ? &it->second.message_type : nullptr;
+      } else {
+        const auto it = a2r_parts_.find(key);
+        made_type = it != a2r_parts_.end() ? &it->second.message_type : nullptr;
+      }
+      if (made_type != nullptr && *made_type != message_type) {
+        RCLCPP_INFO(
+          logger_, "'%s' is now %s (was %s); making its %s bridge again", topic.name.c_str(),
+          message_type.c_str(), made_type->c_str(), group.is_r2a ? "R2A" : "A2R");
+        continue;
+      }
       wanted.insert(key);
 
       // Parts made for an earlier generation of the topic are made again.
@@ -686,6 +704,7 @@ bool BridgeManager::create_pubsub_parts(
       // The sender first, routed to the group before the reader exists, so that nothing it passes
       // on reaches another group.
       R2APart part;
+      part.message_type = message_type;
       part.sender = std::make_shared<agnocast::GenericPublisher>(
         container_node_.get(), topic_name, message_type, group_agnocast_qos(group),
         agnocast::PublisherOptions{}, agnocast::PublisherRole::BridgeInternal);

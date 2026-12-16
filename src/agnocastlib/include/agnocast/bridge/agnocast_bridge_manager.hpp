@@ -67,6 +67,7 @@ private:
   // and the sender, the bridge's Agnocast publisher, reaches only the group's subscribers.
   struct R2APart
   {
+    std::string message_type;
     std::shared_ptr<agnocast::GenericPublisher> sender;
     std::shared_ptr<rclcpp::GenericSubscription> reader;
     rclcpp::CallbackGroup::SharedPtr reader_group;
