@@ -697,17 +697,12 @@ void BridgeManager::create_pubsub_bridge_if_needed(
 {
   const bool is_r2a = (direction == BridgeDirection::ROS2_TO_AGNOCAST);
 
-  // The QoS and type come from an endpoint of the application: an Agnocast subscriber for R2A, an
-  // Agnocast publisher for A2R. One that a bridge already failed to be created with is skipped, and
-  // so is one without a type name: none was given, or it was too long for the kernel module (warned
-  // when the endpoint was made).
+  static const std::set<topic_local_id_t> no_failed_ids;
   const auto failed_it = failed_endpoints_.find(topic_name);
-  const auto source =
-    std::find_if(endpoints.begin(), endpoints.end(), [&](const topic_endpoint_ret & ep) {
-      return ep.is_publisher != is_r2a && !ep.is_bridge && ep.type_name[0] != '\0' &&
-             (failed_it == failed_endpoints_.end() || failed_it->second.ids.count(ep.id) == 0);
-    });
-  if (source == endpoints.end()) {
+  const topic_endpoint_ret * source = find_bridge_source_endpoint(
+    endpoints, is_r2a,
+    failed_it == failed_endpoints_.end() ? no_failed_ids : failed_it->second.ids);
+  if (source == nullptr) {
     return;
   }
   const topic_local_id_t qos_source_id = source->id;

@@ -66,6 +66,18 @@ std::string type_name_for_kmod(const std::string & topic_name, const std::string
   return {};
 }
 
+const topic_endpoint_ret * find_bridge_source_endpoint(
+  const std::vector<topic_endpoint_ret> & endpoints, const bool is_r2a,
+  const std::set<topic_local_id_t> & failed_ids)
+{
+  const auto source =
+    std::find_if(endpoints.begin(), endpoints.end(), [&](const topic_endpoint_ret & ep) {
+      return ep.is_publisher != is_r2a && !ep.is_bridge && ep.type_name[0] != '\0' &&
+             failed_ids.count(ep.id) == 0;
+    });
+  return source == endpoints.end() ? nullptr : &*source;
+}
+
 std::string get_bridge_node_name(const uint64_t self_ipc_ns_inode)
 {
   std::string default_name =
