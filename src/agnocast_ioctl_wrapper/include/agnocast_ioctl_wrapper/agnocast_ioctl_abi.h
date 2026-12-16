@@ -52,6 +52,7 @@ namespace agnocast
 #define NODE_NAME_BUFFER_SIZE 256   // Maximum length of node name: 256 characters
 #define MAX_NODE_NUM 4096           // Maximum number of node names returned by GET_NODE_NAMES
 #define TOPIC_NAME_BUFFER_SIZE 256  // Maximum length of topic name: 256 characters
+#define TYPE_NAME_BUFFER_SIZE 256   // Maximum length of message type name: 256 characters
 #define VERSION_BUFFER_LEN 32       // Maximum size of version number represented as a string
 #define MAX_TOPIC_NUM 16384         // Max topics returned by GET_TOPIC_LIST and GET_NODE_*_TOPICS
 
@@ -112,6 +113,7 @@ union ioctl_add_subscriber_args {
   {
     struct name_info topic_name;
     struct name_info node_name;
+    struct name_info type_name;
     uint32_t qos_depth;
     bool qos_is_transient_local;
     bool qos_is_reliable;
@@ -131,6 +133,7 @@ union ioctl_add_publisher_args {
   {
     struct name_info topic_name;
     struct name_info node_name;
+    struct name_info type_name;
     uint32_t qos_depth;
     bool qos_is_transient_local;
     bool is_bridge;
@@ -411,6 +414,35 @@ union ioctl_topic_info_args {
   uint32_t ret_topic_info_ret_num;
 };
 
+// One endpoint of a topic. Unlike topic_info_ret it carries the id, so that a reader can key what
+// it keeps by endpoint, and the message type.
+struct topic_endpoint_ret
+{
+  topic_local_id_t id;
+  bool is_publisher;
+  bool qos_is_transient_local;
+  bool qos_is_reliable;
+  bool is_bridge;
+  uint32_t qos_depth;
+  char type_name[TYPE_NAME_BUFFER_SIZE];
+};
+
+union ioctl_topic_endpoints_args {
+  struct
+  {
+    struct name_info topic_name;
+    uint64_t endpoint_ret_buffer_addr;
+    uint32_t endpoint_ret_buffer_size;
+    uint32_t domain_id;
+  };
+  struct
+  {
+    uint32_t ret_endpoint_num;
+    // The topic's generation (see the kernel module's topic_struct), or 0 if it has none.
+    uint64_t ret_topic_generation;
+  };
+};
+
 // ================================================
 // ioctl commands
 
@@ -451,6 +483,7 @@ union ioctl_topic_info_args {
 #define AGNOCAST_ADD_DOMAIN_BRIDGE_PREFIX_CMD \
   _IOW(0xA6, 32, struct ioctl_add_domain_bridge_prefix_args)
 #define AGNOCAST_GET_NODE_NAMES_CMD _IOWR(0xA6, 33, union ioctl_get_node_names_args)
+#define AGNOCAST_GET_TOPIC_ENDPOINTS_CMD _IOWR(0xA6, 34, union ioctl_topic_endpoints_args)
 
 // ================================================
 // Size pins (LP64). The ioctl command number encodes the argument size, so any change here is an
@@ -461,8 +494,8 @@ AGNOCAST_ABI_ASSERT_SIZE(struct name_info, 16);
 AGNOCAST_ABI_ASSERT_SIZE(struct ioctl_get_version_args, 32);
 AGNOCAST_ABI_ASSERT_SIZE(union ioctl_get_node_names_args, 16);
 AGNOCAST_ABI_ASSERT_SIZE(union ioctl_add_process_args, 24);
-AGNOCAST_ABI_ASSERT_SIZE(union ioctl_add_subscriber_args, 48);
-AGNOCAST_ABI_ASSERT_SIZE(union ioctl_add_publisher_args, 40);
+AGNOCAST_ABI_ASSERT_SIZE(union ioctl_add_subscriber_args, 64);
+AGNOCAST_ABI_ASSERT_SIZE(union ioctl_add_publisher_args, 56);
 AGNOCAST_ABI_ASSERT_SIZE(struct ioctl_update_entry_args, 32);
 AGNOCAST_ABI_ASSERT_SIZE(union ioctl_receive_msg_args, 176);
 AGNOCAST_ABI_ASSERT_SIZE(union ioctl_publish_msg_args, 40);
@@ -488,6 +521,8 @@ AGNOCAST_ABI_ASSERT_SIZE(union ioctl_topic_list_args, 24);
 AGNOCAST_ABI_ASSERT_SIZE(union ioctl_node_info_args, 32);
 AGNOCAST_ABI_ASSERT_SIZE(struct topic_info_ret, 264);
 AGNOCAST_ABI_ASSERT_SIZE(union ioctl_topic_info_args, 32);
+AGNOCAST_ABI_ASSERT_SIZE(struct topic_endpoint_ret, 268);
+AGNOCAST_ABI_ASSERT_SIZE(union ioctl_topic_endpoints_args, 32);
 
 #ifdef __cplusplus
 #pragma GCC diagnostic pop
