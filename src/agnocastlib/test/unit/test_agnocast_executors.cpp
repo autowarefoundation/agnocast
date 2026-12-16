@@ -483,24 +483,34 @@ TEST_F(CallbackIsolatedAgnocastExecutorTest, spawns_a_child_again_after_a_thread
   });
 
   // Act: no thread can be made while RLIMIT_NPROC is below the threads this user already runs.
+  // The results are kept and asserted only after the limit is restored and spin_thread is joined,
+  // so that a failure neither leaves the limit lowered nor ends the binary with a joinable thread.
   rlimit original{};
-  ASSERT_EQ(getrlimit(RLIMIT_NPROC, &original), 0);
-  rlimit limited = original;
-  limited.rlim_cur = 1;
-  ASSERT_EQ(setrlimit(RLIMIT_NPROC, &limited), 0);
+  const bool got_limit = getrlimit(RLIMIT_NPROC, &original) == 0;
+  bool limited = false;
+  if (got_limit) {
+    rlimit lowered = original;
+    lowered.rlim_cur = 1;
+    limited = setrlimit(RLIMIT_NPROC, &lowered) == 0;
+  }
   start.set_value();
   std::this_thread::sleep_for(std::chrono::milliseconds(200));
   const bool fired_while_limited = fired;
-  ASSERT_EQ(setrlimit(RLIMIT_NPROC, &original), 0);
+  const bool restored = !limited || setrlimit(RLIMIT_NPROC, &original) == 0;
 
-  // Assert
-  EXPECT_FALSE(fired_while_limited) << "The child thread must not have been made";
-  const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(2);
-  while (!fired && std::chrono::steady_clock::now() < deadline) {
+  const auto fire_deadline = std::chrono::steady_clock::now() + std::chrono::seconds(2);
+  while (limited && restored && !fired && std::chrono::steady_clock::now() < fire_deadline) {
     std::this_thread::sleep_for(std::chrono::milliseconds(5));
   }
-  EXPECT_TRUE(fired) << "The group must be spawned again once threads can be made";
+  const bool fired_after_restore = fired;
 
   executor->cancel();
   spin_thread.join();
+
+  // Assert
+  ASSERT_TRUE(got_limit);
+  ASSERT_TRUE(limited);
+  ASSERT_TRUE(restored) << "RLIMIT_NPROC could not be restored";
+  EXPECT_FALSE(fired_while_limited) << "The child thread must not have been made";
+  EXPECT_TRUE(fired_after_restore) << "The group must be spawned again once threads can be made";
 }
