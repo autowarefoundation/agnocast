@@ -76,12 +76,11 @@ void SubscriptionBase::initialize(
 
   if (role == SubscriptionRole::Default) {
     if (!type_name.empty()) {
-      register_pubsub_bridge_by_type_name(
-        topic_name_, id_, type_name, BridgeDirection::ROS2_TO_AGNOCAST);
+      notify_bridge_of_pubsub();
     } else {
       RCLCPP_ERROR(
         logger,
-        "R2A bridge registration is skipped because the type_name is empty (topic: '%s'). "
+        "The R2A bridge does not use this subscription, as its type name is empty (topic: '%s'). "
         "Please make sure to specify the valid message type in normal use case.",
         topic_name_.c_str());
     }

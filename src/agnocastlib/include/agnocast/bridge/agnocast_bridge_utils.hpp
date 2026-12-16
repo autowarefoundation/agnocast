@@ -15,6 +15,7 @@
 #include <stdexcept>
 #include <string>
 #include <utility>
+#include <vector>
 
 namespace agnocast
 {
@@ -59,6 +60,13 @@ BridgeMode get_bridge_mode();
 // The type name an endpoint registers with the kmod: empty when it does not fit the kmod's buffer.
 std::string type_name_for_kmod(const std::string & topic_name, const std::string & type_name);
 std::string get_bridge_node_name(uint64_t self_ipc_ns_inode);
+// The endpoint whose QoS and type a bridge is made with: an Agnocast subscriber of the application
+// for R2A, an Agnocast publisher for A2R. Skipped are the bridges' own endpoints, the ones without
+// a type name (none was given, or it was too long for the kernel module), and `failed_ids`, the
+// ones that a bridge already failed to be created with. nullptr if none is left.
+const topic_endpoint_ret * find_bridge_source_endpoint(
+  const std::vector<topic_endpoint_ret> & endpoints, bool is_r2a,
+  const std::set<topic_local_id_t> & failed_ids);
 rclcpp::QoS get_subscriber_qos(const std::string & topic_name, topic_local_id_t subscriber_id);
 rclcpp::QoS get_publisher_qos(const std::string & topic_name, topic_local_id_t publisher_id);
 // Rebuild a QoS profile from the fields a daemon cross-NS request carries. The
@@ -90,10 +98,8 @@ void register_service_bridge(
 /// set of setters to build a valid message.
 class BridgeRegistrationMsgBuilder
 {
-  BridgeMsgPubSubPayload pubsub_{};
   BridgeMsgServicePayload service_{};
   BridgeDirection direction_{BridgeDirection::ROS2_TO_AGNOCAST};
-  bool is_service_{false};
   bool failed_;
   std::string reason_;
 
@@ -105,10 +111,6 @@ public:
   BridgeRegistrationMsgBuilder();
 
   BridgeRegistrationMsgBuilder & set_direction(BridgeDirection direction);
-  BridgeRegistrationMsgBuilder & set_is_service(bool is_service);
-  BridgeRegistrationMsgBuilder & set_message_type(const char * message_type);
-  BridgeRegistrationMsgBuilder & set_topic_name(const char * topic_name);
-  BridgeRegistrationMsgBuilder & set_pubsub_target_id(topic_local_id_t target_id);
   BridgeRegistrationMsgBuilder & set_service_type(const char * service_type);
   BridgeRegistrationMsgBuilder & set_service_name(const char * service_name);
   BridgeRegistrationMsgBuilder & set_shadow_node_identity(
