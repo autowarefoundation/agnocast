@@ -103,26 +103,26 @@ void CallbackIsolatedAgnocastExecutor::spin()
       // releases the group, which a later monitoring round spawns again.
       std::thread thread;
       try {
-        thread = std::thread([this, executor, callback_group_id = std::move(callback_group_id),
-                              &client_publisher, &client_publisher_mutex,
-                              completion = std::move(completion)]() mutable {
-          child_thread_owner = this;
-          RCPPUTILS_SCOPE_EXIT(completion.set_value(););
-          auto tid = static_cast<pid_t>(syscall(SYS_gettid));
+        thread =
+          std::thread([this, executor, callback_group_id, &client_publisher,
+                       &client_publisher_mutex, completion = std::move(completion)]() mutable {
+            child_thread_owner = this;
+            RCPPUTILS_SCOPE_EXIT(completion.set_value(););
+            auto tid = static_cast<pid_t>(syscall(SYS_gettid));
 
-          {
-            std::lock_guard<std::mutex> lock{client_publisher_mutex};
-            agnocast::publish_callback_group_info(client_publisher, tid, callback_group_id);
-          }
+            {
+              std::lock_guard<std::mutex> lock{client_publisher_mutex};
+              agnocast::publish_callback_group_info(client_publisher, tid, callback_group_id);
+            }
 
-          executor->spin();
-        });
+            executor->spin();
+          });
       } catch (const std::system_error & e) {
         ++spawn_failures;
         RCLCPP_ERROR_THROTTLE(
           logger, report_clock, 10000,
-          "Could not start a child thread for a callback group: %s (%zu failures so far)", e.what(),
-          spawn_failures);
+          "Could not start a child thread for callback group %s: %s (%zu failures so far)",
+          callback_group_id.c_str(), e.what(), spawn_failures);
         return;
       }
 
