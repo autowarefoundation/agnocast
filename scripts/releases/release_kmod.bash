@@ -31,8 +31,10 @@ if ! grep -q "dh-dkms" "${DSC_FILE}"; then
   exit 1
 fi
 
-# Upload to noble
-dput ppa:t4-system-software/agnocast ${CHANGES_FILE}
+if ! grep -qx "Distribution: resolute" "${CHANGES_FILE}"; then
+  echo "Error: ${CHANGES_FILE} must target resolute."
+  exit 1
+fi
 
-# Backport to jammy
-backportpackage -u ppa:t4-system-software/agnocast -d jammy ${DSC_FILE} -y -sa
+dput ppa:t4-system-software/agnocast "${CHANGES_FILE}"
+backportpackage -u ppa:t4-system-software/agnocast -d jammy -d noble "${DSC_FILE}" -y

@@ -72,9 +72,13 @@ Each script is a thin wrapper that runs `source install/setup.bash` followed by 
 
 Release automation for the `agnocast-heaphook` and `agnocast-kmod` Debian packages on `ppa:t4-system-software/agnocast`. Requires `debuild`, `dput`, `backportpackage`, and `DEBEMAIL`/`DEBFULLNAME` exported.
 
+For each new release, set the distribution to `resolute` in both new Debian changelog entries. Use the newest Ubuntu release for the original upload because backports have lower version numbers.
+
+Before you prepare the heaphook package, run `cargo vendor` in `agnocast_heaphook/`.
+
 | Script | Purpose |
 |---|---|
 | `releases/prepare_release_heaphook.bash` | Build a signed source package (`.dsc` / `.changes`) for `agnocast-heaphook` via `debuild -S -sa`. |
 | `releases/prepare_release_kmod.bash` | Build a signed source package for `agnocast-kmod` (DKMS). Verifies `dh-dkms` is recorded in the generated `.dsc`. |
-| `releases/release_heaphook.bash` | Upload the heaphook `.changes` to the PPA (noble) and backport to jammy via `backportpackage`. |
+| `releases/release_heaphook.bash` | Upload the heaphook `.changes` to the PPA for Resolute and backport to Jammy and Noble with `backportpackage`. |
 | `releases/release_kmod.bash` | Same flow for `agnocast-kmod`. Re-checks `dh-dkms` presence in the `.dsc` before upload. |
