@@ -959,6 +959,9 @@ void BridgeManager::start_a2r_receiver(const PartKey & key, A2RPart & part, uint
                 PublisherWriterTable::Entry{std::move(made), std::chrono::steady_clock::now()})
               .first->second.writer;
         }
+        // Never null: the table holds only what create_generic_publisher() returned, and that
+        // throws rather than returning null.
+        // cppcheck-suppress nullPointerRedundantCheck
         writer->publish(msg);
       };
     } else {
@@ -1022,7 +1025,9 @@ void BridgeManager::sync_pub_writers(
   const auto & [topic_name, group] = key;
   auto & table = *part.pub_writers;
   std::vector<topic_local_id_t> missing;
-  // Released after the lock: the receiver's thread takes it for each message.
+  // Released after the lock: the receiver's thread takes it for each message. Declared out here on
+  // purpose, so that the writers are destroyed only once the lock below is released.
+  // cppcheck-suppress variableScope
   std::vector<std::shared_ptr<rclcpp::GenericPublisher>> dropped;
   {
     std::lock_guard<std::mutex> lock(table.mtx);
