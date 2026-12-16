@@ -51,6 +51,21 @@ BridgeMode get_bridge_mode()
   return BridgeMode::On;
 }
 
+std::string type_name_for_kmod(const std::string & topic_name, const std::string & type_name)
+{
+  if (type_name.size() < TYPE_NAME_BUFFER_SIZE) {
+    return type_name;
+  }
+  if (get_bridge_mode() == BridgeMode::On) {
+    RCLCPP_WARN(
+      logger,
+      "The type name of '%s' is %zu characters, more than the bridge handles (%d): the topic is "
+      "not bridged to ROS 2.",
+      topic_name.c_str(), type_name.size(), TYPE_NAME_BUFFER_SIZE - 1);
+  }
+  return {};
+}
+
 std::string get_bridge_node_name(const uint64_t self_ipc_ns_inode)
 {
   std::string default_name =
