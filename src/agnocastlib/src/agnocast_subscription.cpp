@@ -80,7 +80,7 @@ void SubscriptionBase::initialize(
     } else {
       RCLCPP_ERROR(
         logger,
-        "R2A bridge registration is skipped because the type_name is empty (topic: '%s'). "
+        "The R2A bridge does not use this subscription, as its type name is empty (topic: '%s'). "
         "Please make sure to specify the valid message type in normal use case.",
         topic_name_.c_str());
     }

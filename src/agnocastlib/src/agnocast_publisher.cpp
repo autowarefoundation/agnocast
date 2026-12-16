@@ -173,7 +173,7 @@ void PublisherBase::init_base(
     } else {
       RCLCPP_ERROR(
         logger,
-        "A2R bridge registration is skipped because the type_name is empty (topic: '%s'). "
+        "The A2R bridge does not use this publisher, as its type name is empty (topic: '%s'). "
         "Please make sure to specify the valid message type in normal use case.",
         topic_name_.c_str());
     }
