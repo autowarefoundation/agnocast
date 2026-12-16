@@ -36,6 +36,16 @@ void cancel_and_join(std::thread & thread, const std::shared_future<void> & fini
   thread.join();
 }
 
+// Makes room for one more element, growing the capacity as push_back() would, so that the next
+// push_back() or emplace_back() does not allocate.
+template <typename T>
+void reserve_one_more(std::vector<T> & records)
+{
+  if (records.size() == records.capacity()) {
+    records.reserve(std::max<size_t>(1, records.capacity() * 2));
+  }
+}
+
 }  // namespace
 
 CallbackIsolatedAgnocastExecutor::CallbackIsolatedAgnocastExecutor(
@@ -100,24 +110,29 @@ void CallbackIsolatedAgnocastExecutor::spin()
 
       std::promise<void> completion;
       auto finished = completion.get_future().share();
-      // The thread first: if it cannot be made, nothing is recorded and the executor, dropped here,
+      // Room in every record first: once the thread runs, nothing below may throw, as a thread
+      // dropped unjoined ends the process.
+      reserve_one_more(child_callback_groups_);
+      reserve_one_more(weak_child_executors_);
+      reserve_one_more(child_finished_);
+      reserve_one_more(child_threads_);
+      // The thread next: if it cannot be made, nothing is recorded and the executor, dropped here,
       // releases the group, which a later monitoring round spawns again.
-      std::thread thread;
       try {
-        thread =
-          std::thread([this, executor, callback_group_id, &client_publisher,
-                       &client_publisher_mutex, completion = std::move(completion)]() mutable {
-            child_thread_owner = this;
-            RCPPUTILS_SCOPE_EXIT(completion.set_value(););
-            auto tid = static_cast<pid_t>(syscall(SYS_gettid));
+        child_threads_.emplace_back([this, executor, callback_group_id, &client_publisher,
+                                     &client_publisher_mutex,
+                                     completion = std::move(completion)]() mutable {
+          child_thread_owner = this;
+          RCPPUTILS_SCOPE_EXIT(completion.set_value(););
+          auto tid = static_cast<pid_t>(syscall(SYS_gettid));
 
-            {
-              std::lock_guard<std::mutex> lock{client_publisher_mutex};
-              agnocast::publish_callback_group_info(client_publisher, tid, callback_group_id);
-            }
+          {
+            std::lock_guard<std::mutex> lock{client_publisher_mutex};
+            agnocast::publish_callback_group_info(client_publisher, tid, callback_group_id);
+          }
 
-            executor->spin();
-          });
+          executor->spin();
+        });
       } catch (const std::system_error & e) {
         ++spawn_failures;
         RCLCPP_ERROR_THROTTLE(
@@ -130,7 +145,6 @@ void CallbackIsolatedAgnocastExecutor::spin()
       child_callback_groups_.push_back(group);
       weak_child_executors_.push_back(executor);
       child_finished_.push_back(std::move(finished));
-      child_threads_.push_back(std::move(thread));
     };
 
   // The groups are collected and spawned under child_resources_mutex_, which stop_callback_group()
