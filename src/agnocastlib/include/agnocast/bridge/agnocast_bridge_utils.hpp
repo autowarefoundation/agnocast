@@ -73,6 +73,10 @@ std::string get_bridge_node_name(uint64_t self_ipc_ns_inode);
 // for the kernel module).
 std::map<BridgeGroup, std::string> group_bridge_endpoints(
   const std::vector<topic_endpoint_ret> & endpoints);
+// The group's QoS as it is put in the CIE callback group IDs of its part, such as
+// "@Depth10@TransientLocal@Reliable", so that the parts of one topic and direction get different
+// IDs. An A2R group has no reliability.
+std::string bridge_group_label(const BridgeGroup & group);
 // Bridge manager only: the next bridge-internal subscription made on this thread is added to the
 // kernel module paused, so that nothing reaches it before the manager routes it to its group.
 void set_next_bridge_subscription_paused(bool paused);

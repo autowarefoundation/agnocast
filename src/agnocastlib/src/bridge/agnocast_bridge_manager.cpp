@@ -701,7 +701,7 @@ bool BridgeManager::create_pubsub_parts(
       part.topic_generation = topic_generation;
       const auto reader_group = part.reader_group;
       r2a_parts_.emplace(key, std::move(part));
-      set_bridge_direction(reader_group, true);
+      set_bridge_direction(reader_group, true, bridge_group_label(group));
       try {
         executor_->add_callback_group(reader_group, container_node_->get_node_base_interface());
       } catch (...) {
@@ -814,7 +814,7 @@ void BridgeManager::start_a2r_receiver(const PartKey & key, A2RPart & part)
       throw;
     }
     route_to_group(topic_name, receiver->get_id(), false, group);
-    set_bridge_direction(receiver_group, false);
+    set_bridge_direction(receiver_group, false, bridge_group_label(group));
     executor_->add_callback_group(receiver_group, container_node_->get_node_base_interface());
     part.receiver = receiver;
     part.receiver_group = receiver_group;

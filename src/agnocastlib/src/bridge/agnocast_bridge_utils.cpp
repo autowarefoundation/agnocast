@@ -84,6 +84,16 @@ std::map<BridgeGroup, std::string> group_bridge_endpoints(
   return groups;
 }
 
+std::string bridge_group_label(const BridgeGroup & group)
+{
+  std::string label = "@Depth" + std::to_string(group.qos_depth);
+  label += group.qos_is_transient_local ? "@TransientLocal" : "@Volatile";
+  if (group.is_r2a) {
+    label += group.qos_is_reliable ? "@Reliable" : "@BestEffort";
+  }
+  return label;
+}
+
 namespace
 {
 thread_local bool next_bridge_subscription_paused = false;

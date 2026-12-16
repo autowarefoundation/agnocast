@@ -97,3 +97,15 @@ TEST(GroupBridgeEndpointsTest, has_no_group_when_none_is_left)
   EXPECT_TRUE(agnocast::group_bridge_endpoints(endpoints).empty());
   EXPECT_TRUE(agnocast::group_bridge_endpoints({}).empty());
 }
+
+TEST(BridgeGroupLabelTest, tells_apart_the_groups_of_one_direction)
+{
+  EXPECT_EQ(
+    agnocast::bridge_group_label(BridgeGroup{true, 10, true, true}),
+    "@Depth10@TransientLocal@Reliable");
+  EXPECT_EQ(
+    agnocast::bridge_group_label(BridgeGroup{true, 1, false, false}),
+    "@Depth1@Volatile@BestEffort");
+  // An A2R group has no reliability.
+  EXPECT_EQ(agnocast::bridge_group_label(BridgeGroup{false, 5, false, false}), "@Depth5@Volatile");
+}
