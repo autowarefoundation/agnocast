@@ -481,8 +481,12 @@ void BridgeManager::sync_pubsub_bridges()
         }
       }
 
-      const auto failed = failed_parts_.find({topic.name, is_r2a});
-      if (failed != failed_parts_.end() && !retry_due(failed->second)) {
+      auto failed = failed_parts_.find({topic.name, is_r2a});
+      if (failed != failed_parts_.end() && failed->second.topic_generation != generation) {
+        failed_parts_.erase(failed);
+        failed = failed_parts_.end();
+      }
+      if (failed != failed_parts_.end() && !retry_due(failed->second.retry)) {
         continue;
       }
       if (create_pubsub_parts(topic.name, *source, generation, is_r2a)) {
@@ -641,10 +645,19 @@ bool BridgeManager::create_pubsub_parts(
   }
 
   if (!error.empty()) {
-    if (note_failure(failed_parts_[key], error)) {
+    auto & failed = failed_parts_[key];
+    failed.topic_generation = topic_generation;
+    if (note_failure(failed.retry, error)) {
       RCLCPP_WARN(
         logger_, "Failed to make the %s bridge of '%s' (type '%s'): %s", direction,
         topic_name.c_str(), message_type.c_str(), error.c_str());
+    }
+    if (give_up_if_too_long(failed.retry)) {
+      RCLCPP_WARN(
+        logger_,
+        "Gave up making the %s bridge of '%s' after %u failures; it is tried again when the topic "
+        "is made again.",
+        direction, topic_name.c_str(), failed.retry.failures);
     }
     return false;
   }
@@ -652,7 +665,7 @@ bool BridgeManager::create_pubsub_parts(
   if (failed != failed_parts_.end()) {
     RCLCPP_INFO(
       logger_, "Made the %s bridge of '%s' after %u failures", direction, topic_name.c_str(),
-      failed->second.failures);
+      failed->second.retry.failures);
     failed_parts_.erase(failed);
   }
   return true;
@@ -723,6 +736,13 @@ void BridgeManager::start_a2r_receiver(const std::string & topic_name, A2RPart &
         logger_, "Failed to make the A2R receiver of '%s' (type '%s'): %s", topic_name.c_str(),
         part.message_type.c_str(), error.c_str());
     }
+    if (give_up_if_too_long(part.receiver_retry)) {
+      RCLCPP_WARN(
+        logger_,
+        "Gave up making the A2R receiver of '%s' after %u failures; it is tried again when the "
+        "topic has a ROS 2 subscriber again after none, or is made again.",
+        topic_name.c_str(), part.receiver_retry.failures);
+    }
     return;
   }
   if (part.receiver_retry.failures > 0) {
@@ -746,13 +766,17 @@ void BridgeManager::stop_group(const rclcpp::CallbackGroup::SharedPtr & group)
 
 bool BridgeManager::retry_due(const RetryState & state)
 {
-  return state.failures == 0 || std::chrono::steady_clock::now() >= state.next_try;
+  return !state.gave_up &&
+         (state.failures == 0 || std::chrono::steady_clock::now() >= state.next_try);
 }
 
 bool BridgeManager::note_failure(RetryState & state, const std::string & error)
 {
   constexpr uint32_t MAX_SHIFT = 5;  // 1 s << 5 = 32 s, capped below.
   constexpr auto MAX_WAIT = std::chrono::seconds(30);
+  if (state.failures == 0) {
+    state.first_failure = std::chrono::steady_clock::now();
+  }
   state.failures++;
   const auto wait = std::min<std::chrono::seconds>(
     std::chrono::seconds(1U << std::min(state.failures - 1, MAX_SHIFT)), MAX_WAIT);
@@ -760,6 +784,19 @@ bool BridgeManager::note_failure(RetryState & state, const std::string & error)
   const bool warn = state.failures == 1 || error != state.error;
   state.error = error;
   return warn;
+}
+
+bool BridgeManager::give_up_if_too_long(RetryState & state)
+{
+  // 11 tries: the first, then after waits of 1, 2, 4, 8 and 16 s, then of 30 s.
+  constexpr auto PART_RETRY_PERIOD = std::chrono::minutes(3);
+  if (
+    state.gave_up || state.failures == 0 ||
+    std::chrono::steady_clock::now() - state.first_failure < PART_RETRY_PERIOD) {
+    return false;
+  }
+  state.gave_up = true;
+  return true;
 }
 
 }  // namespace agnocast
