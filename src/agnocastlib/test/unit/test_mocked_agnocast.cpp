@@ -20,6 +20,8 @@ size_t initialize_publisher_mock_last_qos_depth = 0;
 
 namespace agnocast
 {
+extern thread_local uint32_t borrowed_publisher_num;
+
 void release_subscriber_reference(const std::string &, const topic_local_id_t, const int64_t)
 {
   release_subscriber_reference_mock_called_count++;
@@ -56,6 +58,7 @@ class AgnocastPublisherTest : public ::testing::Test
 protected:
   void SetUp() override
   {
+    agnocast::borrowed_publisher_num = 0;
     rclcpp::init(0, nullptr);
     dummy_tn = "/dummy";
     pid = getpid();
@@ -66,7 +69,12 @@ protected:
     publish_core_mock_called_count = 0;
   }
 
-  void TearDown() override { rclcpp::shutdown(); }
+  void TearDown() override
+  {
+    EXPECT_EQ(agnocast_get_borrowed_publisher_num(), 0u);
+    agnocast::borrowed_publisher_num = 0;
+    rclcpp::shutdown();
+  }
 
   std::shared_ptr<rclcpp::Node> node;
   agnocast::Publisher<std_msgs::msg::Int32>::SharedPtr dummy_publisher;
@@ -205,6 +213,7 @@ class AgnocastTypeErasedPublisherTest : public ::testing::Test
 protected:
   void SetUp() override
   {
+    agnocast::borrowed_publisher_num = 0;
     rclcpp::init(0, nullptr);
     node = std::make_shared<rclcpp::Node>("dummy_node");
     dummy_publisher = std::make_shared<agnocast::TypeErasedPublisher>(
@@ -214,7 +223,12 @@ protected:
     publish_core_mock_called_count = 0;
   }
 
-  void TearDown() override { rclcpp::shutdown(); }
+  void TearDown() override
+  {
+    EXPECT_EQ(agnocast_get_borrowed_publisher_num(), 0u);
+    agnocast::borrowed_publisher_num = 0;
+    rclcpp::shutdown();
+  }
 
   std::shared_ptr<rclcpp::Node> node;
   std::shared_ptr<agnocast::TypeErasedPublisher> dummy_publisher;
@@ -512,6 +526,7 @@ class AgnocastInvalidationTest : public ::testing::Test
 protected:
   void SetUp() override
   {
+    agnocast::borrowed_publisher_num = 0;
     rclcpp::init(0, nullptr);
     dummy_tn = "/dummy";
     node = std::make_shared<rclcpp::Node>("dummy_node");
@@ -521,7 +536,12 @@ protected:
     publish_core_mock_called_count = 0;
   }
 
-  void TearDown() override { rclcpp::shutdown(); }
+  void TearDown() override
+  {
+    EXPECT_EQ(agnocast_get_borrowed_publisher_num(), 0u);
+    agnocast::borrowed_publisher_num = 0;
+    rclcpp::shutdown();
+  }
 
   std::shared_ptr<rclcpp::Node> node;
   agnocast::Publisher<std_msgs::msg::Int32>::SharedPtr dummy_publisher;
