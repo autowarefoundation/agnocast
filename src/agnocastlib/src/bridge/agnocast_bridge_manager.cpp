@@ -690,6 +690,11 @@ void BridgeManager::sync_ros2_side(const std::string & topic_name)
   if (a2r != a2r_parts_.end()) {
     auto & part = a2r->second;
     if (external_subscribers == 0) {
+      // TODO: The writer keeps its history when the receiver is dropped, so a transient-local ROS 2
+      // subscriber that comes later first gets those old messages, then the history of a
+      // transient-local Agnocast publisher again through the new receiver, some messages twice.
+      // To be fixed by pausing the receiver in the kernel module instead of dropping it, and by
+      // resuming it after the last message it passed on.
       stop_group(part.receiver_group);
       part.receiver_group.reset();
       part.receiver.reset();
