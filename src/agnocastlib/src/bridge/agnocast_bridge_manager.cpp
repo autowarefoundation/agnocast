@@ -426,6 +426,9 @@ namespace
 // create_service_request_topic_name() and create_service_response_topic_name()).
 constexpr const char * SERVICE_TOPIC_PREFIX = "/AGNOCAST_SRV_";
 constexpr int LIST_FAILURE_WARN_INTERVAL_MS = 10000;
+// The first sizes of the buffers below, grown on -ENOBUFS.
+constexpr size_t INITIAL_TOPIC_NUM = 256;
+constexpr size_t INITIAL_ENDPOINT_NUM = 16;
 
 struct ListedTopic
 {
@@ -438,8 +441,8 @@ struct ListedTopic
 // and fails as a whole past MAX_TOPIC_NUM topics, as it does for agnocast_ioctl_wrapper's list.
 std::vector<ListedTopic> list_agnocast_topics(bool & ok)
 {
-  static std::vector<char> names(static_cast<size_t>(256) * TOPIC_NAME_BUFFER_SIZE);
-  static std::vector<uint32_t> domains(256);
+  static std::vector<char> names(INITIAL_TOPIC_NUM * TOPIC_NAME_BUFFER_SIZE);
+  static std::vector<uint32_t> domains(INITIAL_TOPIC_NUM);
   ok = false;
   for (;;) {
     union ioctl_topic_list_args args = {};
@@ -450,7 +453,7 @@ std::vector<ListedTopic> list_agnocast_topics(bool & ok)
       std::vector<ListedTopic> topics;
       topics.reserve(args.ret_topic_num);
       for (uint32_t i = 0; i < args.ret_topic_num; i++) {
-        const char * name = names.data() + static_cast<size_t>(i) * TOPIC_NAME_BUFFER_SIZE;
+        const char * name = &names[static_cast<size_t>(i) * TOPIC_NAME_BUFFER_SIZE];
         topics.push_back({std::string(name, strnlen(name, TOPIC_NAME_BUFFER_SIZE)), domains[i]});
       }
       ok = true;
@@ -470,7 +473,7 @@ std::vector<topic_endpoint_ret> get_topic_endpoints(
   const std::string & topic_name, uint32_t domain_id, bool & ok, uint64_t & topic_generation)
 {
   constexpr size_t MAX_ENDPOINT_NUM = MAX_PUBLISHER_NUM + MAX_SUBSCRIBER_NUM;
-  static std::vector<topic_endpoint_ret> buffer(16);
+  static std::vector<topic_endpoint_ret> buffer(INITIAL_ENDPOINT_NUM);
   ok = false;
   for (;;) {
     union ioctl_topic_endpoints_args args = {};
