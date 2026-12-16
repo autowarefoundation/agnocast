@@ -66,9 +66,15 @@ void CallbackIsolatedAgnocastExecutor::spin()
   std::mutex client_publisher_mutex;
   auto client_publisher = agnocast::create_rclcpp_client_publisher();
 
+  // A child thread that cannot be made is retried every monitoring round, so its error is reported
+  // at most every 10 s, with the failures counted so far. spawn_child_executor runs only on this
+  // thread.
+  rclcpp::Clock report_clock{RCL_STEADY_TIME};
+  size_t spawn_failures = 0;
+
   // Note: spawn_child_executor must be called while holding child_resources_mutex_.
   auto spawn_child_executor =
-    [this, &client_publisher, &client_publisher_mutex](
+    [this, &client_publisher, &client_publisher_mutex, &report_clock, &spawn_failures](
       const rclcpp::CallbackGroup::SharedPtr & group,
       const rclcpp::node_interfaces::NodeBaseInterface::SharedPtr & node) {
       std::shared_ptr<rclcpp::Executor> executor;
@@ -112,24 +118,11 @@ void CallbackIsolatedAgnocastExecutor::spin()
           executor->spin();
         });
       } catch (const std::system_error & e) {
-        // Tried again every monitoring round until threads free up, so reported at most every 10 s.
-        // The state is shared by every executor in the process, so it has its own mutex.
-        static std::mutex report_mutex;
-        static std::chrono::steady_clock::time_point last_report{};
-        static size_t unreported = 0;
-        std::lock_guard<std::mutex> report_lock{report_mutex};
-        const auto now = std::chrono::steady_clock::now();
-        if (now - last_report >= std::chrono::seconds(10)) {
-          RCLCPP_ERROR(
-            logger,
-            "Could not start a child thread for a callback group: %s (%zu more since the last "
-            "report)",
-            e.what(), unreported);
-          last_report = now;
-          unreported = 0;
-        } else {
-          ++unreported;
-        }
+        ++spawn_failures;
+        RCLCPP_ERROR_THROTTLE(
+          logger, report_clock, 10000,
+          "Could not start a child thread for a callback group: %s (%zu failures so far)", e.what(),
+          spawn_failures);
         return;
       }
 
