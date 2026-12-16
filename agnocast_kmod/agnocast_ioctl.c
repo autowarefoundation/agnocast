@@ -2220,7 +2220,8 @@ unlock:
   return ret;
 }
 
-// Takes the namespace lock for write, as a route change does.
+// Takes the namespace lock for write, as a route change does. A publisher whose depth shrinks
+// releases the excess on its next publish, as any publisher over its depth does.
 int agnocast_ioctl_set_bridge_qos(
   const char * topic_name, const struct ipc_namespace * ipc_ns, const pid_t caller_pid,
   const struct ioctl_set_bridge_qos_args * qos_args)
@@ -2236,21 +2237,35 @@ int agnocast_ioctl_set_bridge_qos(
     goto unlock;
   }
 
-  struct subscriber_info * sub_info = find_subscriber_info(wrapper, qos_args->id);
-  if (!sub_info || !sub_info->is_bridge) {
-    ret = -EINVAL;
-    goto unlock;
+  if (qos_args->is_publisher) {
+    struct publisher_info * pub_info = find_publisher_info(wrapper, qos_args->id);
+    if (!pub_info || !pub_info->is_bridge) {
+      ret = -EINVAL;
+      goto unlock;
+    }
+    if (pub_info->pid != caller_pid) {
+      ret = -EPERM;
+      goto unlock;
+    }
+    pub_info->qos_depth = qos_args->qos_depth;
+    pub_info->qos_is_transient_local = qos_args->qos_is_transient_local;
+  } else {
+    struct subscriber_info * sub_info = find_subscriber_info(wrapper, qos_args->id);
+    if (!sub_info || !sub_info->is_bridge) {
+      ret = -EINVAL;
+      goto unlock;
+    }
+    if (sub_info->pid != caller_pid) {
+      ret = -EPERM;
+      goto unlock;
+    }
+    // A subscriber's durability stays: where it starts receiving was set when it was added.
+    if (qos_args->qos_is_transient_local != sub_info->qos_is_transient_local) {
+      ret = -EINVAL;
+      goto unlock;
+    }
+    sub_info->qos_depth = qos_args->qos_depth;
   }
-  if (sub_info->pid != caller_pid) {
-    ret = -EPERM;
-    goto unlock;
-  }
-  // A subscriber's durability stays: where it starts receiving was set when it was added.
-  if (qos_args->qos_is_transient_local != sub_info->qos_is_transient_local) {
-    ret = -EINVAL;
-    goto unlock;
-  }
-  sub_info->qos_depth = qos_args->qos_depth;
 
 unlock:
   agnocast_ns_write_unlock(ns);

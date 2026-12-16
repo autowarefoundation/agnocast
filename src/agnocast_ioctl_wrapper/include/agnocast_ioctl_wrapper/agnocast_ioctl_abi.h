@@ -56,7 +56,8 @@ namespace agnocast
 #define VERSION_BUFFER_LEN 32       // Maximum size of version number represented as a string
 #define MAX_TOPIC_NUM 16384         // Max topics returned by GET_TOPIC_LIST and GET_NODE_*_TOPICS
 // The largest depth SET_BRIDGE_QOS takes. The bridge multiplies a group's depth by its publisher
-// count; the cap keeps the kmod's depth arithmetic (qos_depth * 2) from overflowing.
+// count, and sums the depths of a service's clients; the cap keeps the kmod's depth arithmetic
+// (qos_depth * 2) from overflowing.
 #define BRIDGE_QOS_DEPTH_MAX 65535
 
 typedef int32_t topic_local_id_t;
@@ -467,14 +468,15 @@ struct ioctl_set_bridge_route_args
   uint32_t qos_depth;
 };
 
-// Bridge only: the caller must have made the subscriber (-EPERM otherwise). Changes a bridge
-// subscriber's depth in place, so that following the ROS 2 side never needs the subscriber to be
-// recreated. Its durability cannot change: qos_is_transient_local must be the one it was added
-// with.
+// Bridge only: the caller must have made the endpoint (-EPERM otherwise). Changes a bridge
+// endpoint's depth in place, so that following the other side never needs the endpoint to be
+// recreated. A subscriber's durability cannot change: qos_is_transient_local must be the one it was
+// added with.
 struct ioctl_set_bridge_qos_args
 {
   struct name_info topic_name;
   topic_local_id_t id;
+  bool is_publisher;
   bool qos_is_transient_local;
   uint32_t qos_depth;
 };
