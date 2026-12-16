@@ -498,7 +498,7 @@ RequestTopicView view_request_topic(const std::string & service_name)
     }
     view.servers++;
     server_depth = std::max(server_depth, ep.qos_depth);
-    server_reliable |= ep.qos_is_reliable;
+    server_reliable = server_reliable || ep.qos_is_reliable;
   }
   if (view.servers > 0) {
     view.server_qos = rclcpp::QoS(std::max<uint32_t>(server_depth, 1))
@@ -888,11 +888,11 @@ void BridgeManager::show_service(const BridgeMsgServicePayload & payload)
       part.shadow_node_identity = {
         static_cast<const char *>(payload.shadow_node_namespace),
         static_cast<const char *>(payload.shadow_node_name)};
-      std::string error;
+      std::string shadow_error;
       part.shadow_node =
-        ServiceBridgeItem::find_or_create_shadow_node(part.shadow_node_identity, error);
+        ServiceBridgeItem::find_or_create_shadow_node(part.shadow_node_identity, shadow_error);
       if (part.shadow_node == nullptr) {
-        throw std::runtime_error(error);
+        throw std::runtime_error(shadow_error);
       }
     }
     // The Agnocast service may already be gone: the bridge is then dropped on the next sync.
