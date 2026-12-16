@@ -450,6 +450,10 @@ rclcpp::QoS group_ros2_qos(const BridgeGroup & group)
     qos.best_effort();
   }
   if (group.qos_is_transient_local) {
+    // TODO(kobayu858): An A2R group has one writer for all its Agnocast publishers, so a
+    // transient-local ROS 2 subscriber that comes later gets at most the group's depth of past
+    // messages in total, not that many per publisher as in ROS 2. To be fixed by making one writer
+    // per Agnocast publisher for a transient-local group.
     qos.transient_local();
   }
   return qos;
