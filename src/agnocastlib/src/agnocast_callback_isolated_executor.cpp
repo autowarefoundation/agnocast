@@ -66,8 +66,9 @@ void CallbackIsolatedAgnocastExecutor::spin()
   std::mutex client_publisher_mutex;
   auto client_publisher = agnocast::create_rclcpp_client_publisher();
 
-  // A child thread that cannot be made is retried every monitoring round, so its error is reported
-  // at most every 10 s, with the failures counted so far. spawn_child_executor runs only on this
+  // A child thread that cannot be made is retried every monitoring round, for availability: one
+  // group waits for a thread instead of spin() ending for every group. Its error is reported at
+  // most every 10 s, with the failures counted so far. spawn_child_executor runs only on this
   // thread.
   rclcpp::Clock report_clock{RCL_STEADY_TIME};
   size_t spawn_failures = 0;
