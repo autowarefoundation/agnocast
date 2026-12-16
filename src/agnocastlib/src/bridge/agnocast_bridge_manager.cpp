@@ -22,6 +22,7 @@
 #include <cstddef>
 #include <cstring>
 #include <deque>
+#include <functional>
 #include <iterator>
 #include <mutex>
 #include <set>
@@ -510,6 +511,91 @@ RequestTopicView view_request_topic(const std::string & service_name)
   return view;
 }
 
+// Routes a bridge endpoint to the Agnocast endpoints of its group, and pauses or resumes a
+// receiver. An endpoint that is not routed would carry the whole topic: a bridge publisher would
+// reach every group's subscribers, and a receiver made paused would stay so.
+void route_to_group(
+  const std::string & topic_name, topic_local_id_t id, bool is_publisher, const BridgeGroup & group,
+  bool paused = false)
+{
+  struct ioctl_set_bridge_route_args args = {};
+  args.topic_name = {topic_name.c_str(), topic_name.size()};
+  args.id = id;
+  args.is_publisher = is_publisher;
+  args.paused = paused;
+  args.by_qos = true;
+  args.qos_is_transient_local = group.qos_is_transient_local;
+  args.qos_is_reliable = group.qos_is_reliable;
+  args.qos_depth = group.qos_depth;
+  if (ioctl(agnocast_fd, AGNOCAST_SET_BRIDGE_ROUTE_CMD, &args) < 0) {
+    throw std::runtime_error(
+      std::string("AGNOCAST_SET_BRIDGE_ROUTE_CMD failed: ") + strerror(errno));
+  }
+}
+
+// Changes the depth of a bridge subscriber in the kernel module, in place: a new subscriber would
+// take a new topic-local id. Returns the error, or an empty string.
+std::string set_bridge_depth(
+  const std::string & topic_name, topic_local_id_t id, uint32_t depth, bool transient_local)
+{
+  struct ioctl_set_bridge_qos_args args = {};
+  args.topic_name = {topic_name.c_str(), topic_name.size()};
+  args.id = id;
+  args.qos_is_transient_local = transient_local;
+  args.qos_depth = depth;
+  if (ioctl(agnocast_fd, AGNOCAST_SET_BRIDGE_QOS_CMD, &args) < 0) {
+    return strerror(errno);
+  }
+  return "";
+}
+
+// A depth the kernel module takes for a bridge endpoint: at least 1, at most BRIDGE_QOS_DEPTH_MAX.
+uint32_t bridge_depth(uint64_t depth)
+{
+  return static_cast<uint32_t>(std::clamp<uint64_t>(depth, 1, BRIDGE_QOS_DEPTH_MAX));
+}
+
+// The QoS of the ROS 2 endpoint of a group's part: the group's QoS. DDS has no depth 0.
+rclcpp::QoS group_ros2_qos(const BridgeGroup & group)
+{
+  rclcpp::QoS qos{rclcpp::KeepLast(std::max<uint32_t>(group.qos_depth, 1))};
+  // An A2R writer is reliable, so that both reliable and best-effort ROS 2 subscribers match it.
+  if (!group.is_r2a || group.qos_is_reliable) {
+    qos.reliable();
+  } else {
+    qos.best_effort();
+  }
+  if (group.qos_is_transient_local) {
+    // A transient-local A2R group has one writer per Agnocast publisher (see
+    // PublisherWriterTable), each keeping that publisher's history.
+    qos.transient_local();
+  }
+  return qos;
+}
+
+// The QoS of the Agnocast endpoint of a group's part, which has no reliability.
+rclcpp::QoS group_agnocast_qos(const BridgeGroup & group)
+{
+  rclcpp::QoS qos{rclcpp::KeepLast(std::max<uint32_t>(group.qos_depth, 1))};
+  if (group.qos_is_transient_local) {
+    qos.transient_local();
+  }
+  return qos;
+}
+
+// The callback of an R2A reader. Humble takes only a callback of
+// std::shared_ptr<SerializedMessage>, and Jazzy deep-copies the message for one, but not for a
+// callback of a const reference.
+template <typename Relay>
+auto r2a_reader_callback(Relay relay)
+{
+#if RCLCPP_VERSION_MAJOR >= 28
+  return [relay](const rclcpp::SerializedMessage & msg) { relay(msg); };
+#else
+  return [relay](const std::shared_ptr<rclcpp::SerializedMessage> & msg) { relay(*msg); };
+#endif
+}
+
 }  // namespace
 
 void BridgeManager::sync_pubsub_bridges()
@@ -524,9 +610,26 @@ void BridgeManager::sync_pubsub_bridges()
   }
 
   const uint32_t own_domain = get_ros_domain_id();
-  // By topic and direction (true for R2A), the parts that are to stay.
-  std::set<std::pair<std::string, bool>> wanted;
+  // The parts that are to stay.
+  std::set<PartKey> wanted;
   std::set<std::string> new_topics;
+  const auto keep_parts_of = [this, &wanted](const std::string & topic_name) {
+    for (const auto & entry : r2a_parts_) {
+      if (entry.first.first == topic_name) {
+        wanted.insert(entry.first);
+      }
+    }
+    for (const auto & entry : a2r_parts_) {
+      if (entry.first.first == topic_name) {
+        wanted.insert(entry.first);
+      }
+    }
+    for (const auto & entry : failed_parts_) {
+      if (entry.first.first == topic_name) {
+        wanted.insert(entry.first);
+      }
+    }
+  };
   for (const auto & topic : topics) {
     // The topics of the Agnocast services carry their requests and responses within Agnocast; the
     // service bridges handle them.
@@ -536,36 +639,51 @@ void BridgeManager::sync_pubsub_bridges()
 
     bool ok = false;
     uint64_t generation = 0;
+    const auto listed_at = std::chrono::steady_clock::now();
     const auto endpoints = get_topic_endpoints(topic.name, own_domain, ok, generation);
     if (!ok) {
       RCLCPP_WARN_THROTTLE(
         logger_, *clock_, LIST_FAILURE_WARN_INTERVAL_MS, "Failed to list the endpoints of '%s': %s",
         topic.name.c_str(), strerror(errno));
       // The parts are kept until the endpoints can be read again.
-      wanted.emplace(topic.name, true);
-      wanted.emplace(topic.name, false);
+      keep_parts_of(topic.name);
       continue;
     }
 
-    for (const bool is_r2a : {true, false}) {
-      const topic_endpoint_ret * source = find_bridge_source_endpoint(endpoints, is_r2a);
-      if (source == nullptr) {
+    for (const auto & [group, message_type] : group_bridge_endpoints(endpoints)) {
+      const PartKey key{topic.name, group};
+
+      // The group came back with another type within one sync. Its generation is the same, since
+      // the parts' own endpoints keep the topic: left out, its parts are dropped below and made
+      // again with the new type next sync.
+      const std::string * made_type = nullptr;
+      if (group.is_r2a) {
+        const auto it = r2a_parts_.find(key);
+        made_type = it != r2a_parts_.end() ? &it->second.message_type : nullptr;
+      } else {
+        const auto it = a2r_parts_.find(key);
+        made_type = it != a2r_parts_.end() ? &it->second.message_type : nullptr;
+      }
+      if (made_type != nullptr && *made_type != message_type) {
+        RCLCPP_INFO(
+          logger_, "'%s' is now %s (was %s); making its %s bridge again", topic.name.c_str(),
+          message_type.c_str(), made_type->c_str(), group.is_r2a ? "R2A" : "A2R");
         continue;
       }
-      wanted.emplace(topic.name, is_r2a);
+      wanted.insert(key);
 
       // Parts made for an earlier generation of the topic are made again.
-      if (is_r2a) {
-        const auto it = r2a_parts_.find(topic.name);
+      if (group.is_r2a) {
+        const auto it = r2a_parts_.find(key);
         if (it != r2a_parts_.end()) {
           if (it->second.topic_generation == generation) {
             continue;
           }
-          stop_group(it->second.bridge.callback_group);
+          stop_group(it->second.reader_group);
           r2a_parts_.erase(it);
         }
       } else {
-        const auto it = a2r_parts_.find(topic.name);
+        const auto it = a2r_parts_.find(key);
         if (it != a2r_parts_.end()) {
           if (it->second.topic_generation == generation) {
             continue;
@@ -575,7 +693,7 @@ void BridgeManager::sync_pubsub_bridges()
         }
       }
 
-      auto failed = failed_parts_.find({topic.name, is_r2a});
+      auto failed = failed_parts_.find(key);
       if (failed != failed_parts_.end() && failed->second.topic_generation != generation) {
         failed_parts_.erase(failed);
         failed = failed_parts_.end();
@@ -583,22 +701,40 @@ void BridgeManager::sync_pubsub_bridges()
       if (failed != failed_parts_.end() && !retry_due(failed->second.retry)) {
         continue;
       }
-      if (create_pubsub_parts(topic.name, *source, generation, is_r2a)) {
+      if (create_pubsub_parts(key, message_type, generation)) {
         new_topics.insert(topic.name);
       }
+    }
+
+    // The writers of the topic's transient-local A2R groups follow the groups' publishers.
+    for (auto it = a2r_parts_.lower_bound({topic.name, BridgeGroup{}});
+         it != a2r_parts_.end() && it->first.first == topic.name; ++it) {
+      if (!it->second.pub_writers || wanted.count(it->first) == 0) {
+        continue;
+      }
+      std::set<topic_local_id_t> publisher_ids;
+      for (const auto & ep : endpoints) {
+        if (
+          ep.is_publisher && !ep.is_bridge && !(bridge_group_of(ep) < it->first.second) &&
+          !(it->first.second < bridge_group_of(ep))) {
+          publisher_ids.insert(ep.id);
+        }
+      }
+      it->second.publisher_num = publisher_ids.size();
+      sync_pub_writers(it->first, it->second, publisher_ids, listed_at);
     }
   }
 
   for (auto it = r2a_parts_.begin(); it != r2a_parts_.end();) {
-    if (wanted.count({it->first, true}) > 0) {
+    if (wanted.count(it->first) > 0) {
       ++it;
       continue;
     }
-    stop_group(it->second.bridge.callback_group);
+    stop_group(it->second.reader_group);
     it = r2a_parts_.erase(it);
   }
   for (auto it = a2r_parts_.begin(); it != a2r_parts_.end();) {
-    if (wanted.count({it->first, false}) > 0) {
+    if (wanted.count(it->first) > 0) {
       ++it;
       continue;
     }
@@ -618,19 +754,23 @@ void BridgeManager::sync_pubsub_bridges()
     last_full_ros2_sync_ = now;
   }
   std::set<std::string> bridged_topics;
+  // Topics with an A2R receiver to try again.
+  std::set<std::string> receiver_retries;
   for (const auto & entry : r2a_parts_) {
-    bridged_topics.insert(entry.first);
+    bridged_topics.insert(entry.first.first);
   }
   for (const auto & entry : a2r_parts_) {
-    bridged_topics.insert(entry.first);
+    bridged_topics.insert(entry.first.first);
+    const auto & retry = entry.second.receiver_retry;
+    if (retry.failures > 0 && retry_due(retry)) {
+      receiver_retries.insert(entry.first.first);
+    }
   }
   for (const auto & topic_name : bridged_topics) {
     const auto failed = failed_ros2_syncs_.find(topic_name);
-    const auto a2r = a2r_parts_.find(topic_name);
     const bool due = full_sync || new_topics.count(topic_name) > 0 ||
                      (failed != failed_ros2_syncs_.end() && retry_due(failed->second)) ||
-                     (a2r != a2r_parts_.end() && a2r->second.receiver_retry.failures > 0 &&
-                      retry_due(a2r->second.receiver_retry));
+                     receiver_retries.count(topic_name) > 0;
     if (!due) {
       continue;
     }
@@ -686,51 +826,56 @@ void BridgeManager::check_and_request_shutdown()
 }
 
 bool BridgeManager::create_pubsub_parts(
-  const std::string & topic_name, const topic_endpoint_ret & source, uint64_t topic_generation,
-  bool is_r2a)
+  const PartKey & key, const std::string & message_type, uint64_t topic_generation)
 {
-  const std::string message_type(
-    static_cast<const char *>(source.type_name),
-    strnlen(static_cast<const char *>(source.type_name), sizeof(source.type_name)));
-  const auto durability = source.qos_is_transient_local ? rclcpp::DurabilityPolicy::TransientLocal
-                                                        : rclcpp::DurabilityPolicy::Volatile;
-  const std::pair<std::string, bool> key{topic_name, is_r2a};
-  const char * direction = is_r2a ? "R2A" : "A2R";
+  const auto & [topic_name, group] = key;
+  const char * direction = group.is_r2a ? "R2A" : "A2R";
 
   std::string error;
   try {
-    if (is_r2a) {
-      const auto qos = rclcpp::QoS(source.qos_depth)
-                         .durability(durability)
-                         .reliability(
-                           source.qos_is_reliable ? rclcpp::ReliabilityPolicy::Reliable
-                                                  : rclcpp::ReliabilityPolicy::BestEffort);
+    if (group.is_r2a) {
+      // The sender first, routed to the group before the reader exists, so that nothing it passes
+      // on reaches another group.
       R2APart part;
-      part.bridge =
-        loader_->create_r2a_pubsub_bridge(container_node_, topic_name, message_type, qos);
+      part.message_type = message_type;
+      part.sender = std::make_shared<agnocast::GenericPublisher>(
+        container_node_.get(), topic_name, message_type, group_agnocast_qos(group),
+        agnocast::PublisherOptions{}, agnocast::PublisherRole::BridgeInternal);
+      route_to_group(topic_name, part.sender->get_id(), true, group);
+      // auto_add=false: the group is added to the executor below, after the reader is made, so that
+      // it is never classified before its subscription exists.
+      part.reader_group =
+        container_node_->create_callback_group(rclcpp::CallbackGroupType::MutuallyExclusive, false);
+      rclcpp::SubscriptionOptions options;
+      options.ignore_local_publications = true;
+      options.callback_group = part.reader_group;
+      part.reader = container_node_->create_generic_subscription(
+        topic_name, message_type, group_ros2_qos(group),
+        r2a_reader_callback(
+          [sender = part.sender](const rclcpp::SerializedMessage & msg) { sender->publish(msg); }),
+        options);
       part.topic_generation = topic_generation;
-      if (!part.bridge.entity_handle) {
-        throw std::runtime_error("the bridge plugin made no subscription");
-      }
-      const auto group = part.bridge.callback_group;
-      r2a_parts_.emplace(topic_name, std::move(part));
-      if (group) {
-        set_bridge_direction(group, true);
-        try {
-          executor_->add_callback_group(group, container_node_->get_node_base_interface());
-        } catch (...) {
-          r2a_parts_.erase(topic_name);
-          throw;
-        }
+      const auto reader_group = part.reader_group;
+      r2a_parts_.emplace(key, std::move(part));
+      set_bridge_direction(reader_group, true, bridge_group_label(group));
+      try {
+        executor_->add_callback_group(reader_group, container_node_->get_node_base_interface());
+      } catch (...) {
+        r2a_parts_.erase(key);
+        throw;
       }
     } else {
       A2RPart part;
       part.message_type = message_type;
-      part.receiver_qos = rclcpp::QoS(source.qos_depth).durability(durability);
       part.topic_generation = topic_generation;
-      part.writer = container_node_->create_generic_publisher(
-        topic_name, message_type, rclcpp::QoS(DEFAULT_QOS_DEPTH).reliable().transient_local());
-      a2r_parts_.emplace(topic_name, std::move(part));
+      if (group.qos_is_transient_local) {
+        // The writers are made by sync_pub_writers(), one per Agnocast publisher.
+        part.pub_writers = std::make_shared<PublisherWriterTable>();
+      } else {
+        part.writer = container_node_->create_generic_publisher(
+          topic_name, message_type, group_ros2_qos(group));
+      }
+      a2r_parts_.emplace(key, std::move(part));
     }
   } catch (const std::exception & e) {
     error = e.what();
@@ -743,23 +888,23 @@ bool BridgeManager::create_pubsub_parts(
     failed.topic_generation = topic_generation;
     if (note_failure(failed.retry, error)) {
       RCLCPP_WARN(
-        logger_, "Failed to make the %s bridge of '%s' (type '%s'): %s", direction,
-        topic_name.c_str(), message_type.c_str(), error.c_str());
+        logger_, "Failed to make the %s bridge of '%s' (type '%s', depth %u group): %s", direction,
+        topic_name.c_str(), message_type.c_str(), group.qos_depth, error.c_str());
     }
     if (give_up_if_too_long(failed.retry)) {
       RCLCPP_WARN(
         logger_,
-        "Gave up making the %s bridge of '%s' after %u failures; it is tried again when the topic "
-        "is made again.",
-        direction, topic_name.c_str(), failed.retry.failures);
+        "Gave up making the %s bridge of '%s' (depth %u group) after %u failures; it is tried "
+        "again when the topic is made again.",
+        direction, topic_name.c_str(), group.qos_depth, failed.retry.failures);
     }
     return false;
   }
   const auto failed = failed_parts_.find(key);
   if (failed != failed_parts_.end()) {
     RCLCPP_INFO(
-      logger_, "Made the %s bridge of '%s' after %u failures", direction, topic_name.c_str(),
-      failed->second.retry.failures);
+      logger_, "Made the %s bridge of '%s' (depth %u group) after %u failures", direction,
+      topic_name.c_str(), group.qos_depth, failed->second.retry.failures);
     failed_parts_.erase(failed);
   }
   return true;
@@ -773,56 +918,166 @@ void BridgeManager::sync_ros2_side(const std::string & topic_name)
   const auto is_external = [&self_name, &self_ns](const rclcpp::TopicEndpointInfo & info) {
     return info.node_name() != self_name || info.node_namespace() != self_ns;
   };
-  const auto subscribers = container_node_->get_subscriptions_info_by_topic(topic_name);
-  const auto publishers = container_node_->get_publishers_info_by_topic(topic_name);
-  const auto external_subscribers =
-    static_cast<uint32_t>(std::count_if(subscribers.begin(), subscribers.end(), is_external));
-  const auto external_publishers =
-    static_cast<uint32_t>(std::count_if(publishers.begin(), publishers.end(), is_external));
+  uint32_t external_subscribers = 0;
+  uint64_t deepest_subscriber = 0;
+  for (const auto & info : container_node_->get_subscriptions_info_by_topic(topic_name)) {
+    if (is_external(info)) {
+      external_subscribers++;
+      deepest_subscriber = std::max<uint64_t>(deepest_subscriber, info.qos_profile().depth());
+    }
+  }
+  uint32_t external_publishers = 0;
+  for (const auto & info : container_node_->get_publishers_info_by_topic(topic_name)) {
+    if (is_external(info)) {
+      external_publishers++;
+    }
+  }
+  // R2A: the sender keeps the group's depth, never more. The kernel module hands it only to the
+  // group's Agnocast subscribers, each of the group's depth, and hands a subscriber at most its own
+  // depth of messages: what a deeper sender kept could reach no one.
+  std::string error;
 
-  const auto a2r = a2r_parts_.find(topic_name);
-  if (a2r != a2r_parts_.end()) {
-    auto & part = a2r->second;
+  for (auto & [key, part] : a2r_parts_) {
+    if (key.first != topic_name) {
+      continue;
+    }
+    // A2R: the receiver takes as many messages as the deepest ROS 2 subscriber keeps, when it
+    // starts (the latest, if transient-local) and between two wake-ups, and never fewer than the
+    // group keeps. A transient-local receiver takes the group's depth of every publisher, newest
+    // first across them all: otherwise a shallow ROS 2 subscriber that comes first would let it
+    // skip the older publishers' history for good, and the per-publisher writers could not hand
+    // it to a deeper one that comes later.
+    uint64_t wanted_depth = std::max<uint64_t>(deepest_subscriber, key.second.qos_depth);
+    if (part.pub_writers) {
+      wanted_depth = std::max<uint64_t>(
+        wanted_depth,
+        static_cast<uint64_t>(key.second.qos_depth) * std::max<size_t>(part.publisher_num, 1));
+    }
+    const uint32_t depth = bridge_depth(wanted_depth);
     if (external_subscribers == 0) {
-      // TODO(kobayu858): The writer keeps its history when the receiver is dropped, so a
-      // transient-local ROS 2 subscriber that comes later first gets those old messages, then the
-      // history of a transient-local Agnocast publisher again through the new receiver, some
-      // messages twice. To be fixed by pausing the receiver in the kernel module instead of
-      // dropping it, and by resuming it after the last message it passed on.
-      stop_group(part.receiver_group);
-      part.receiver_group.reset();
-      part.receiver.reset();
-      part.receiver_retry = RetryState{};
-    } else if (!part.receiver && retry_due(part.receiver_retry)) {
-      start_a2r_receiver(topic_name, part);
+      // Paused rather than dropped: a new receiver would take a new topic-local id, which the
+      // kernel module does not reuse, and would take the latest messages of a transient-local
+      // publisher again, which the writer's history already holds. A transient-local receiver,
+      // resumed, takes what came while it was paused and nothing it took already.
+      if (part.receiver && !part.receiver_paused) {
+        try {
+          route_to_group(topic_name, part.receiver->get_id(), false, key.second, true);
+          part.receiver_paused = true;
+        } catch (const std::exception & e) {
+          error = std::string("could not pause the A2R receiver: ") + e.what();
+        }
+      }
+      if (!part.receiver) {
+        part.receiver_retry = RetryState{};
+      }
+      continue;
+    }
+    if (!part.receiver) {
+      if (retry_due(part.receiver_retry)) {
+        start_a2r_receiver(key, part, depth);
+      }
+      continue;
+    }
+    // Raised before the resume, which hands out what came while paused.
+    if (depth > part.receiver_depth) {
+      const std::string raise_error = set_bridge_depth(
+        topic_name, part.receiver->get_id(), depth, key.second.qos_is_transient_local);
+      if (raise_error.empty()) {
+        part.receiver_depth = depth;
+      } else {
+        error = "could not raise the depth of the A2R receiver (depth " +
+                std::to_string(key.second.qos_depth) + " group) to " + std::to_string(depth) +
+                ": " + raise_error;
+      }
+    }
+    if (part.receiver_paused) {
+      try {
+        route_to_group(topic_name, part.receiver->get_id(), false, key.second, false);
+        part.receiver_paused = false;
+      } catch (const std::exception & e) {
+        error = std::string("could not resume the A2R receiver: ") + e.what();
+      }
     }
   }
 
   write_ros2_nums(topic_name, external_subscribers, external_publishers);
+  // Tried again with the topic's next ROS 2 sync.
+  if (!error.empty()) {
+    throw std::runtime_error(error);
+  }
 }
 
-void BridgeManager::start_a2r_receiver(const std::string & topic_name, A2RPart & part)
+void BridgeManager::start_a2r_receiver(const PartKey & key, A2RPart & part, uint32_t depth)
 {
+  const auto & [topic_name, group] = key;
   std::string error;
   try {
-    // auto_add=false: the group is added to the executor below, after the subscription is made, so
-    // that it is never classified before its subscription exists.
-    auto group =
+    // auto_add=false: the group is added to the executor below, after the subscription is made and
+    // routed, so that it is never classified before its subscription exists.
+    auto receiver_group =
       container_node_->create_callback_group(rclcpp::CallbackGroupType::MutuallyExclusive, false);
     agnocast::SubscriptionOptions options;
     options.ignore_local_publications = true;
-    options.callback_group = group;
-    auto writer = part.writer;
-    auto receiver = std::make_shared<agnocast::GenericSubscription>(
-      container_node_.get(), topic_name, part.message_type, part.receiver_qos,
-      [writer](const rclcpp::SerializedMessage & serialized_msg) {
-        writer->publish(serialized_msg);
-      },
-      options, agnocast::SubscriptionRole::BridgeInternal);
-    set_bridge_direction(group, false);
-    executor_->add_callback_group(group, container_node_->get_node_base_interface());
+    options.callback_group = receiver_group;
+    std::function<void(const rclcpp::SerializedMessage &)> relay;
+    if (part.pub_writers) {
+      relay = [table = part.pub_writers, node = container_node_, topic = topic_name,
+               message_type = part.message_type,
+               writer_qos = group_ros2_qos(group)](const rclcpp::SerializedMessage & msg) {
+        const topic_local_id_t publisher_id = agnocast::get_receiving_publisher_id();
+        std::shared_ptr<rclcpp::GenericPublisher> writer;
+        {
+          std::lock_guard<std::mutex> lock(table->mtx);
+          const auto it = table->entries.find(publisher_id);
+          if (it != table->entries.end()) {
+            writer = it->second.writer;
+          }
+        }
+        if (!writer) {
+          // A publisher the manager has not synced yet. Its first messages are often its only
+          // ones, so the writer is made here rather than the message dropped. Made outside the
+          // lock, which the sync takes; one the sync made meanwhile is used instead.
+          std::shared_ptr<rclcpp::GenericPublisher> made;
+          try {
+            made = node->create_generic_publisher(topic, message_type, writer_qos);
+          } catch (const std::exception &) {
+            return;
+          }
+          std::lock_guard<std::mutex> lock(table->mtx);
+          writer =
+            table->entries
+              .try_emplace(
+                publisher_id,
+                PublisherWriterTable::Entry{std::move(made), std::chrono::steady_clock::now()})
+              .first->second.writer;
+        }
+        writer->publish(msg);
+      };
+    } else {
+      relay = [writer = part.writer](const rclcpp::SerializedMessage & msg) {
+        writer->publish(msg);
+      };
+    }
+    // Made paused, so that nothing reaches it before it is routed to the group below.
+    set_next_bridge_subscription_paused(true);
+    std::shared_ptr<agnocast::GenericSubscription> receiver;
+    rclcpp::QoS qos = group_agnocast_qos(group);
+    qos.keep_last(depth);
+    try {
+      receiver = std::make_shared<agnocast::GenericSubscription>(
+        container_node_.get(), topic_name, part.message_type, qos, relay, options,
+        agnocast::SubscriptionRole::BridgeInternal);
+    } catch (...) {
+      set_next_bridge_subscription_paused(false);
+      throw;
+    }
+    route_to_group(topic_name, receiver->get_id(), false, group);
+    set_bridge_direction(receiver_group, false, bridge_group_label(group));
+    executor_->add_callback_group(receiver_group, container_node_->get_node_base_interface());
     part.receiver = receiver;
-    part.receiver_group = group;
+    part.receiver_group = receiver_group;
+    part.receiver_depth = depth;
+    part.receiver_paused = false;
   } catch (const std::exception & e) {
     error = e.what();
   } catch (...) {
@@ -832,24 +1087,76 @@ void BridgeManager::start_a2r_receiver(const std::string & topic_name, A2RPart &
   if (!error.empty()) {
     if (note_failure(part.receiver_retry, error)) {
       RCLCPP_WARN(
-        logger_, "Failed to make the A2R receiver of '%s' (type '%s'): %s", topic_name.c_str(),
-        part.message_type.c_str(), error.c_str());
+        logger_, "Failed to make the A2R receiver of '%s' (type '%s', depth %u group): %s",
+        topic_name.c_str(), part.message_type.c_str(), group.qos_depth, error.c_str());
     }
     if (give_up_if_too_long(part.receiver_retry)) {
       RCLCPP_WARN(
         logger_,
-        "Gave up making the A2R receiver of '%s' after %u failures; it is tried again when the "
-        "topic has a ROS 2 subscriber again after none, or is made again.",
-        topic_name.c_str(), part.receiver_retry.failures);
+        "Gave up making the A2R receiver of '%s' (depth %u group) after %u failures; it is tried "
+        "again when the topic has a ROS 2 subscriber again after none, or is made again.",
+        topic_name.c_str(), group.qos_depth, part.receiver_retry.failures);
     }
     return;
   }
   if (part.receiver_retry.failures > 0) {
     RCLCPP_INFO(
-      logger_, "Made the A2R receiver of '%s' after %u failures", topic_name.c_str(),
-      part.receiver_retry.failures);
+      logger_, "Made the A2R receiver of '%s' (depth %u group) after %u failures",
+      topic_name.c_str(), group.qos_depth, part.receiver_retry.failures);
   }
   part.receiver_retry = RetryState{};
+}
+
+void BridgeManager::sync_pub_writers(
+  const PartKey & key, A2RPart & part, const std::set<topic_local_id_t> & publisher_ids,
+  std::chrono::steady_clock::time_point listed_at)
+{
+  const auto & [topic_name, group] = key;
+  auto & table = *part.pub_writers;
+  std::vector<topic_local_id_t> missing;
+  // Released after the lock: the receiver's thread takes it for each message.
+  std::vector<std::shared_ptr<rclcpp::GenericPublisher>> dropped;
+  {
+    std::lock_guard<std::mutex> lock(table.mtx);
+    for (auto it = table.entries.begin(); it != table.entries.end();) {
+      // A writer the receiver made after the list was taken is for a publisher the list missed.
+      if (publisher_ids.count(it->first) > 0 || it->second.made_at > listed_at) {
+        ++it;
+        continue;
+      }
+      dropped.push_back(std::move(it->second.writer));
+      it = table.entries.erase(it);
+    }
+    for (const auto id : publisher_ids) {
+      if (table.entries.count(id) == 0) {
+        missing.push_back(id);
+      }
+    }
+  }
+  // The wait between retries holds back only the making of writers: those of gone publishers are
+  // dropped above on every sync.
+  if (missing.empty() || !retry_due(part.pub_writer_retry)) {
+    return;
+  }
+  // Made outside the lock; one the receiver made meanwhile stays.
+  for (const auto id : missing) {
+    std::shared_ptr<rclcpp::GenericPublisher> made;
+    try {
+      made = container_node_->create_generic_publisher(
+        topic_name, part.message_type, group_ros2_qos(group));
+    } catch (const std::exception & e) {
+      if (note_failure(part.pub_writer_retry, e.what())) {
+        RCLCPP_WARN(
+          logger_, "Failed to make a writer of the A2R bridge of '%s' (depth %u group): %s",
+          topic_name.c_str(), group.qos_depth, e.what());
+      }
+      return;
+    }
+    std::lock_guard<std::mutex> lock(table.mtx);
+    table.entries.try_emplace(
+      id, PublisherWriterTable::Entry{std::move(made), std::chrono::steady_clock::now()});
+  }
+  part.pub_writer_retry = RetryState{};
 }
 
 void BridgeManager::stop_group(const rclcpp::CallbackGroup::SharedPtr & group)

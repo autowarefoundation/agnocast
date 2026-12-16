@@ -110,15 +110,10 @@ uint32_t get_subscription_count_core(const std::string & topic_name)
     exit(EXIT_FAILURE);
   }
 
-  uint32_t inter_count = args.ret_other_process_subscriber_num;
-  // If an A2R bridge exists, exclude the agnocast subscriber created by the bridge. The bridge
-  // runs in a forked process, so it is never part of the same-process count.
-  if (args.ret_a2r_bridge_exist && inter_count > 0) {
-    inter_count--;
-  }
-
-  // The bridge manager writes only the ROS 2 subscribers outside the bridge.
-  return inter_count + args.ret_same_process_subscriber_num + args.ret_ros2_subscriber_num;
+  // The kmod leaves the bridge's subscribers out, and the bridge manager writes only the ROS 2
+  // subscribers outside the bridge.
+  return args.ret_other_process_subscriber_num + args.ret_same_process_subscriber_num +
+         args.ret_ros2_subscriber_num;
 }
 
 uint32_t get_same_process_subscription_count_core(const std::string & topic_name)

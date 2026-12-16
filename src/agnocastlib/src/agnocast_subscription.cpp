@@ -61,6 +61,9 @@ void SubscriptionBase::initialize(
   add_subscriber_args.is_take_sub = is_take_sub;
   add_subscriber_args.ignore_local_publications = ignore_local_publications;
   add_subscriber_args.is_bridge = (role == SubscriptionRole::BridgeInternal);
+  // The bridge manager makes a receiver paused, so that nothing reaches it before it is routed.
+  add_subscriber_args.paused =
+    role == SubscriptionRole::BridgeInternal && take_next_bridge_subscription_paused();
   add_subscriber_args.eventfd = efd;
   if (ioctl(agnocast_fd, AGNOCAST_ADD_SUBSCRIBER_CMD, &add_subscriber_args) < 0) {
     RCLCPP_ERROR(logger, "AGNOCAST_ADD_SUBSCRIBER_CMD failed: %s", strerror(errno));
@@ -125,14 +128,9 @@ uint32_t get_publisher_count_core(const std::string & topic_name)
     exit(EXIT_FAILURE);
   }
 
-  uint32_t count = args.ret_publisher_num;
-  // If an R2A bridge exists, exclude the agnocast publisher created by the bridge
-  if (args.ret_r2a_bridge_exist && count > 0) {
-    count--;
-  }
-
-  // The bridge manager writes only the ROS 2 publishers outside the bridge.
-  return count + args.ret_ros2_publisher_num;
+  // The kmod leaves the bridge's publishers out, and the bridge manager writes only the ROS 2
+  // publishers outside the bridge.
+  return args.ret_publisher_num + args.ret_ros2_publisher_num;
 }
 
 void close_notify_eventfd(int notify_eventfd)

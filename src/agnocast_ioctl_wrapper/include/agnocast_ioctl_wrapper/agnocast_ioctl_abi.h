@@ -55,6 +55,9 @@ namespace agnocast
 #define TYPE_NAME_BUFFER_SIZE 256   // Maximum length of message type name: 256 characters
 #define VERSION_BUFFER_LEN 32       // Maximum size of version number represented as a string
 #define MAX_TOPIC_NUM 16384         // Max topics returned by GET_TOPIC_LIST and GET_NODE_*_TOPICS
+// The largest depth SET_BRIDGE_QOS takes. The bridge multiplies a group's depth by its publisher
+// count; the cap keeps the kmod's depth arithmetic (qos_depth * 2) from overflowing.
+#define BRIDGE_QOS_DEPTH_MAX 65535
 
 typedef int32_t topic_local_id_t;
 struct publisher_shm_info
@@ -120,6 +123,8 @@ union ioctl_add_subscriber_args {
     bool is_take_sub;
     bool ignore_local_publications;
     bool is_bridge;
+    // A bridge subscriber made paused carries nothing until the manager routes it.
+    bool paused;
     int32_t eventfd;  // eventfd created by userspace, passed to the kernel for publish notification
   };
   struct
@@ -169,6 +174,9 @@ union ioctl_receive_msg_args {
     int64_t ret_entry_ids[MAX_RECEIVE_NUM];
     uint64_t ret_entry_addrs[MAX_RECEIVE_NUM];
     uint32_t ret_pub_shm_num;
+    // The publisher of each entry, so that a bridge receiver can pass each publisher's messages on
+    // through a ROS 2 publisher of its own.
+    topic_local_id_t ret_publisher_ids[MAX_RECEIVE_NUM];
   };
 };
 
@@ -217,8 +225,8 @@ union ioctl_get_subscriber_num_args {
     // Subscribers in the domain a bridge rule pairs this one with, counted only where the rule
     // delivers this way round. Disjoint from the own-domain counts above.
     uint32_t ret_other_domain_subscriber_num;
-    bool ret_a2r_bridge_exist;
-    bool ret_r2a_bridge_exist;
+    // Bridge subscribers in the own domain, left out of the counts above.
+    uint32_t ret_bridge_subscriber_num;
   };
 };
 
@@ -228,8 +236,6 @@ union ioctl_get_publisher_num_args {
   {
     uint32_t ret_publisher_num;
     uint32_t ret_ros2_publisher_num;
-    bool ret_r2a_bridge_exist;
-    bool ret_a2r_bridge_exist;
   };
 };
 
@@ -443,6 +449,36 @@ union ioctl_topic_endpoints_args {
   };
 };
 
+// Bridge only: the caller must have made the endpoint (-EPERM otherwise). Routes a bridge endpoint
+// to a QoS group (by_qos: it then exchanges messages only with the non-bridge peers whose QoS
+// equals the one given; a publisher has no reliability, so a bridge subscriber compares durability
+// and depth only), and pauses or resumes a bridge subscriber. A resumed transient-local subscriber
+// takes the messages after the last one it received (all the latest ones if it has received none)
+// and is woken for them; a volatile one takes what comes next.
+struct ioctl_set_bridge_route_args
+{
+  struct name_info topic_name;
+  topic_local_id_t id;
+  bool is_publisher;
+  bool paused;
+  bool by_qos;
+  bool qos_is_transient_local;
+  bool qos_is_reliable;
+  uint32_t qos_depth;
+};
+
+// Bridge only: the caller must have made the subscriber (-EPERM otherwise). Changes a bridge
+// subscriber's depth in place, so that following the ROS 2 side never needs the subscriber to be
+// recreated. Its durability cannot change: qos_is_transient_local must be the one it was added
+// with.
+struct ioctl_set_bridge_qos_args
+{
+  struct name_info topic_name;
+  topic_local_id_t id;
+  bool qos_is_transient_local;
+  uint32_t qos_depth;
+};
+
 // ================================================
 // ioctl commands
 
@@ -484,6 +520,8 @@ union ioctl_topic_endpoints_args {
   _IOW(0xA6, 32, struct ioctl_add_domain_bridge_prefix_args)
 #define AGNOCAST_GET_NODE_NAMES_CMD _IOWR(0xA6, 33, union ioctl_get_node_names_args)
 #define AGNOCAST_GET_TOPIC_ENDPOINTS_CMD _IOWR(0xA6, 34, union ioctl_topic_endpoints_args)
+#define AGNOCAST_SET_BRIDGE_ROUTE_CMD _IOW(0xA6, 35, struct ioctl_set_bridge_route_args)
+#define AGNOCAST_SET_BRIDGE_QOS_CMD _IOW(0xA6, 36, struct ioctl_set_bridge_qos_args)
 
 // ================================================
 // Size pins (LP64). The ioctl command number encodes the argument size, so any change here is an
@@ -497,7 +535,7 @@ AGNOCAST_ABI_ASSERT_SIZE(union ioctl_add_process_args, 24);
 AGNOCAST_ABI_ASSERT_SIZE(union ioctl_add_subscriber_args, 64);
 AGNOCAST_ABI_ASSERT_SIZE(union ioctl_add_publisher_args, 56);
 AGNOCAST_ABI_ASSERT_SIZE(struct ioctl_update_entry_args, 32);
-AGNOCAST_ABI_ASSERT_SIZE(union ioctl_receive_msg_args, 176);
+AGNOCAST_ABI_ASSERT_SIZE(union ioctl_receive_msg_args, 216);
 AGNOCAST_ABI_ASSERT_SIZE(union ioctl_publish_msg_args, 40);
 AGNOCAST_ABI_ASSERT_SIZE(union ioctl_take_msg_args, 40);
 AGNOCAST_ABI_ASSERT_SIZE(union ioctl_get_subscriber_num_args, 24);
@@ -523,6 +561,8 @@ AGNOCAST_ABI_ASSERT_SIZE(struct topic_info_ret, 264);
 AGNOCAST_ABI_ASSERT_SIZE(union ioctl_topic_info_args, 32);
 AGNOCAST_ABI_ASSERT_SIZE(struct topic_endpoint_ret, 268);
 AGNOCAST_ABI_ASSERT_SIZE(union ioctl_topic_endpoints_args, 32);
+AGNOCAST_ABI_ASSERT_SIZE(struct ioctl_set_bridge_route_args, 32);
+AGNOCAST_ABI_ASSERT_SIZE(struct ioctl_set_bridge_qos_args, 32);
 
 #ifdef __cplusplus
 #pragma GCC diagnostic pop

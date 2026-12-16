@@ -235,6 +235,25 @@ static uint32_t notifiable_subscriber_num(const struct topic_wrapper * wrapper)
   return num;
 }
 
+// Bridge routes and pauses, the same for waking and for handing out messages.
+static bool bridge_route_allows(
+  const struct publisher_info * pub_info, const struct subscriber_info * sub_info)
+{
+  if (sub_info->paused) return false;
+  if (
+    sub_info->route_by_qos &&
+    (pub_info->is_bridge || pub_info->qos_depth != sub_info->route_qos_depth ||
+     pub_info->qos_is_transient_local != sub_info->route_qos_is_transient_local))
+    return false;
+  if (
+    pub_info->route_by_qos &&
+    (sub_info->is_bridge || sub_info->qos_depth != pub_info->route_qos_depth ||
+     sub_info->qos_is_transient_local != pub_info->route_qos_is_transient_local ||
+     sub_info->qos_is_reliable != pub_info->route_qos_is_reliable))
+    return false;
+  return true;
+}
+
 // Caller holds the namespace lock (write), so the swap below cannot race a publish: those hold
 // the read side for their whole duration. The current list is carried across, so that a caller who
 // fails partway through reserving has invalidated no one's list and owes no undo.
@@ -289,6 +308,7 @@ static void rebuild_notify_list(struct topic_wrapper * wrapper, struct publisher
           sub_info->is_bridge))
       continue;
     if (sub_info->ignore_local_publications && sub_info->pid == pub_info->pid) continue;
+    if (!bridge_route_allows(pub_info, sub_info)) continue;
 
     if (WARN_ON_ONCE(notify_num == pub_info->notify_capacity)) break;
     pub_info->notify_ctxs[notify_num++] = sub_info->notify_ctx;
@@ -330,7 +350,8 @@ static int insert_subscriber_info(
   struct topic_wrapper * wrapper, const char * node_name, const char * type_name,
   const pid_t subscriber_pid, const uint32_t qos_depth, const bool qos_is_transient_local,
   const bool qos_is_reliable, const bool is_take_sub, bool ignore_local_publications,
-  const bool is_bridge, struct eventfd_ctx * notify_ctx, struct subscriber_info ** new_info)
+  const bool is_bridge, const bool paused, struct eventfd_ctx * notify_ctx,
+  struct subscriber_info ** new_info)
 {
   // rebuild_notify_list() skips take subs by testing notify_ctx alone, so the two must agree.
   WARN_ON_ONCE(is_take_sub != (notify_ctx == NULL));
@@ -407,6 +428,10 @@ static int insert_subscriber_info(
   (*new_info)->ignore_local_publications = ignore_local_publications;
   (*new_info)->need_mmap_update = true;
   (*new_info)->is_bridge = is_bridge;
+  (*new_info)->route_by_qos = false;
+  (*new_info)->route_qos_is_transient_local = false;
+  (*new_info)->route_qos_depth = 0;
+  (*new_info)->paused = paused;
   (*new_info)->notify_ctx = notify_ctx;
   INIT_HLIST_NODE(&(*new_info)->node);
   uint32_t hash_val = hash_min(new_id, SUB_INFO_HASH_BITS);
@@ -422,13 +447,14 @@ static int insert_subscriber_info(
       new_id, subscriber_pid, node_name, wrapper->key, __func__);
   }
 
-  // Check if the topic has any volatile publishers.
-  if (qos_is_transient_local) {
+  // Check if the topic has any volatile publishers. The bridge's parts are left out: they are
+  // routed by QoS, so a transient-local one never meets a volatile one.
+  if (qos_is_transient_local && !is_bridge) {
     struct publisher_info * pub_info;
     int bkt_pub_info;
     hash_for_each(wrapper->topic->pub_info_htable, bkt_pub_info, pub_info, node)
     {
-      if (!pub_info->qos_is_transient_local) {
+      if (!pub_info->qos_is_transient_local && !pub_info->is_bridge) {
         dev_warn(
           agnocast_device,
           "Incompatible QoS is set for the topic (topic_name=%s): subscriber is transient local "
@@ -514,6 +540,10 @@ static int insert_publisher_info(
   (*new_info)->entries_num = 0;
   (*new_info)->is_bridge = is_bridge;
   (*new_info)->removed = false;
+  (*new_info)->route_by_qos = false;
+  (*new_info)->route_qos_is_transient_local = false;
+  (*new_info)->route_qos_is_reliable = false;
+  (*new_info)->route_qos_depth = 0;
   (*new_info)->notify_ctxs = NULL;
   (*new_info)->notify_num = 0;
   (*new_info)->notify_capacity = 0;
@@ -539,13 +569,13 @@ static int insert_publisher_info(
       new_id, publisher_pid, node_name, wrapper->key, __func__);
   }
 
-  // Check if the topic has any transient local subscribers.
-  if (!qos_is_transient_local) {
+  // Check if the topic has any transient local subscribers (the bridge's parts left out, as above).
+  if (!qos_is_transient_local && !is_bridge) {
     struct subscriber_info * sub_info;
     int bkt_sub_info;
     hash_for_each(wrapper->topic->sub_info_htable, bkt_sub_info, sub_info, node)
     {
-      if (sub_info->qos_is_transient_local) {
+      if (sub_info->qos_is_transient_local && !sub_info->is_bridge) {
         dev_warn(
           agnocast_device,
           "Incompatible QoS is set for the topic (topic_name=%s): publisher is volatile "
@@ -910,11 +940,14 @@ int agnocast_ioctl_add_subscriber(
   const char * topic_name, const struct ipc_namespace * ipc_ns, const char * node_name,
   const char * type_name, const pid_t subscriber_pid, const uint32_t qos_depth,
   const bool qos_is_transient_local, const bool qos_is_reliable, const bool is_take_sub,
-  const bool ignore_local_publications, const bool is_bridge, const int32_t eventfd,
-  union ioctl_add_subscriber_args * ioctl_ret)
+  const bool ignore_local_publications, const bool is_bridge, const bool paused,
+  const int32_t eventfd, union ioctl_add_subscriber_args * ioctl_ret)
 {
   int ret;
   struct eventfd_ctx * notify_ctx = NULL;
+
+  // Only a bridge subscriber can be paused.
+  if (paused && !is_bridge) return -EINVAL;
 
   if (!is_take_sub) {
     notify_ctx = agnocast_eventfd_get(eventfd);
@@ -944,7 +977,8 @@ int agnocast_ioctl_add_subscriber(
   struct subscriber_info * sub_info;
   ret = insert_subscriber_info(
     wrapper, node_name, type_name, subscriber_pid, qos_depth, qos_is_transient_local,
-    qos_is_reliable, is_take_sub, ignore_local_publications, is_bridge, notify_ctx, &sub_info);
+    qos_is_reliable, is_take_sub, ignore_local_publications, is_bridge, paused, notify_ctx,
+    &sub_info);
   if (ret < 0) {
     goto unlock;
   }
@@ -1193,6 +1227,10 @@ static int is_entry_deliverable(
       en->publisher_id, en->entry_id, wrapper->key, __func__);
     return -ENODATA;
   }
+  // A bridge subscriber does not take the messages of a publisher removed by its owner but kept for
+  // a subscriber's reference: the bridge no longer lists it, so they would reach ROS 2 from a
+  // publisher that is not there. An exited one's are left out below for everyone.
+  if (sub_info->is_bridge && pub_info->removed) return 0;
 
   const struct process_info * proc_info = agnocast_find_process_info(ns, pub_info->pid);
   if (!proc_info || proc_info->exited) {
@@ -1200,6 +1238,10 @@ static int is_entry_deliverable(
   }
 
   if (sub_info->ignore_local_publications && (sub_info->pid == pub_info->pid)) {
+    return 0;
+  }
+
+  if (!bridge_route_allows(pub_info, sub_info)) {
     return 0;
   }
 
@@ -1271,6 +1313,7 @@ static int receive_msg_core(
 
     ioctl_ret->ret_entry_ids[ioctl_ret->ret_entry_num] = en->entry_id;
     ioctl_ret->ret_entry_addrs[ioctl_ret->ret_entry_num] = en->msg_virtual_address;
+    ioctl_ret->ret_publisher_ids[ioctl_ret->ret_entry_num] = en->publisher_id;
     ioctl_ret->ret_entry_num++;
   }
 
@@ -1455,8 +1498,7 @@ int agnocast_ioctl_get_subscriber_num(
   ioctl_ret->ret_same_process_subscriber_num = 0;
   ioctl_ret->ret_ros2_subscriber_num = 0;
   ioctl_ret->ret_other_domain_subscriber_num = 0;
-  ioctl_ret->ret_a2r_bridge_exist = false;
-  ioctl_ret->ret_r2a_bridge_exist = false;
+  ioctl_ret->ret_bridge_subscriber_num = 0;
 
   struct agnocast_ns * ns = agnocast_ns_read_lock(ipc_ns);
   if (!ns) return 0;
@@ -1471,6 +1513,7 @@ int agnocast_ioctl_get_subscriber_num(
   uint32_t inter_count = 0;
   uint32_t intra_count = 0;
   uint32_t other_domain_count = 0;
+  uint32_t bridge_count = 0;
 
   // Match ROS 2's get_subscription_count: the same/other-process counts report only same-domain
   // subscribers. A bridge rule still delivers cross-domain (see the publish/receive paths), but a
@@ -1489,8 +1532,14 @@ int agnocast_ioctl_get_subscriber_num(
       }
       continue;
     }
+    // Bridge subscribers are counted apart: a topic can have several of them (one per QoS group of
+    // its publishers), and none of them is a subscriber a publisher should see. On a service
+    // request topic, though, a bridge subscriber is an A2R service that answers, which a client
+    // counts.
     if (sub_info->is_bridge) {
-      ioctl_ret->ret_a2r_bridge_exist = true;
+      // A paused one carries nothing until the bridge resumes it.
+      if (!sub_info->paused) bridge_count++;
+      continue;
     }
     if (sub_info->pid == pid) {
       intra_count++;
@@ -1499,19 +1548,10 @@ int agnocast_ioctl_get_subscriber_num(
     }
   }
 
-  struct publisher_info * pub_info;
-  int bkt_pub;
-  hash_for_each(wrapper->topic->pub_info_htable, bkt_pub, pub_info, node)
-  {
-    if (pub_info->is_bridge) {
-      ioctl_ret->ret_r2a_bridge_exist = true;
-      break;
-    }
-  }
-
   ioctl_ret->ret_other_process_subscriber_num = inter_count;
   ioctl_ret->ret_same_process_subscriber_num = intra_count;
   ioctl_ret->ret_other_domain_subscriber_num = other_domain_count;
+  ioctl_ret->ret_bridge_subscriber_num = bridge_count;
   ioctl_ret->ret_ros2_subscriber_num = READ_ONCE(wrapper->topic->ros2_subscriber_num);
 
   agnocast_ns_read_unlock(ns);
@@ -1559,8 +1599,6 @@ int agnocast_ioctl_get_publisher_num(
 {
   ioctl_ret->ret_publisher_num = 0;
   ioctl_ret->ret_ros2_publisher_num = 0;
-  ioctl_ret->ret_r2a_bridge_exist = false;
-  ioctl_ret->ret_a2r_bridge_exist = false;
 
   struct agnocast_ns * ns = agnocast_ns_read_lock(ipc_ns);
   if (!ns) return 0;
@@ -1586,22 +1624,13 @@ int agnocast_ioctl_get_publisher_num(
     if (pub_info->domain_id != wrapper->domain_id) {
       continue;
     }
-    publisher_num++;
+    // Bridge publishers are not counted, for the same reason as in get_subscriber_num.
     if (pub_info->is_bridge) {
-      ioctl_ret->ret_r2a_bridge_exist = true;
+      continue;
     }
+    publisher_num++;
   }
   ioctl_ret->ret_publisher_num = publisher_num;
-
-  struct subscriber_info * sub_info;
-  int bkt_sub;
-  hash_for_each(wrapper->topic->sub_info_htable, bkt_sub, sub_info, node)
-  {
-    if (sub_info->is_bridge) {
-      ioctl_ret->ret_a2r_bridge_exist = true;
-      break;
-    }
-  }
 
   agnocast_ns_read_unlock(ns);
 
@@ -2122,6 +2151,110 @@ int agnocast_ioctl_get_topic_publisher_info(
   }
 
   return copy_topic_info_to_user(topic_info_args, topic_info_mem, num, "Publisher", topic_name);
+}
+
+// Takes the namespace lock for write: the change reaches the notify lists, which only the
+// namespace write lock may rebuild.
+int agnocast_ioctl_set_bridge_route(
+  const char * topic_name, const struct ipc_namespace * ipc_ns, const pid_t caller_pid,
+  const struct ioctl_set_bridge_route_args * route_args)
+{
+  int ret = 0;
+
+  struct agnocast_ns * ns = agnocast_ns_write_lock(ipc_ns);
+  struct topic_wrapper * wrapper = ns ? find_topic_for_current(ns, topic_name) : NULL;
+  if (!wrapper) {
+    ret = -EINVAL;
+    goto unlock;
+  }
+
+  if (route_args->is_publisher) {
+    struct publisher_info * pub_info = find_publisher_info(wrapper, route_args->id);
+    // Only a subscriber can be paused.
+    if (!pub_info || !pub_info->is_bridge || route_args->paused) {
+      ret = -EINVAL;
+      goto unlock;
+    }
+    if (pub_info->pid != caller_pid) {
+      ret = -EPERM;
+      goto unlock;
+    }
+    pub_info->route_by_qos = route_args->by_qos;
+    pub_info->route_qos_is_transient_local = route_args->qos_is_transient_local;
+    pub_info->route_qos_is_reliable = route_args->qos_is_reliable;
+    pub_info->route_qos_depth = route_args->qos_depth;
+    rebuild_notify_list(wrapper, pub_info);
+  } else {
+    struct subscriber_info * sub_info = find_subscriber_info(wrapper, route_args->id);
+    if (!sub_info || !sub_info->is_bridge) {
+      ret = -EINVAL;
+      goto unlock;
+    }
+    if (sub_info->pid != caller_pid) {
+      ret = -EPERM;
+      goto unlock;
+    }
+    const bool resuming = sub_info->paused && !route_args->paused;
+    sub_info->route_by_qos = route_args->by_qos;
+    sub_info->route_qos_is_transient_local = route_args->qos_is_transient_local;
+    sub_info->route_qos_depth = route_args->qos_depth;
+    sub_info->paused = route_args->paused;
+    // A transient-local subscriber keeps where it was, so that it takes what came while paused (or
+    // all the latest, made paused before receiving anything), and nothing it took already.
+    bool hand_latest = false;
+    if (resuming) {
+      if (sub_info->qos_is_transient_local) {
+        hand_latest = true;
+      } else {
+        sub_info->latest_received_entry_id = wrapper->topic->current_entry_id++;
+      }
+    }
+    rebuild_all_notify_lists(wrapper);
+    // A subscriber resumed to take the latest messages is woken for them: no publish may come to
+    // wake it, and a running subscriber receives only when woken.
+    if (hand_latest && sub_info->notify_ctx) agnocast_eventfd_signal(sub_info->notify_ctx);
+  }
+
+unlock:
+  agnocast_ns_write_unlock(ns);
+  return ret;
+}
+
+// Takes the namespace lock for write, as a route change does.
+int agnocast_ioctl_set_bridge_qos(
+  const char * topic_name, const struct ipc_namespace * ipc_ns, const pid_t caller_pid,
+  const struct ioctl_set_bridge_qos_args * qos_args)
+{
+  int ret = 0;
+
+  if (qos_args->qos_depth == 0 || qos_args->qos_depth > BRIDGE_QOS_DEPTH_MAX) return -EINVAL;
+
+  struct agnocast_ns * ns = agnocast_ns_write_lock(ipc_ns);
+  struct topic_wrapper * wrapper = ns ? find_topic_for_current(ns, topic_name) : NULL;
+  if (!wrapper) {
+    ret = -EINVAL;
+    goto unlock;
+  }
+
+  struct subscriber_info * sub_info = find_subscriber_info(wrapper, qos_args->id);
+  if (!sub_info || !sub_info->is_bridge) {
+    ret = -EINVAL;
+    goto unlock;
+  }
+  if (sub_info->pid != caller_pid) {
+    ret = -EPERM;
+    goto unlock;
+  }
+  // A subscriber's durability stays: where it starts receiving was set when it was added.
+  if (qos_args->qos_is_transient_local != sub_info->qos_is_transient_local) {
+    ret = -EINVAL;
+    goto unlock;
+  }
+  sub_info->qos_depth = qos_args->qos_depth;
+
+unlock:
+  agnocast_ns_write_unlock(ns);
+  return ret;
 }
 
 // Caller holds the namespace lock. Fills at most `capacity` entries and returns how many exist.
@@ -3061,7 +3194,8 @@ static long add_subscriber_cmd(union ioctl_add_subscriber_args __user * arg)
   ret = agnocast_ioctl_add_subscriber(
     topic_name_buf, ipc_ns, node_name_buf, type_name_buf, pid, sub_args.qos_depth,
     sub_args.qos_is_transient_local, sub_args.qos_is_reliable, sub_args.is_take_sub,
-    sub_args.ignore_local_publications, sub_args.is_bridge, sub_args.eventfd, &sub_args);
+    sub_args.ignore_local_publications, sub_args.is_bridge, sub_args.paused, sub_args.eventfd,
+    &sub_args);
   if (ret == 0) {
     if (copy_to_user(arg, &sub_args, sizeof(sub_args))) return -EFAULT;
   }
@@ -3486,6 +3620,34 @@ static long get_topic_subscriber_info_cmd(union ioctl_topic_info_args __user * a
   return ret;
 }
 
+static long set_bridge_route_cmd(struct ioctl_set_bridge_route_args __user * arg)
+{
+  const struct ipc_namespace * ipc_ns = current->nsproxy->ipc_ns;
+
+  struct ioctl_set_bridge_route_args route_args;
+  if (copy_from_user(&route_args, arg, sizeof(route_args))) return -EFAULT;
+
+  char topic_name_buf[TOPIC_NAME_BUFFER_SIZE];
+  long ret = copy_name_from_user(topic_name_buf, sizeof(topic_name_buf), &route_args.topic_name);
+  if (ret) return ret;
+
+  return agnocast_ioctl_set_bridge_route(topic_name_buf, ipc_ns, current->tgid, &route_args);
+}
+
+static long set_bridge_qos_cmd(struct ioctl_set_bridge_qos_args __user * arg)
+{
+  const struct ipc_namespace * ipc_ns = current->nsproxy->ipc_ns;
+
+  struct ioctl_set_bridge_qos_args qos_args;
+  if (copy_from_user(&qos_args, arg, sizeof(qos_args))) return -EFAULT;
+
+  char topic_name_buf[TOPIC_NAME_BUFFER_SIZE];
+  long ret = copy_name_from_user(topic_name_buf, sizeof(topic_name_buf), &qos_args.topic_name);
+  if (ret) return ret;
+
+  return agnocast_ioctl_set_bridge_qos(topic_name_buf, ipc_ns, current->tgid, &qos_args);
+}
+
 static long get_topic_endpoints_cmd(union ioctl_topic_endpoints_args __user * arg)
 {
   int ret = 0;
@@ -3816,6 +3978,10 @@ long agnocast_ioctl(struct file * file, unsigned int cmd, unsigned long arg)
       return get_topic_publisher_info_cmd((union ioctl_topic_info_args __user *)arg);
     case AGNOCAST_GET_TOPIC_ENDPOINTS_CMD:
       return get_topic_endpoints_cmd((union ioctl_topic_endpoints_args __user *)arg);
+    case AGNOCAST_SET_BRIDGE_ROUTE_CMD:
+      return set_bridge_route_cmd((struct ioctl_set_bridge_route_args __user *)arg);
+    case AGNOCAST_SET_BRIDGE_QOS_CMD:
+      return set_bridge_qos_cmd((struct ioctl_set_bridge_qos_args __user *)arg);
     case AGNOCAST_GET_SUBSCRIBER_QOS_CMD:
       return get_subscriber_qos_cmd((struct ioctl_get_subscriber_qos_args __user *)arg);
     case AGNOCAST_GET_PUBLISHER_QOS_CMD:
