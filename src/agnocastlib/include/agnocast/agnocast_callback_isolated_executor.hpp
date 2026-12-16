@@ -108,7 +108,9 @@ public:
     int next_exec_timeout_ms = 50, int monitor_polling_interval_ms = 100);
 
   /// Block the calling thread and process callbacks in a loop until rclcpp::shutdown() is called or
-  /// the executor is cancelled.
+  /// the executor is cancelled. A callback group whose child thread cannot be made (the thread
+  /// limit is reached, for instance) is tried again every monitoring round until one can, rather
+  /// than ending spin() for every group, for availability; the error is logged at most every 10 s.
   AGNOCAST_PUBLIC
   void spin() override;
 
@@ -122,10 +124,6 @@ public:
   /// If spin() is already stopping that child on its way out, wait until spin() has joined it.
   /// If group_ptr is nullptr or not found, this is a no-op.
   void stop_callback_group(const rclcpp::CallbackGroup::SharedPtr & group_ptr);
-
-  /// Test seam: whether spin() is stopping the child of the given callback group on its way out, so
-  /// that a stop_callback_group() now waits for spin() to join it.
-  bool is_child_retiring_for_test(const rclcpp::CallbackGroup::SharedPtr & group_ptr) const;
 
   /// Add a callback group to this executor.
   /// @param group_ptr Callback group to add.

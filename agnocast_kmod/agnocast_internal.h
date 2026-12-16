@@ -121,10 +121,14 @@ struct publisher_info
   uint32_t domain_id;
   pid_t pid;
   char * node_name;
+  char * type_name;
   uint32_t qos_depth;
   bool qos_is_transient_local;
   uint32_t entries_num;
   bool is_bridge;
+  // Removed by its owner but kept while a subscriber still references its entries. Left out of the
+  // endpoint list.
+  bool removed;
   // The eventfd contexts PUBLISH signals, in no particular order. Membership depends only on the
   // endpoints, never on the message, so the list is built as endpoints register and publish only
   // reads it.
@@ -140,6 +144,7 @@ static inline void free_publisher_info(struct publisher_info * pub_info)
 {
   kvfree(pub_info->notify_ctxs);
   kfree(pub_info->node_name);
+  kfree(pub_info->type_name);
   kfree(pub_info);
 }
 
@@ -154,6 +159,7 @@ struct subscriber_info
   bool qos_is_reliable;
   int64_t latest_received_entry_id;
   char * node_name;
+  char * type_name;
   bool is_take_sub;
   bool ignore_local_publications;
   bool need_mmap_update;
@@ -168,6 +174,7 @@ static inline void free_subscriber_info(struct subscriber_info * sub_info)
 {
   if (sub_info->notify_ctx) agnocast_eventfd_put(sub_info->notify_ctx);
   kfree(sub_info->node_name);
+  kfree(sub_info->type_name);
   kfree(sub_info);
 }
 
@@ -190,6 +197,10 @@ struct topic_struct
   DECLARE_HASHTABLE(sub_info_htable, SUB_INFO_HASH_BITS);
   topic_local_id_t current_pubsub_id;
   int64_t current_entry_id;
+  // A number no earlier topic_struct had, set when it is made. A topic made again after all its
+  // endpoints left restarts its ids from 0, so a reader of the endpoint list tells the two apart by
+  // this.
+  uint64_t generation;
   // Set by the Bridge Manager under the namespace lock READ only, so accessed with
   // READ_ONCE/WRITE_ONCE.
   uint32_t ros2_subscriber_num;
