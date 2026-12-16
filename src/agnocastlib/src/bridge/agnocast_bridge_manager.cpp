@@ -434,6 +434,8 @@ struct ListedTopic
 };
 
 // Called only from the worker thread. The buffers are kept and grown on -ENOBUFS.
+// The list holds every topic of the IPC namespace, of all domains and service topics included,
+// and fails as a whole past MAX_TOPIC_NUM topics, as it does for agnocast_ioctl_wrapper's list.
 std::vector<ListedTopic> list_agnocast_topics(bool & ok)
 {
   static std::vector<char> names(static_cast<size_t>(256) * TOPIC_NAME_BUFFER_SIZE);
@@ -696,11 +698,13 @@ void BridgeManager::create_pubsub_bridge_if_needed(
   const bool is_r2a = (direction == BridgeDirection::ROS2_TO_AGNOCAST);
 
   // The QoS and type come from an endpoint of the application: an Agnocast subscriber for R2A, an
-  // Agnocast publisher for A2R. One that a bridge already failed to be created with is skipped.
+  // Agnocast publisher for A2R. One that a bridge already failed to be created with is skipped, and
+  // so is one without a type name: none was given, or it was too long for the kernel module (warned
+  // when the endpoint was made).
   const auto failed_it = failed_endpoints_.find(topic_name);
   const auto source =
     std::find_if(endpoints.begin(), endpoints.end(), [&](const topic_endpoint_ret & ep) {
-      return ep.is_publisher != is_r2a && !ep.is_bridge &&
+      return ep.is_publisher != is_r2a && !ep.is_bridge && ep.type_name[0] != '\0' &&
              (failed_it == failed_endpoints_.end() || failed_it->second.ids.count(ep.id) == 0);
     });
   if (source == endpoints.end()) {
@@ -710,10 +714,6 @@ void BridgeManager::create_pubsub_bridge_if_needed(
   const std::string message_type(
     static_cast<const char *>(source->type_name),
     strnlen(static_cast<const char *>(source->type_name), sizeof(source->type_name)));
-  if (message_type.empty()) {
-    // The type name was too long for the kernel module (warned when the endpoint was made).
-    return;
-  }
 
   if (!should_create_pubsub_bridge(topic_name, direction)) {
     return;
