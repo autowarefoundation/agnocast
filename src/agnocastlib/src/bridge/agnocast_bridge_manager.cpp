@@ -9,12 +9,14 @@
 #include "agnocast/bridge/agnocast_bridge_node.hpp"
 #include "agnocast/bridge/agnocast_bridge_utils.hpp"
 #include "agnocast/cie_client_utils.hpp"
+#include "agnocast/vendor/rclcpp/generic_client.hpp"
 #include "rclcpp/version.h"
 
 #include <sys/prctl.h>
 #include <unistd.h>
 
 #include <algorithm>
+#include <array>
 #include <cerrno>
 #include <chrono>
 #include <cstddef>
@@ -128,6 +130,22 @@ void BridgeManager::worker_loop()
     if (shutting_down()) {
       break;
     }
+    sync_r2a_services();
+
+    if (shutting_down()) {
+      break;
+    }
+    constexpr auto A2R_SERVICE_SYNC_INTERVAL = std::chrono::seconds(1);
+    const auto now = std::chrono::steady_clock::now();
+    if (a2r_service_sync_due_ || now - last_a2r_service_sync_ >= A2R_SERVICE_SYNC_INTERVAL) {
+      a2r_service_sync_due_ = false;
+      last_a2r_service_sync_ = now;
+      sync_a2r_services();
+    }
+
+    if (shutting_down()) {
+      break;
+    }
     check_and_update_service_bridges();
 
     check_and_request_shutdown();
@@ -237,12 +255,45 @@ void BridgeManager::parse_and_enqueue(const void * data, std::size_t size)
   }
 }
 
+namespace
+{
+
+// The services every agnocast::Node makes for its parameters.
+bool is_parameter_service(const std::string & service_name, const std::string & service_type)
+{
+  static const std::array<std::pair<std::string, std::string>, 6> PARAMETER_SERVICES = {{
+    {"/get_parameters", "rcl_interfaces/srv/GetParameters"},
+    {"/get_parameter_types", "rcl_interfaces/srv/GetParameterTypes"},
+    {"/set_parameters", "rcl_interfaces/srv/SetParameters"},
+    {"/set_parameters_atomically", "rcl_interfaces/srv/SetParametersAtomically"},
+    {"/describe_parameters", "rcl_interfaces/srv/DescribeParameters"},
+    {"/list_parameters", "rcl_interfaces/srv/ListParameters"},
+  }};
+  return std::any_of(PARAMETER_SERVICES.begin(), PARAMETER_SERVICES.end(), [&](const auto & entry) {
+    const std::string & suffix = entry.first;
+    return service_type == entry.second && service_name.size() > suffix.size() &&
+           service_name.compare(service_name.size() - suffix.size(), suffix.size(), suffix) == 0;
+  });
+}
+
+}  // namespace
+
 void BridgeManager::dispatch_bridge_message(const BridgeMsg & msg)
 {
   switch (msg.type) {
     case BridgeMsgType::Service: {
       const auto & payload = msg.payload.service;
       std::string service_name = static_cast<const char *>(payload.service_name);
+      if (!is_parameter_service(service_name, static_cast<const char *>(payload.service_type))) {
+        if (payload.direction == BridgeDirection::ROS2_TO_AGNOCAST) {
+          show_service(payload);
+        } else {
+          show_a2r_client(payload);
+        }
+        // A new Agnocast service may take a name an A2R service bridge holds.
+        a2r_service_sync_due_ = true;
+        break;
+      }
       ServiceBridgeItem sb_item;
 
       auto it = active_service_bridges_.find(service_name);
@@ -416,6 +467,47 @@ void write_ros2_nums(const std::string & topic_name, uint32_t subscribers, uint3
     throw std::runtime_error(
       std::string("AGNOCAST_SET_ROS2_PUBLISHER_NUM_CMD failed: ") + strerror(errno));
   }
+}
+
+// The endpoints of a service's request topic other than the bridges' own: the Agnocast services
+// subscribe to it, the Agnocast clients publish to it.
+struct RequestTopicView
+{
+  bool ok = false;  // false if the kernel module could not be asked.
+  int clients = 0;
+  int servers = 0;
+  // The QoS of the strongest Agnocast service: the deepest depth, and reliable if any is.
+  rclcpp::QoS server_qos = rclcpp::ServicesQoS();
+};
+
+RequestTopicView view_request_topic(const std::string & service_name)
+{
+  RequestTopicView view;
+  uint64_t generation = 0;
+  const auto endpoints = get_topic_endpoints(
+    create_service_request_topic_name(service_name), get_ros_domain_id(), view.ok, generation);
+  uint32_t server_depth = 0;
+  bool server_reliable = false;
+  for (const auto & ep : endpoints) {
+    if (ep.is_bridge) {
+      continue;
+    }
+    if (ep.is_publisher) {
+      view.clients++;
+      continue;
+    }
+    view.servers++;
+    server_depth = std::max(server_depth, ep.qos_depth);
+    server_reliable |= ep.qos_is_reliable;
+  }
+  if (view.servers > 0) {
+    view.server_qos = rclcpp::QoS(std::max<uint32_t>(server_depth, 1))
+                        .durability(rclcpp::DurabilityPolicy::Volatile)
+                        .reliability(
+                          server_reliable ? rclcpp::ReliabilityPolicy::Reliable
+                                          : rclcpp::ReliabilityPolicy::BestEffort);
+  }
+  return view;
 }
 
 }  // namespace
@@ -769,6 +861,319 @@ void BridgeManager::stop_group(const rclcpp::CallbackGroup::SharedPtr & group)
   // group mid-teardown.
   executor_->remove_callback_group(group);
   executor_->stop_callback_group(group);
+}
+
+void BridgeManager::show_service(const BridgeMsgServicePayload & payload)
+{
+  const std::string service_name = static_cast<const char *>(payload.service_name);
+  const std::string service_type = static_cast<const char *>(payload.service_type);
+  if (const auto shown = r2a_services_.find(service_name); shown != r2a_services_.end()) {
+    // Another Agnocast service of the name: the bridge's Agnocast client reaches it as well.
+    if (shown->second.type == service_type) {
+      return;
+    }
+    // The name came back with another type: the bridge would relay with the old one.
+    RCLCPP_INFO(
+      logger_, "Service '%s' is now %s (was %s); bridging it again", service_name.c_str(),
+      service_type.c_str(), shown->second.type.c_str());
+    drop_r2a_service(shown);
+  }
+
+  std::vector<rclcpp::CallbackGroup::SharedPtr> added_groups;
+  std::string error;
+  try {
+    R2AService part;
+    part.type = service_type;
+    if (payload.create_shadow_node) {
+      part.shadow_node_identity = {
+        static_cast<const char *>(payload.shadow_node_namespace),
+        static_cast<const char *>(payload.shadow_node_name)};
+      std::string error;
+      part.shadow_node =
+        ServiceBridgeItem::find_or_create_shadow_node(part.shadow_node_identity, error);
+      if (part.shadow_node == nullptr) {
+        throw std::runtime_error(error);
+      }
+    }
+    // The Agnocast service may already be gone: the bridge is then dropped on the next sync.
+    const rclcpp::QoS qos = view_request_topic(service_name).server_qos;
+    part.entity =
+      loader_->create_r2a_service_bridge(container_node_, service_name, service_type, qos);
+    if (part.entity.entity_handle == nullptr) {
+      throw std::runtime_error("the bridge loader returned nullptr");
+    }
+    // The groups are created with auto_add=false and their Agnocast entities now exist, so they
+    // are added here, for CIE to classify them by what they hold.
+    for (const auto & group : {part.entity.srv_cb_group, part.entity.client_cb_group}) {
+      if (group) {
+        set_bridge_direction(group, true);
+        executor_->add_callback_group(group, container_node_->get_node_base_interface());
+        added_groups.push_back(group);
+      }
+    }
+    r2a_services_.emplace(service_name, std::move(part));
+  } catch (const std::exception & e) {
+    error = e.what();
+  } catch (...) {
+    error = "unknown error";
+  }
+  if (!error.empty()) {
+    for (const auto & group : added_groups) {
+      stop_group(group);
+    }
+    auto & failed = failed_services_[service_name];
+    failed.payload = payload;
+    if (note_failure(failed.retry, error)) {
+      RCLCPP_WARN(
+        logger_, "Failed to make the R2A bridge of service '%s' (type '%s'): %s",
+        service_name.c_str(), service_type.c_str(), error.c_str());
+    }
+    // Each try registers the bridge's Agnocast client with the kernel module, which does not reuse
+    // the endpoint numbers of a topic, so the tries must end.
+    if (give_up_if_too_long(failed.retry)) {
+      RCLCPP_WARN(
+        logger_,
+        "Gave up making the R2A bridge of service '%s' after %u failures; it is tried again when "
+        "an Agnocast service of the name registers again.",
+        service_name.c_str(), failed.retry.failures);
+    }
+    return;
+  }
+  if (const auto failed = failed_services_.find(service_name); failed != failed_services_.end()) {
+    RCLCPP_INFO(
+      logger_, "Made the R2A bridge of service '%s' after %u failures", service_name.c_str(),
+      failed->second.retry.failures);
+    failed_services_.erase(failed);
+  }
+}
+
+void BridgeManager::sync_r2a_services()
+{
+  for (auto it = r2a_services_.begin(); it != r2a_services_.end();) {
+    const auto view = view_request_topic(it->first);
+    // A failed ask keeps the bridge until the next sync.
+    if (!view.ok || view.servers > 0) {
+      ++it;
+      continue;
+    }
+    RCLCPP_INFO(
+      logger_, "Dropping the R2A bridge of service '%s': no Agnocast service left",
+      it->first.c_str());
+    it = drop_r2a_service(it);
+  }
+
+  std::vector<BridgeMsgServicePayload> due;
+  for (auto it = failed_services_.begin(); it != failed_services_.end();) {
+    const auto view = view_request_topic(it->first);
+    if (r2a_services_.count(it->first) > 0 || (view.ok && view.servers == 0)) {
+      it = failed_services_.erase(it);
+      continue;
+    }
+    if (retry_due(it->second.retry)) {
+      due.push_back(it->second.payload);
+    }
+    ++it;
+  }
+  for (const auto & payload : due) {
+    show_service(payload);
+  }
+}
+
+std::map<std::string, BridgeManager::R2AService>::iterator BridgeManager::drop_r2a_service(
+  std::map<std::string, R2AService>::iterator it)
+{
+  stop_group(it->second.entity.srv_cb_group);
+  stop_group(it->second.entity.client_cb_group);
+  const bool had_shadow_node = it->second.shadow_node != nullptr;
+  const auto identity = it->second.shadow_node_identity;
+  auto next = r2a_services_.erase(it);
+  if (had_shadow_node) {
+    ServiceBridgeItem::erase_expired_shadow_node(identity);
+  }
+  return next;
+}
+
+void BridgeManager::show_a2r_client(const BridgeMsgServicePayload & payload)
+{
+  const std::string service_name = static_cast<const char *>(payload.service_name);
+  const std::string service_type = static_cast<const char *>(payload.service_type);
+  a2r_client_types_[service_name] = service_type;
+  show_a2r_client(service_name, service_type);
+}
+
+void BridgeManager::show_a2r_client(
+  const std::string & service_name, const std::string & service_type)
+{
+  if (const auto shown = a2r_services_.find(service_name); shown != a2r_services_.end()) {
+    // The bridge keeps its type while its Agnocast clients live. Agnocast does not check a client's
+    // type against a service's, so the requests of a client of another type are read as the
+    // bridge's type, as between two Agnocast endpoints; hence the warning.
+    if (shown->second.type != service_type) {
+      RCLCPP_WARN(
+        logger_, "An Agnocast client of '%s' uses %s, but the service is bridged as %s",
+        service_name.c_str(), service_type.c_str(), shown->second.type.c_str());
+    }
+    return;
+  }
+  const auto failed = failed_a2r_clients_.find(service_name);
+  if (failed != failed_a2r_clients_.end() && !retry_due(failed->second)) {
+    return;
+  }
+  // With an Agnocast service the name is served within Agnocast, and bridged to ROS 2 as R2A.
+  const auto view = view_request_topic(service_name);
+  if (!view.ok || view.servers > 0) {
+    return;
+  }
+  rclcpp::CallbackGroup::SharedPtr group;
+  bool group_added = false;
+  std::string error;
+  try {
+    A2RService part;
+    part.type = service_type;
+    group =
+      container_node_->create_callback_group(rclcpp::CallbackGroupType::MutuallyExclusive, false);
+    set_bridge_direction(group, false);
+    part.client = BridgeLoader::create_a2r_service_ros2_client(
+      container_node_, service_name, service_type, rclcpp::ServicesQoS(), group);
+    executor_->add_callback_group(group, container_node_->get_node_base_interface());
+    group_added = true;
+    part.client_group = group;
+    a2r_services_.emplace(service_name, std::move(part));
+  } catch (const std::exception & e) {
+    error = e.what();
+  } catch (...) {
+    error = "unknown error";
+  }
+  if (!error.empty()) {
+    if (group_added) {
+      stop_group(group);
+    }
+    if (note_failure(failed_a2r_clients_[service_name], error)) {
+      RCLCPP_WARN(
+        logger_, "Failed to make the ROS 2 client of the A2R bridge of service '%s': %s",
+        service_name.c_str(), error.c_str());
+    }
+    return;
+  }
+  if (failed != failed_a2r_clients_.end()) {
+    RCLCPP_INFO(
+      logger_, "Made the ROS 2 client of the A2R bridge of service '%s' after %u failures",
+      service_name.c_str(), failed->second.failures);
+    failed_a2r_clients_.erase(failed);
+  }
+}
+
+void BridgeManager::sync_a2r_services()
+{
+  // The names not bridged: bridge those whose Agnocast service went away, and forget those whose
+  // Agnocast clients are gone.
+  for (auto it = a2r_client_types_.begin(); it != a2r_client_types_.end();) {
+    if (a2r_services_.count(it->first) > 0) {
+      ++it;
+      continue;
+    }
+    const auto view = view_request_topic(it->first);
+    if (view.ok && view.clients == 0) {
+      failed_a2r_clients_.erase(it->first);
+      it = a2r_client_types_.erase(it);
+      continue;
+    }
+    if (view.ok) {
+      show_a2r_client(it->first, it->second);
+    }
+    ++it;
+  }
+  if (a2r_services_.empty()) {
+    return;
+  }
+
+  const auto ros2_services = collect_external_ros2_service_names(container_node_.get());
+  for (auto it = a2r_services_.begin(); it != a2r_services_.end();) {
+    const std::string & service_name = it->first;
+    auto & part = it->second;
+    const auto view = view_request_topic(service_name);
+    if (!view.ok) {
+      ++it;  // Kept as it is until the kernel module can be asked again.
+      continue;
+    }
+    if (view.clients == 0 || view.servers > 0) {
+      RCLCPP_INFO(
+        logger_, "Dropping the A2R bridge of service '%s' (Agnocast clients %d, services %d)",
+        service_name.c_str(), view.clients, view.servers);
+      it = drop_a2r_service(it);
+      continue;
+    }
+
+    const bool ros2_service = ros2_services.count(service_name) > 0;
+    if (ros2_service && !part.server && retry_due(part.server_retry)) {
+      rclcpp::CallbackGroup::SharedPtr group;
+      std::string error;
+      try {
+        group = container_node_->create_callback_group(
+          rclcpp::CallbackGroupType::MutuallyExclusive, false);
+        set_bridge_direction(group, false);
+        auto server = BridgeLoader::create_a2r_service_agnocast_server(
+          container_node_, service_name, part.type, rclcpp::ServicesQoS(), part.client, group);
+        executor_->add_callback_group(group, container_node_->get_node_base_interface());
+        part.server = std::move(server);
+        part.server_group = group;
+        part.server_retry = {};
+      } catch (const std::exception & e) {
+        error = e.what();
+      } catch (...) {
+        error = "unknown error";
+      }
+      if (!error.empty()) {
+        if (note_failure(part.server_retry, error)) {
+          RCLCPP_WARN(
+            logger_, "Failed to add the Agnocast service of the A2R bridge of service '%s': %s",
+            service_name.c_str(), error.c_str());
+        }
+        // Each try registers the Agnocast service with the kernel module, which does not reuse the
+        // endpoint numbers of a topic, so the tries must end.
+        if (give_up_if_too_long(part.server_retry)) {
+          RCLCPP_WARN(
+            logger_,
+            "Gave up adding the Agnocast service of the A2R bridge of service '%s' after %u "
+            "failures; it is tried again when the bridge is made again.",
+            service_name.c_str(), part.server_retry.failures);
+        }
+      }
+    } else if (!ros2_service && part.server) {
+      // Dropped, not kept: the Agnocast clients would otherwise wait for a service nobody answers.
+      RCLCPP_INFO(
+        logger_, "The ROS 2 service of '%s' is gone; dropping the Agnocast service of its bridge",
+        service_name.c_str());
+      drop_a2r_server(part);
+    }
+    ++it;
+  }
+}
+
+// A request the ROS 2 client still waits a response for holds the Agnocast service through its
+// callback, and the client outlives the service, so the service would stay in the kernel module
+// without a thread. Dropping those requests first breaks the cycle; their callers get no response,
+// as when the ROS 2 service goes away.
+void BridgeManager::drop_a2r_server(A2RService & part)
+{
+  stop_group(part.server_group);
+  part.server_group.reset();
+  if (part.client) {
+    const size_t pruned =
+      std::static_pointer_cast<vendor_rclcpp::GenericClient>(part.client)->prune_pending_requests();
+    if (pruned > 0) {
+      RCLCPP_INFO(logger_, "Dropped %zu requests waiting for a response", pruned);
+    }
+  }
+  part.server.reset();
+}
+
+std::map<std::string, BridgeManager::A2RService>::iterator BridgeManager::drop_a2r_service(
+  std::map<std::string, A2RService>::iterator it)
+{
+  drop_a2r_server(it->second);
+  stop_group(it->second.client_group);
+  return a2r_services_.erase(it);
 }
 
 bool BridgeManager::retry_due(const RetryState & state)

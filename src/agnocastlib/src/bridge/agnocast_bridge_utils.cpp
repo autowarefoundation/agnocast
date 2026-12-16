@@ -227,6 +227,39 @@ std::set<std::string> collect_external_ros2_client_service_names(rclcpp::Node * 
 }
 #endif
 
+std::set<std::string> collect_external_ros2_service_names(rclcpp::Node * node)
+{
+  std::set<std::string> service_names;
+  if (node == nullptr) {
+    return service_names;
+  }
+
+  const std::string self_name = node->get_name();
+  const std::string self_ns = node->get_namespace();
+  const auto graph = node->get_node_graph_interface();
+
+  for (const auto & full_name : node->get_node_names()) {
+    const auto [ns, name] = split_full_node_name(full_name);
+
+    // The container node holds the ROS 2 service of every R2A bridge, which is not one an A2R
+    // bridge can forward to.
+    if (name == self_name && ns == self_ns) {
+      continue;
+    }
+
+    // The node may have left the graph since get_node_names().
+    try {
+      for (const auto & entry : graph->get_service_names_and_types_by_node(name, ns)) {
+        service_names.insert(entry.first);
+      }
+    } catch (const std::exception &) {
+      continue;
+    }
+  }
+
+  return service_names;
+}
+
 rclcpp::QoS get_service_qos(const std::string & service_name)
 {
   const std::string request_topic_name = create_service_request_topic_name(service_name);

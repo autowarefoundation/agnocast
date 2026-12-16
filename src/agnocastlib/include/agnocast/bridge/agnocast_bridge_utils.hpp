@@ -77,6 +77,8 @@ SubscriberCountResult get_agnocast_subscriber_count(const std::string & topic_na
 #if RCLCPP_VERSION_MAJOR < 28
 std::set<std::string> collect_external_ros2_client_service_names(rclcpp::Node * node);
 #endif
+// The services of the ROS 2 graph, leaving out those of `node` itself (the bridge's own).
+std::set<std::string> collect_external_ros2_service_names(rclcpp::Node * node);
 rclcpp::QoS get_service_qos(const std::string & service_name);
 bool is_agnocast_service_alive(const std::string & service_name, std::string & reason);
 std::pair<std::string, std::string> split_full_node_name(const std::string & fqn);
