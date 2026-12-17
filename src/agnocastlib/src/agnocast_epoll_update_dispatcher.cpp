@@ -36,12 +36,14 @@ EpollUpdateTracker EpollUpdateDispatcher::register_tracker()
   return {new_id, context};
 }
 
-void EpollUpdateDispatcher::request_update_all()
+void EpollUpdateDispatcher::request_update_all(const rclcpp::CallbackGroup * group)
 {
   std::lock_guard<std::mutex> lock(mutex_);
   for (auto & [id, context] : trackers_) {
     context->need_update.store(true, std::memory_order_release);
-    write_wake_fd(context->wake_fd);
+    if (group != nullptr && context->wake_group == group) {
+      write_wake_fd(context->wake_fd);
+    }
   }
 }
 
@@ -68,13 +70,14 @@ EpollUpdateTracker::~EpollUpdateTracker()
   }
 }
 
-void EpollUpdateTracker::set_wake_fd(int fd)
+void EpollUpdateTracker::set_wake_fd(int fd, const rclcpp::CallbackGroup * group)
 {
   if (!context_) {
     return;
   }
   std::lock_guard<std::mutex> lock(EpollUpdateDispatcher::get_instance().mutex_);
   context_->wake_fd = fd;
+  context_->wake_group = fd == -1 ? nullptr : group;
 }
 
 bool EpollUpdateTracker::take_update_request()

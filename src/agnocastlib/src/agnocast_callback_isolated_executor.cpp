@@ -41,10 +41,11 @@ bool group_has_ros2_entity(const rclcpp::CallbackGroup::SharedPtr & group)
 
 // The bridge's Agnocast child for a group with no ROS 2 entity. The base class wakes every
 // next_exec_timeout_ms to look for ROS 2 work, new Agnocast entities (an update request only sets a
-// flag) and a stop (cancel() only clears a flag). This one waits without a timeout instead, and
-// update requests and cancel_child() write an eventfd that wakes it. An idle bridge thread then
-// costs no wakeups instead of 20 a second. Whether a group has a ROS 2 entity is decided once, when
-// its child is made: the bridge adds a group to the executor only after making its entities.
+// flag) and a stop (cancel() only clears a flag). This one waits without a timeout instead, and a
+// new Agnocast entity of its group and cancel_child() write an eventfd that wakes it. A new entity
+// of another group is not its work, so that request waits for its next wake. An idle bridge thread
+// then costs no wakeups instead of 20 a second. Whether a group has a ROS 2 entity is decided once,
+// when its child is made: the bridge adds a group to the executor only after making its entities.
 class BlockingDedicatedAgnocastExecutor : public SingleThreadedAgnocastExecutor
 {
   // -1 when it could not be made: then this executor must not be used.
@@ -69,7 +70,7 @@ class BlockingDedicatedAgnocastExecutor : public SingleThreadedAgnocastExecutor
   }
 
 public:
-  BlockingDedicatedAgnocastExecutor()
+  explicit BlockingDedicatedAgnocastExecutor(const rclcpp::CallbackGroup::SharedPtr & group)
   : SingleThreadedAgnocastExecutor(rclcpp::ExecutorOptions{}, -1 /*untimed*/),
     wake_fd_(make_wake_fd(*epoll_manager_))
   {
@@ -80,13 +81,13 @@ public:
         strerror(errno));
       return;
     }
-    epoll_update_tracker_.set_wake_fd(wake_fd_);
+    epoll_update_tracker_.set_wake_fd(wake_fd_, group.get());
   }
 
   ~BlockingDedicatedAgnocastExecutor() override
   {
     if (wake_fd_ != -1) {
-      epoll_update_tracker_.set_wake_fd(-1);
+      epoll_update_tracker_.set_wake_fd(-1, nullptr);
       close(wake_fd_);
     }
   }
@@ -203,7 +204,7 @@ void CallbackIsolatedAgnocastExecutor::spin()
       } else {
         std::shared_ptr<SingleThreadedAgnocastExecutor> agnocast_executor;
         if (agnocast::is_bridge_process && !group_has_ros2_entity(group)) {
-          auto blocking = std::make_shared<BlockingDedicatedAgnocastExecutor>();
+          auto blocking = std::make_shared<BlockingDedicatedAgnocastExecutor>(group);
           // Not fatal when it cannot wake: only this child's idle wakeups come back.
           if (blocking->can_wake()) {
             agnocast_executor = std::move(blocking);
