@@ -199,12 +199,12 @@ bool ServiceBridgeItem::ros2_service_exists(const ServiceBridgeDeps & deps)
 // Returns false if no external ROS 2 client for the target service exists or if an exception occurs
 // while checking it (the reason will be set in the error string).
 //
-// This is the ROS 2 side demand signal for an R2A service bridge, symmetric with
-// has_external_ros2_subscriber() for pub/sub. An R2A bridge costs a callback group, which
-// CallbackIsolatedAgnocastExecutor backs with a thread and an epoll of its own. Gating on this
-// signal keeps that cost proportional to actual use. Ungated, every service pays it
+// This is the ROS 2 side demand signal for an R2A service bridge, as an external ROS 2
+// subscriber is for the A2R receiver of a pub/sub bridge. An R2A bridge costs a callback group,
+// which CallbackIsolatedAgnocastExecutor backs with a thread and an epoll of its own. Gating on
+// this signal keeps that cost proportional to actual use. Ungated, every service pays it
 // unconditionally, and at scale (every agnocast::Node auto-creates six parameter services) that
-// exhausts the manager's file descriptors.
+// adds up to many idle threads, each with an epoll of its own.
 bool ServiceBridgeItem::ros2_client_exists(const ServiceBridgeDeps & deps)
 {
   try {

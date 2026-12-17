@@ -131,13 +131,8 @@ uint32_t get_publisher_count_core(const std::string & topic_name)
     count--;
   }
 
-  uint32_t ros2_count = args.ret_ros2_publisher_num;
-  // If an A2R bridge exists, exclude the ROS 2 publisher created by the bridge
-  if (args.ret_a2r_bridge_exist && ros2_count > 0) {
-    ros2_count--;
-  }
-
-  return count + ros2_count;
+  // The bridge manager writes only the ROS 2 publishers outside the bridge.
+  return count + args.ret_ros2_publisher_num;
 }
 
 void close_notify_eventfd(int notify_eventfd)
@@ -156,7 +151,7 @@ GenericSubscription::TypeSupportBundle GenericSubscription::load_typesupport_imp
   const std::string & topic_type)
 {
   TypeSupportBundle result;
-  result.library = rclcpp::get_typesupport_library(topic_type, "rosidl_typesupport_cpp");
+  result.library = get_typesupport_library_cached(topic_type, "rosidl_typesupport_cpp");
   // rclcpp::get_typesupport_handle() was deprecated in Jazzy (rclcpp 28) in favor of
   // rclcpp::get_message_typesupport_handle() to distinguish message handles from service handles.
 #if RCLCPP_VERSION_MAJOR >= 28

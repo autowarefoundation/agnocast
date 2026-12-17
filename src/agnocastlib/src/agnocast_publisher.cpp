@@ -117,13 +117,8 @@ uint32_t get_subscription_count_core(const std::string & topic_name)
     inter_count--;
   }
 
-  uint32_t ros2_count = args.ret_ros2_subscriber_num;
-  // If an R2A bridge exists, exclude the ROS 2 subscriber created by the bridge
-  if (args.ret_r2a_bridge_exist && ros2_count > 0) {
-    ros2_count--;
-  }
-
-  return inter_count + args.ret_same_process_subscriber_num + ros2_count;
+  // The bridge manager writes only the ROS 2 subscribers outside the bridge.
+  return inter_count + args.ret_same_process_subscriber_num + args.ret_ros2_subscriber_num;
 }
 
 uint32_t get_same_process_subscription_count_core(const std::string & topic_name)
@@ -280,9 +275,9 @@ void GenericPublisher::load_type_support(const std::string & topic_type)
   // fail to load or an invalid message type name is provided. These
   // exceptions are not handled here, causing the constructor to exit
   // immediately.
-  ts_lib_ = rclcpp::get_typesupport_library(topic_type, "rosidl_typesupport_cpp");
+  ts_lib_ = get_typesupport_library_cached(topic_type, "rosidl_typesupport_cpp");
   ts_lib_introspection_ =
-    rclcpp::get_typesupport_library(topic_type, "rosidl_typesupport_introspection_cpp");
+    get_typesupport_library_cached(topic_type, "rosidl_typesupport_introspection_cpp");
 #if RCLCPP_VERSION_MAJOR >= 28
   type_support_handle_ =
     rclcpp::get_message_typesupport_handle(topic_type, "rosidl_typesupport_cpp", *ts_lib_);

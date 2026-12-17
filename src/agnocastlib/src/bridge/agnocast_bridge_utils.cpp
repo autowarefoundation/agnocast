@@ -67,13 +67,11 @@ std::string type_name_for_kmod(const std::string & topic_name, const std::string
 }
 
 const topic_endpoint_ret * find_bridge_source_endpoint(
-  const std::vector<topic_endpoint_ret> & endpoints, const bool is_r2a,
-  const std::set<topic_local_id_t> & failed_ids)
+  const std::vector<topic_endpoint_ret> & endpoints, const bool is_r2a)
 {
   const auto source =
-    std::find_if(endpoints.begin(), endpoints.end(), [&](const topic_endpoint_ret & ep) {
-      return ep.is_publisher != is_r2a && !ep.is_bridge && ep.type_name[0] != '\0' &&
-             failed_ids.count(ep.id) == 0;
+    std::find_if(endpoints.begin(), endpoints.end(), [is_r2a](const topic_endpoint_ret & ep) {
+      return ep.is_publisher != is_r2a && !ep.is_bridge && ep.type_name[0] != '\0';
     });
   return source == endpoints.end() ? nullptr : &*source;
 }
@@ -110,6 +108,11 @@ std::string get_bridge_node_name(const uint64_t self_ipc_ns_inode)
   }
 
   return node_name;
+}
+
+bool is_node_name_shared(const std::vector<std::string> & node_names, const std::string & full_name)
+{
+  return std::count(node_names.begin(), node_names.end(), full_name) > 1;
 }
 
 rclcpp::QoS get_subscriber_qos(const std::string & topic_name, topic_local_id_t subscriber_id)
@@ -192,76 +195,6 @@ PublisherCountResult get_agnocast_publisher_count(const std::string & topic_name
   }
 
   return {total_pubs, args.ret_r2a_bridge_exist};
-}
-
-bool update_ros2_subscriber_num(const rclcpp::Node * node, const std::string & topic_name)
-{
-  if (node == nullptr) {
-    return false;
-  }
-
-  size_t ros2_count = node->count_subscribers(topic_name);
-
-  struct ioctl_set_ros2_subscriber_num_args args = {};
-  args.topic_name = {topic_name.c_str(), topic_name.size()};
-  args.ros2_subscriber_num = static_cast<uint32_t>(ros2_count);
-
-  if (ioctl(agnocast_fd, AGNOCAST_SET_ROS2_SUBSCRIBER_NUM_CMD, &args) < 0) {
-    RCLCPP_ERROR(logger, "AGNOCAST_SET_ROS2_SUBSCRIBER_NUM_CMD failed: %s", strerror(errno));
-    return false;
-  }
-  return true;
-}
-
-bool update_ros2_publisher_num(const rclcpp::Node * node, const std::string & topic_name)
-{
-  if (node == nullptr) {
-    return false;
-  }
-
-  size_t ros2_count = node->count_publishers(topic_name);
-
-  struct ioctl_set_ros2_publisher_num_args args = {};
-  args.topic_name = {topic_name.c_str(), topic_name.size()};
-  args.ros2_publisher_num = static_cast<uint32_t>(ros2_count);
-
-  if (ioctl(agnocast_fd, AGNOCAST_SET_ROS2_PUBLISHER_NUM_CMD, &args) < 0) {
-    RCLCPP_ERROR(logger, "AGNOCAST_SET_ROS2_PUBLISHER_NUM_CMD failed: %s", strerror(errno));
-    return false;
-  }
-  return true;
-}
-
-bool has_external_ros2_publisher(const rclcpp::Node * node, const std::string & topic_name)
-{
-  if (node == nullptr) {
-    return false;
-  }
-
-  const std::string self_name = node->get_name();
-  const std::string self_ns = node->get_namespace();
-  const auto publishers = node->get_publishers_info_by_topic(topic_name);
-
-  return std::any_of(
-    publishers.begin(), publishers.end(), [&self_name, &self_ns](const auto & info) {
-      return info.node_name() != self_name || info.node_namespace() != self_ns;
-    });
-}
-
-bool has_external_ros2_subscriber(const rclcpp::Node * node, const std::string & topic_name)
-{
-  if (node == nullptr) {
-    return false;
-  }
-
-  const std::string self_name = node->get_name();
-  const std::string self_ns = node->get_namespace();
-  const auto subscribers = node->get_subscriptions_info_by_topic(topic_name);
-
-  return std::any_of(
-    subscribers.begin(), subscribers.end(), [&self_name, &self_ns](const auto & info) {
-      return info.node_name() != self_name || info.node_namespace() != self_ns;
-    });
 }
 
 #if RCLCPP_VERSION_MAJOR < 28
