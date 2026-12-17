@@ -5,7 +5,7 @@ on:
     types: [opened, labeled, unlabeled, synchronize]
 
 jobs:
-  check-label:
+  check-version-label:
     runs-on: ubuntu-24.04
     steps:
       - name: Check for version update label
