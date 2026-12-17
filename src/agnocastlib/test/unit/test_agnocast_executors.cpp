@@ -1,7 +1,9 @@
 #include "agnocast/agnocast.hpp"
 #include "agnocast/agnocast_callback_isolated_executor.hpp"
 #include "agnocast/agnocast_utils.hpp"
+#include "agnocast/cie_client_utils.hpp"
 #include "agnocast/node/agnocast_node.hpp"
+#include "agnocast_cie_thread_configurator/cie_thread_configurator.hpp"
 
 #include <gtest/gtest.h>
 #include <rcutils/logging.h>
@@ -13,6 +15,7 @@
 #include <cstdarg>
 #include <cstdio>
 #include <cstring>
+#include <fstream>
 #include <functional>
 #include <future>
 #include <thread>
@@ -465,6 +468,51 @@ TEST_F(CallbackIsolatedAgnocastExecutorTest, stop_callback_group_waits_for_a_chi
     << "The child executor must be gone once stop_callback_group() returns";
 }
 
+namespace
+{
+
+// The thread id of the child running group, as the child announces it on the CIE topic; -1 if none
+// comes within 5 s.
+int64_t child_thread_id(
+  const rclcpp::CallbackGroup::SharedPtr & group, const rclcpp::Node::SharedPtr & node)
+{
+  const std::string group_id = agnocast::create_callback_group_id(group, node, {});
+  auto listener = std::make_shared<rclcpp::Node>("child_thread_id_listener");
+  std::atomic<int64_t> thread_id{-1};
+  auto subscription =
+    listener->create_subscription<agnocast_cie_config_msgs::msg::CallbackGroupInfo>(
+      agnocast_cie_thread_configurator::k_callback_group_info_topic,
+      rclcpp::QoS(1000).keep_all().reliable().transient_local(),
+      [&](const agnocast_cie_config_msgs::msg::CallbackGroupInfo & info) {
+        if (info.callback_group_id == group_id) {
+          thread_id = info.thread_id;
+        }
+      });
+  rclcpp::executors::SingleThreadedExecutor listener_executor;
+  listener_executor.add_node(listener);
+  const auto deadline = std::chrono::steady_clock::now() + 5s;
+  while (thread_id < 0 && std::chrono::steady_clock::now() < deadline) {
+    listener_executor.spin_some(10ms);
+  }
+  return thread_id;
+}
+
+// The times the thread has gone to sleep by itself, as in a wait; -1 if it cannot be read.
+int64_t voluntary_context_switches(int64_t thread_id)
+{
+  std::ifstream status("/proc/self/task/" + std::to_string(thread_id) + "/status");
+  const std::string key = "voluntary_ctxt_switches:";
+  std::string line;
+  while (std::getline(status, line)) {
+    if (line.rfind(key, 0) == 0) {
+      return std::stoll(line.substr(key.size()));
+    }
+  }
+  return -1;
+}
+
+}  // namespace
+
 // In the bridge, an Agnocast child waits without a timeout while its group has no ROS 2 entity, so
 // only its wake eventfd brings it back. These tests give the group an Agnocast timer that never
 // fires during the test, so the child has nothing else to wake it.
@@ -484,8 +532,8 @@ protected:
   }
 };
 
-// An Agnocast entity added to the group while the child waits must be picked up: the update request
-// wakes the child.
+// An idle child must not wake by itself, unlike a child that waits for next_exec_timeout_ms, and an
+// Agnocast entity added to the group while it waits must be picked up: the update request wakes it.
 TEST_F(BridgeIdleChildTest, picks_up_an_agnocast_timer_added_while_idle)
 {
   executor =
@@ -515,8 +563,17 @@ TEST_F(BridgeIdleChildTest, picks_up_an_agnocast_timer_added_while_idle)
       std::this_thread::sleep_for(5ms);
     }
   }
+  const int64_t child_tid = child_thread_id(group, node);
+  ASSERT_GE(child_tid, 0) << "The child did not announce its thread";
   // Let the child reach its untimed wait.
   std::this_thread::sleep_for(100ms);
+
+  // A child that waits 50 ms at a time sleeps about 6 times in 300 ms.
+  const int64_t switches_before = voluntary_context_switches(child_tid);
+  std::this_thread::sleep_for(300ms);
+  const int64_t switches_after = voluntary_context_switches(child_tid);
+  ASSERT_GE(switches_before, 0);
+  EXPECT_LE(switches_after - switches_before, 1) << "The idle child woke by itself";
 
   // Act
   std::atomic_bool fired{false};
