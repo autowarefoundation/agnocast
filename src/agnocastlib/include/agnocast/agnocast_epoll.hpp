@@ -73,21 +73,15 @@ public:
 };
 
 /**
- * @brief Handler for an eventfd that only wakes the executor from its epoll wait. The eventfd's
- * number is the event's local id, and handling drains it.
+ * @brief Shutdown handler of the Agnocast executors other than AgnocastOnlyExecutor, which add no
+ * shutdown event. There the Shutdown type also stands for an eventfd that only wakes the executor
+ * from its epoll wait, as the bridge's blocking child executor adds. The eventfd's number is the
+ * event's local id, and handling drains it.
  */
-class WakeEventHandler : public EpollEventHandler
+class WakeEventHandler : public ShutdownEventHandler
 {
 public:
   WakeEventHandler() = default;
-
-  [[nodiscard]] EpollEventType get_type() const override { return EpollEventType::Shutdown; }
-
-  void prepare_epoll(int epoll_fd, const CallbackGroupValidator & validate_callback_group) override
-  {
-    (void)epoll_fd;
-    (void)validate_callback_group;
-  }
 
   void handle(EpollEventLocalID event_local_id) override;
 };
@@ -144,12 +138,6 @@ public:
    * @return true on success, or false on failure.
    */
   [[nodiscard]] bool add_event(int fd, EpollEventType type, EpollEventLocalID local_id) const;
-
-  /**
-   * @brief Replaces the handler of the handler's event type, before any event of that type is
-   * added. The bridge's blocking child executor uses it for its wake eventfd.
-   */
-  void replace_source(std::unique_ptr<EpollEventHandler> handler);
 
   /**
    * @brief Updates the set of events monitored by epoll (e.g., adding or removing events).

@@ -52,9 +52,8 @@ class BlockingDedicatedAgnocastExecutor : public SingleThreadedAgnocastExecutor
 
   static int make_wake_fd(EpollManager & epoll_manager)
   {
-    // The wake eventfd is this executor's only event of the Shutdown type, whose handler here reads
-    // it; other executors keep the default handler.
-    epoll_manager.replace_source(std::make_unique<WakeEventHandler>());
+    // The wake eventfd is this executor's only event of the Shutdown type, whose WakeEventHandler
+    // drains it.
     const int fd = eventfd(0, EFD_NONBLOCK | EFD_CLOEXEC);
     if (fd == -1) {
       return -1;
