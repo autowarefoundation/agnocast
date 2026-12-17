@@ -9,28 +9,12 @@
 #include <sys/syscall.h>
 #include <unistd.h>
 
-#include <algorithm>
 #include <system_error>
 
 namespace agnocast
 {
 
 constexpr int CV_TIMEOUT_MS = 100;
-
-namespace
-{
-
-// Makes room for one more element, growing the capacity as push_back() would, so that the next
-// push_back() or emplace_back() does not allocate.
-template <typename T>
-void reserve_one_more(std::vector<T> & records)
-{
-  if (records.size() == records.capacity()) {
-    records.reserve(std::max<size_t>(1, records.capacity() * 2));
-  }
-}
-
-}  // namespace
 
 AgnocastOnlyCallbackIsolatedExecutor::AgnocastOnlyCallbackIsolatedExecutor(int next_exec_timeout_ms)
 : next_exec_timeout_ms_(next_exec_timeout_ms)
@@ -123,14 +107,13 @@ void AgnocastOnlyCallbackIsolatedExecutor::spin()
         std::make_shared<AgnocastOnlySingleThreadedExecutor>(next_exec_timeout_ms_);
       agnocast_executor->add_callback_group(group, node);
 
-      // Room in every record first: once the thread runs, nothing below may throw, as a thread
-      // dropped unjoined ends the process.
-      reserve_one_more(weak_child_executors_);
-      reserve_one_more(child_threads_);
-      // The thread next: if it cannot be made, nothing is recorded and the executor, dropped here,
-      // releases the group, which a later monitoring round spawns again.
+      weak_child_executors_.push_back(agnocast_executor);
+
+      // The thread last, so that nothing allocates once it runs. If it cannot be made,
+      // child_threads_ is left as it was, the record above is taken out again, and the executor,
+      // dropped here, releases the group, which a later monitoring round spawns again.
       try {
-        child_threads_.emplace_back([executor = agnocast_executor, callback_group_id,
+        child_threads_.emplace_back([executor = std::move(agnocast_executor), callback_group_id,
                                      &client_publisher, &client_publisher_mutex]() {
           auto tid = static_cast<pid_t>(syscall(SYS_gettid));
 
@@ -142,15 +125,13 @@ void AgnocastOnlyCallbackIsolatedExecutor::spin()
           executor->spin();
         });
       } catch (const std::system_error & e) {
+        weak_child_executors_.pop_back();
         ++spawn_failures;
         RCLCPP_ERROR_THROTTLE(
           logger, report_clock, 10000,
           "Could not start a child thread for callback group %s: %s (%zu failures so far)",
           callback_group_id.c_str(), e.what(), spawn_failures);
-        return;
       }
-
-      weak_child_executors_.push_back(agnocast_executor);
     };
 
   {
