@@ -15,7 +15,8 @@
     KUNIT_CASE(test_case_bridge_route_resume_takes_what_came_while_paused),          \
     KUNIT_CASE(test_case_bridge_route_resume_skips_a_held_entry),                    \
     KUNIT_CASE(test_case_bridge_route_publisher_counts_its_groups_ros2_subscribers), \
-    KUNIT_CASE(test_case_bridge_route_subscriber_counts_its_groups_ros2_publishers)
+    KUNIT_CASE(test_case_bridge_route_subscriber_counts_its_groups_ros2_publishers), \
+    KUNIT_CASE(test_case_bridge_route_subscriber_leaves_out_an_exited_bridges_ros2_publishers)
 
 void test_case_bridge_route_rejects_a_non_bridge_endpoint(struct kunit * test);
 void test_case_bridge_route_only_from_the_endpoint_owner(struct kunit * test);
@@ -30,3 +31,5 @@ void test_case_bridge_route_resume_takes_what_came_while_paused(struct kunit * t
 void test_case_bridge_route_resume_skips_a_held_entry(struct kunit * test);
 void test_case_bridge_route_publisher_counts_its_groups_ros2_subscribers(struct kunit * test);
 void test_case_bridge_route_subscriber_counts_its_groups_ros2_publishers(struct kunit * test);
+void test_case_bridge_route_subscriber_leaves_out_an_exited_bridges_ros2_publishers(
+  struct kunit * test);

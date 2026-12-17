@@ -431,6 +431,7 @@ static int insert_subscriber_info(
   (*new_info)->route_by_qos = false;
   (*new_info)->route_qos_is_transient_local = false;
   (*new_info)->route_qos_depth = 0;
+  (*new_info)->route_ros2_peer_num = 0;
   (*new_info)->paused = paused;
   (*new_info)->notify_ctx = notify_ctx;
   INIT_HLIST_NODE(&(*new_info)->node);
@@ -544,6 +545,7 @@ static int insert_publisher_info(
   (*new_info)->route_qos_is_transient_local = false;
   (*new_info)->route_qos_is_reliable = false;
   (*new_info)->route_qos_depth = 0;
+  (*new_info)->route_ros2_peer_num = 0;
   (*new_info)->notify_ctxs = NULL;
   (*new_info)->notify_num = 0;
   (*new_info)->notify_capacity = 0;
@@ -1507,10 +1509,15 @@ static uint32_t ros2_subscriber_num_of(
   return num;
 }
 
+static bool owner_is_alive(const struct agnocast_ns * ns, const pid_t pid);
+
 // Caller holds the namespace lock. The ROS 2 publishers a subscriber is reached from through the
-// bridge: those that the R2A bridge publishers reaching it pass on.
+// bridge: those that the R2A bridge publishers reaching it pass on. A bridge publisher kept only
+// for the entries a subscriber still references is gone, and a bridge that comes after it counts
+// the same ROS 2 publishers again.
 static uint32_t ros2_publisher_num_of(
-  const struct topic_wrapper * wrapper, const topic_local_id_t subscriber_id)
+  const struct agnocast_ns * ns, const struct topic_wrapper * wrapper,
+  const topic_local_id_t subscriber_id)
 {
   const struct subscriber_info * sub_info = find_subscriber_info(wrapper, subscriber_id);
   if (!sub_info) return 0;
@@ -1521,8 +1528,8 @@ static uint32_t ros2_publisher_num_of(
   hash_for_each(wrapper->topic->pub_info_htable, bkt_pub, pub_info, node)
   {
     if (
-      pub_info->is_bridge && !pub_info->removed && pub_info->domain_id == wrapper->domain_id &&
-      bridge_route_allows(pub_info, sub_info))
+      pub_info->is_bridge && !pub_info->removed && owner_is_alive(ns, pub_info->pid) &&
+      pub_info->domain_id == wrapper->domain_id && bridge_route_allows(pub_info, sub_info))
       num += pub_info->route_ros2_peer_num;
   }
   return num;
@@ -1668,7 +1675,7 @@ static int get_publisher_num(
   }
 
   ioctl_ret->ret_ros2_publisher_num = for_subscriber
-                                        ? ros2_publisher_num_of(wrapper, subscriber_id)
+                                        ? ros2_publisher_num_of(ns, wrapper, subscriber_id)
                                         : READ_ONCE(wrapper->topic->ros2_publisher_num);
 
   // Match ROS 2's get_publisher_count: report only same-domain publishers.

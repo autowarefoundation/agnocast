@@ -6,6 +6,7 @@
 #include "agnocast_kunit_helpers.h"
 
 #include <kunit/test.h>
+#include <linux/delay.h>
 #include <linux/string.h>
 
 // The bridge's route ioctl (SET_BRIDGE_ROUTE): routing a bridge endpoint to a QoS group, and
@@ -467,4 +468,43 @@ void test_case_bridge_route_subscriber_counts_its_groups_ros2_publishers(struct 
   KUNIT_ASSERT_EQ(
     test, agnocast_ioctl_get_publisher_num(TOPIC_NAME, current->nsproxy->ipc_ns, &topic_num), 0);
   KUNIT_EXPECT_EQ(test, topic_num.ret_ros2_publisher_num, (uint32_t)4);
+}
+
+// An R2A sender whose bridge exited is kept while the subscriber still references one of its
+// messages, but its ROS 2 publishers are no longer counted: the bridge that comes after it counts
+// them again.
+void test_case_bridge_route_subscriber_leaves_out_an_exited_bridges_ros2_publishers(
+  struct kunit * test)
+{
+  const pid_t old_owner = 1000;
+  uint64_t addr;
+  const topic_local_id_t old_sender = setup_publisher(test, old_owner, 1, false, true, &addr);
+  const topic_local_id_t sub = setup_subscriber(test, 2000, 1, false, false);
+  struct ioctl_set_bridge_route_args args = publisher_route(old_sender);
+  args.by_qos = true;
+  args.qos_depth = 1;
+  args.qos_is_transient_local = false;
+  args.qos_is_reliable = true;
+  args.ros2_peer_num = 3;
+  KUNIT_ASSERT_EQ(
+    test, agnocast_ioctl_set_bridge_route(TOPIC_NAME, current->nsproxy->ipc_ns, old_owner, &args),
+    0);
+  publish(test, old_sender, addr);
+  union ioctl_receive_msg_args ret;
+  KUNIT_ASSERT_EQ(test, receive(test, sub, &ret), 1);
+  KUNIT_EXPECT_EQ(test, ros2_publisher_num_of(test, sub), (uint32_t)3);
+
+  agnocast_enqueue_exit_pid(old_owner);
+  msleep(20);  // for exit_worker_thread to handle the exit
+  KUNIT_ASSERT_TRUE(test, agnocast_is_proc_exited(old_owner));
+  KUNIT_EXPECT_EQ(test, ros2_publisher_num_of(test, sub), (uint32_t)0);
+
+  const pid_t new_owner = 1001;
+  uint64_t new_addr;
+  const topic_local_id_t new_sender = setup_publisher(test, new_owner, 1, false, true, &new_addr);
+  args.id = new_sender;
+  KUNIT_ASSERT_EQ(
+    test, agnocast_ioctl_set_bridge_route(TOPIC_NAME, current->nsproxy->ipc_ns, new_owner, &args),
+    0);
+  KUNIT_EXPECT_EQ(test, ros2_publisher_num_of(test, sub), (uint32_t)3);
 }

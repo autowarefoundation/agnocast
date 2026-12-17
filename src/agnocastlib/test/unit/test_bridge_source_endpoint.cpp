@@ -133,13 +133,18 @@ TEST(Ros2QosMayMatchTest, follows_ros2_and_takes_an_unknown_policy_to_match)
   EXPECT_TRUE(agnocast::ros2_qos_may_match(qos(true, true), qos(false, false)));
   EXPECT_TRUE(agnocast::ros2_qos_may_match(qos(true, false), qos(true, false)));
 
-  // The graph reports a deadline and a liveliness lease as infinite, and so does an endpoint's
-  // actual QoS: those match. A QoS that leaves them unset is taken not to offer them.
+  // The graph reports an unset deadline and liveliness lease as infinite, and an endpoint's actual
+  // QoS may too: either way round, unset and infinite match. A finite deadline asked for is not
+  // offered by an unset one.
   rclcpp::QoS reported = qos(true, false);
   reported.get_rmw_qos_profile().deadline = RMW_DURATION_INFINITE;
   reported.get_rmw_qos_profile().liveliness_lease_duration = RMW_DURATION_INFINITE;
   EXPECT_TRUE(agnocast::ros2_qos_may_match(reported, reported));
-  EXPECT_FALSE(agnocast::ros2_qos_may_match(qos(true, false), reported));
+  EXPECT_TRUE(agnocast::ros2_qos_may_match(qos(true, false), reported));
+  EXPECT_TRUE(agnocast::ros2_qos_may_match(reported, qos(true, false)));
+  rclcpp::QoS with_deadline = qos(true, false);
+  with_deadline.deadline(rclcpp::Duration::from_seconds(1.0));
+  EXPECT_FALSE(agnocast::ros2_qos_may_match(qos(true, false), with_deadline));
 
   rclcpp::QoS unknown = qos(true, true);
   unknown.durability(rclcpp::DurabilityPolicy::Unknown);

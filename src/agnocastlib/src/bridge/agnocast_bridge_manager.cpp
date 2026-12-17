@@ -791,9 +791,7 @@ void BridgeManager::sync_ros2_side(const std::string & topic_name)
   const auto external_publishers =
     static_cast<uint32_t>(std::count_if(publishers.begin(), publishers.end(), is_external));
   // A group's ROS 2 endpoint takes the group's QoS, so only some of the topic's ROS 2 endpoints
-  // match it, and ROS 2 counts only those. Its actual QoS is compared, not the one it was made
-  // with: the graph reports the others' deadline and liveliness lease as infinite, which a QoS
-  // that leaves them unset is taken not to offer.
+  // match it, and ROS 2 counts only those. Its actual QoS is compared, the one DDS matches with.
   const auto matching_subscribers = [&](const rclcpp::QoS & writer_qos) {
     return static_cast<uint32_t>(
       std::count_if(subscribers.begin(), subscribers.end(), [&](const auto & info) {
