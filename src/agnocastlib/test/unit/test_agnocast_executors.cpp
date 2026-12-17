@@ -1,5 +1,9 @@
+#include "agnocast/agnocast.hpp"
 #include "agnocast/agnocast_callback_isolated_executor.hpp"
+#include "agnocast/agnocast_utils.hpp"
+#include "agnocast/cie_client_utils.hpp"
 #include "agnocast/node/agnocast_node.hpp"
+#include "agnocast_cie_thread_configurator/cie_thread_configurator.hpp"
 
 #include <gtest/gtest.h>
 #include <rcutils/logging.h>
@@ -11,6 +15,7 @@
 #include <cstdarg>
 #include <cstdio>
 #include <cstring>
+#include <fstream>
 #include <functional>
 #include <future>
 #include <thread>
@@ -461,6 +466,185 @@ TEST_F(CallbackIsolatedAgnocastExecutorTest, stop_callback_group_waits_for_a_chi
     << "stop_callback_group() must return once the callback has finished";
   EXPECT_FALSE(group->get_associated_with_executor_atomic().load())
     << "The child executor must be gone once stop_callback_group() returns";
+}
+
+namespace
+{
+
+// The thread id of the child running group, as the child announces it on the CIE topic; -1 if none
+// comes within 5 s.
+int64_t child_thread_id(
+  const rclcpp::CallbackGroup::SharedPtr & group, const rclcpp::Node::SharedPtr & node)
+{
+  const std::string group_id = agnocast::create_callback_group_id(group, node, {});
+  auto listener = std::make_shared<rclcpp::Node>("child_thread_id_listener");
+  std::atomic<int64_t> thread_id{-1};
+  auto subscription =
+    listener->create_subscription<agnocast_cie_config_msgs::msg::CallbackGroupInfo>(
+      agnocast_cie_thread_configurator::k_callback_group_info_topic,
+      rclcpp::QoS(1000).keep_all().reliable().transient_local(),
+      [&](const agnocast_cie_config_msgs::msg::CallbackGroupInfo & info) {
+        if (info.callback_group_id == group_id) {
+          thread_id = info.thread_id;
+        }
+      });
+  rclcpp::executors::SingleThreadedExecutor listener_executor;
+  listener_executor.add_node(listener);
+  const auto deadline = std::chrono::steady_clock::now() + 5s;
+  while (thread_id < 0 && std::chrono::steady_clock::now() < deadline) {
+    listener_executor.spin_some(10ms);
+  }
+  return thread_id;
+}
+
+// The times the thread has gone to sleep by itself, as in a wait; -1 if it cannot be read.
+int64_t voluntary_context_switches(int64_t thread_id)
+{
+  std::ifstream status("/proc/self/task/" + std::to_string(thread_id) + "/status");
+  const std::string key = "voluntary_ctxt_switches:";
+  std::string line;
+  while (std::getline(status, line)) {
+    if (line.rfind(key, 0) == 0) {
+      return std::stoll(line.substr(key.size()));
+    }
+  }
+  return -1;
+}
+
+}  // namespace
+
+// In the bridge, an Agnocast child waits without a timeout while its group has no ROS 2 entity, so
+// only its wake eventfd brings it back. These tests give the group an Agnocast timer that never
+// fires during the test, so the child has nothing else to wake it.
+class BridgeIdleChildTest : public CallbackIsolatedAgnocastExecutorTest
+{
+protected:
+  void SetUp() override
+  {
+    CallbackIsolatedAgnocastExecutorTest::SetUp();
+    agnocast::is_bridge_process = true;
+  }
+
+  void TearDown() override
+  {
+    agnocast::is_bridge_process = false;
+    CallbackIsolatedAgnocastExecutorTest::TearDown();
+  }
+};
+
+// An idle child must not wake by itself, unlike a child that waits for next_exec_timeout_ms, and an
+// Agnocast entity added to the group while it waits must be picked up: the update request wakes it.
+TEST_F(BridgeIdleChildTest, picks_up_an_agnocast_timer_added_while_idle)
+{
+  executor =
+    std::make_shared<agnocast::CallbackIsolatedAgnocastExecutor>(rclcpp::ExecutorOptions{}, 50, 1);
+  auto node = std::make_shared<rclcpp::Node>("test_node");
+  auto group = node->create_callback_group(rclcpp::CallbackGroupType::MutuallyExclusive);
+  auto clock = std::make_shared<rclcpp::Clock>(RCL_STEADY_TIME);
+  auto idle_timer = agnocast::create_timer(
+    node.get(), clock, rclcpp::Duration(std::chrono::hours(1)), []() {}, group);
+  executor->add_node(node);
+
+  // Declared before spin_thread, so that they outlive the child: a timer dropped while the child
+  // takes its event ends the process, and the callback writes fired.
+  std::atomic_bool fired{false};
+  agnocast::TimerBase::SharedPtr timer;
+  std::thread spin_thread([this]() { executor->spin(); });
+  struct Cleanup
+  {
+    std::function<void()> run;
+    ~Cleanup() { run(); }
+  } cleanup{[&]() {
+    executor->cancel();
+    spin_thread.join();
+  }};
+
+  {
+    const auto deadline = std::chrono::steady_clock::now() + 10s;
+    while (!group->get_associated_with_executor_atomic().load()) {
+      ASSERT_LT(std::chrono::steady_clock::now(), deadline)
+        << "Timed out waiting for the child to start";
+      std::this_thread::sleep_for(5ms);
+    }
+  }
+  const int64_t child_tid = child_thread_id(group, node);
+  ASSERT_GE(child_tid, 0) << "The child did not announce its thread";
+  // Let the child reach its untimed wait.
+  std::this_thread::sleep_for(100ms);
+
+  // A child that waits 50 ms at a time sleeps about 6 times in 300 ms.
+  const int64_t switches_before = voluntary_context_switches(child_tid);
+  std::this_thread::sleep_for(300ms);
+  const int64_t switches_after = voluntary_context_switches(child_tid);
+  ASSERT_GE(switches_before, 0);
+  EXPECT_LE(switches_after - switches_before, 1) << "The idle child woke by itself";
+
+  // Act
+  timer = agnocast::create_timer(
+    node.get(), clock, rclcpp::Duration(std::chrono::milliseconds(10)),
+    [&fired]() { fired = true; }, group);
+
+  // Assert
+  const auto deadline = std::chrono::steady_clock::now() + 5s;
+  while (!fired && std::chrono::steady_clock::now() < deadline) {
+    std::this_thread::sleep_for(5ms);
+  }
+  EXPECT_TRUE(fired) << "The idle child must wake up for a timer added to its group";
+}
+
+// stop_callback_group() and cancel() must wake an idle child instead of waiting for it forever.
+TEST_F(BridgeIdleChildTest, stop_callback_group_wakes_an_idle_child)
+{
+  executor =
+    std::make_shared<agnocast::CallbackIsolatedAgnocastExecutor>(rclcpp::ExecutorOptions{}, 50, 1);
+  auto node = std::make_shared<rclcpp::Node>("test_node");
+  // Added by hand and removed before the stop, so that the monitoring loop does not spawn a child
+  // for it again once the stop has dropped the old one.
+  auto group = node->create_callback_group(rclcpp::CallbackGroupType::MutuallyExclusive, false);
+  auto clock = std::make_shared<rclcpp::Clock>(RCL_STEADY_TIME);
+  auto idle_timer = agnocast::create_timer(
+    node.get(), clock, rclcpp::Duration(std::chrono::hours(1)), []() {}, group);
+  executor->add_callback_group(group, node->get_node_base_interface());
+
+  std::thread spin_thread([this]() { executor->spin(); });
+  struct Cleanup
+  {
+    std::function<void()> run;
+    ~Cleanup() { run(); }
+  } cleanup{[&]() {
+    executor->cancel();
+    if (spin_thread.joinable()) {
+      spin_thread.join();
+    }
+  }};
+
+  {
+    const auto deadline = std::chrono::steady_clock::now() + 10s;
+    while (!group->get_associated_with_executor_atomic().load()) {
+      ASSERT_LT(std::chrono::steady_clock::now(), deadline)
+        << "Timed out waiting for the child to start";
+      std::this_thread::sleep_for(5ms);
+    }
+  }
+  std::this_thread::sleep_for(100ms);
+
+  // Act
+  executor->remove_callback_group(group);
+  auto stopped = std::async(
+    std::launch::async, [executor = executor, group]() { executor->stop_callback_group(group); });
+
+  // Assert
+  const bool stopped_in_time = stopped.wait_for(5s) == std::future_status::ready;
+  agnocast::TimerBase::SharedPtr waking_timer;
+  if (!stopped_in_time) {
+    // A new Agnocast entity of the group wakes the child, so that the stop returns and the test
+    // fails here instead of hanging in the destructor of the future.
+    waking_timer = agnocast::create_timer(
+      node.get(), clock, rclcpp::Duration(std::chrono::hours(1)), []() {}, group);
+    stopped.wait();
+  }
+  ASSERT_TRUE(stopped_in_time) << "stop_callback_group() must wake the idle child";
+  EXPECT_FALSE(group->get_associated_with_executor_atomic().load());
 }
 
 namespace

@@ -73,6 +73,20 @@ public:
 };
 
 /**
+ * @brief Shutdown handler of the Agnocast executors other than AgnocastOnlyExecutor, which add no
+ * shutdown event. There the Shutdown type also stands for an eventfd that only wakes the executor
+ * from its epoll wait, as the bridge's blocking child executor adds. The eventfd's number is the
+ * event's local id, and handling drains it.
+ */
+class WakeEventHandler : public ShutdownEventHandler
+{
+public:
+  WakeEventHandler() = default;
+
+  void handle(EpollEventLocalID event_local_id) override;
+};
+
+/**
  * @brief Dummy handler used to fill unused slots in the EventHandlerArray.
  * Logs a warning if an event notification is unexpectedly received.
  * Since EpollManager requires every slot in the EventHandlerArray to be populated with a valid
