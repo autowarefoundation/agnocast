@@ -1,6 +1,7 @@
 #pragma once
 
 #include "agnocast/agnocast_ioctl.hpp"
+#include "agnocast/agnocast_utils.hpp"
 #include "agnocast/bridge/agnocast_bridge_msg.hpp"
 
 #include <rclcpp/rclcpp.hpp>
@@ -117,5 +118,47 @@ public:
 
   std::pair<BridgeMsg, std::string> build_message();
 };
+
+// rclcpp::create_generic_publisher() and create_generic_subscription(), with the typesupport
+// library from get_typesupport_library_cached(): rclcpp's own looks it up again, through the whole
+// ament index, for every endpoint, which made most of the time of a bridge's ROS 2 endpoint.
+inline std::shared_ptr<rclcpp::GenericPublisher> create_generic_publisher_cached(
+  const std::shared_ptr<rclcpp::Node> & node, const std::string & topic_name,
+  const std::string & topic_type, const rclcpp::QoS & qos)
+{
+  auto topics = node->get_node_topics_interface();
+  const rclcpp::PublisherOptions options;
+  auto publisher = std::make_shared<rclcpp::GenericPublisher>(
+    topics->get_node_base_interface(),
+    get_typesupport_library_cached(topic_type, "rosidl_typesupport_cpp"), topic_name, topic_type,
+    qos, options);
+  topics->add_publisher(publisher, options.callback_group);
+  return publisher;
+}
+
+template <typename CallbackT>
+std::shared_ptr<rclcpp::GenericSubscription> create_generic_subscription_cached(
+  const std::shared_ptr<rclcpp::Node> & node, const std::string & topic_name,
+  const std::string & topic_type, const rclcpp::QoS & qos, CallbackT && callback,
+  const rclcpp::SubscriptionOptions & options)
+{
+  auto topics = node->get_node_topics_interface();
+  auto ts_lib = get_typesupport_library_cached(topic_type, "rosidl_typesupport_cpp");
+#if RCLCPP_VERSION_MAJOR >= 28
+  // As rclcpp's create_generic_subscription() does from Jazzy on.
+  rclcpp::AnySubscriptionCallback<rclcpp::SerializedMessage, std::allocator<void>> any_callback(
+    *options.get_allocator());
+  any_callback.set(std::forward<CallbackT>(callback));
+  auto subscription = std::make_shared<rclcpp::GenericSubscription>(
+    topics->get_node_base_interface(), std::move(ts_lib), topic_name, topic_type, qos, any_callback,
+    options);
+#else
+  auto subscription = std::make_shared<rclcpp::GenericSubscription>(
+    topics->get_node_base_interface(), std::move(ts_lib), topic_name, topic_type, qos,
+    std::forward<CallbackT>(callback), options);
+#endif
+  topics->add_subscription(subscription, options.callback_group);
+  return subscription;
+}
 
 }  // namespace agnocast
