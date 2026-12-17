@@ -98,11 +98,10 @@ public:
 
   bool can_wake() const { return wake_fd_ != -1; }
 
+  // An update request writes the wake eventfd. The loop sees a stop before it would update.
   void wake() const
   {
-    const uint64_t one = 1;
-    const ssize_t ret = write(wake_fd_, &one, sizeof(one));
-    (void)ret;
+    EpollUpdateDispatcher::get_instance().request_update(epoll_update_tracker_.id());
   }
 };
 
