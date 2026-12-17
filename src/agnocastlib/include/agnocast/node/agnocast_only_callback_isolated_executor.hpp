@@ -61,7 +61,7 @@ public:
   /// Block the calling thread and process Agnocast callbacks in a loop until cancel() is called.
   /// A callback group whose child thread cannot be made (the thread limit is reached, for instance)
   /// is tried again every monitoring round until one can, rather than ending spin() for every
-  /// group, for availability; the error is logged at most every 10 s.
+  /// group, for availability; the error is logged for each group at most every 10 s.
   AGNOCAST_PUBLIC
   void spin() override;
 
