@@ -209,7 +209,7 @@ bool ServiceBridgeItem::ros2_service_exists(const ServiceBridgeDeps & deps)
 // which CallbackIsolatedAgnocastExecutor backs with a thread and an epoll of its own. Gating on
 // this signal keeps that cost proportional to actual use. Ungated, every service pays it
 // unconditionally, and at scale (every agnocast::Node auto-creates six parameter services) that
-// exhausts the manager's file descriptors.
+// adds up to many idle threads, each with an epoll of its own.
 bool ServiceBridgeItem::ros2_client_exists(const ServiceBridgeDeps & deps)
 {
   try {
