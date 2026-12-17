@@ -60,13 +60,16 @@ BridgeMode get_bridge_mode();
 // The type name an endpoint registers with the kmod: empty when it does not fit the kmod's buffer.
 std::string type_name_for_kmod(const std::string & topic_name, const std::string & type_name);
 std::string get_bridge_node_name(uint64_t self_ipc_ns_inode);
+// Whether node_names, as rclcpp::Node::get_node_names() returns them, holds full_name more than
+// once, as when two bridges in one domain share an AGNOCAST_BRIDGE_NODE_NAME_SUFFIX.
+bool is_node_name_shared(
+  const std::vector<std::string> & node_names, const std::string & full_name);
 // The endpoint whose QoS and type a bridge is made with: an Agnocast subscriber of the application
-// for R2A, an Agnocast publisher for A2R. Skipped are the bridges' own endpoints, the ones without
-// a type name (none was given, or it was too long for the kernel module), and `failed_ids`, the
-// ones that a bridge already failed to be created with. nullptr if none is left.
+// for R2A, an Agnocast publisher for A2R. Skipped are the bridges' own endpoints and the ones
+// without a type name (none was given, or it was too long for the kernel module). nullptr if none
+// is left.
 const topic_endpoint_ret * find_bridge_source_endpoint(
-  const std::vector<topic_endpoint_ret> & endpoints, bool is_r2a,
-  const std::set<topic_local_id_t> & failed_ids);
+  const std::vector<topic_endpoint_ret> & endpoints, bool is_r2a);
 rclcpp::QoS get_subscriber_qos(const std::string & topic_name, topic_local_id_t subscriber_id);
 rclcpp::QoS get_publisher_qos(const std::string & topic_name, topic_local_id_t publisher_id);
 // Rebuild a QoS profile from the fields a daemon cross-NS request carries. The
@@ -75,10 +78,6 @@ rclcpp::QoS get_publisher_qos(const std::string & topic_name, topic_local_id_t p
 rclcpp::QoS daemon_request_qos(const BridgeMsgDaemonPubSubPayload & req);
 PublisherCountResult get_agnocast_publisher_count(const std::string & topic_name);
 SubscriberCountResult get_agnocast_subscriber_count(const std::string & topic_name);
-bool update_ros2_subscriber_num(const rclcpp::Node * node, const std::string & topic_name);
-bool update_ros2_publisher_num(const rclcpp::Node * node, const std::string & topic_name);
-bool has_external_ros2_publisher(const rclcpp::Node * node, const std::string & topic_name);
-bool has_external_ros2_subscriber(const rclcpp::Node * node, const std::string & topic_name);
 #if RCLCPP_VERSION_MAJOR < 28
 std::set<std::string> collect_external_ros2_client_service_names(rclcpp::Node * node);
 #endif
