@@ -444,8 +444,10 @@ void test_case_receive_msg_qos_window_wraps_twice(struct kunit * test)
   for (uint32_t i = 0; i < publish_num; ++i) {
     union ioctl_publish_msg_args publish_ret;
     KUNIT_ASSERT_EQ(
-      test, agnocast_ioctl_publish_msg(
-        TOPIC_NAME, current->nsproxy->ipc_ns, publisher_id, ret_addr + i, &publish_ret), 0);
+      test,
+      agnocast_ioctl_publish_msg(
+        TOPIC_NAME, current->nsproxy->ipc_ns, publisher_id, ret_addr + i, &publish_ret),
+      0);
     if (i == 0) {
       first_entry_id = publish_ret.ret_entry_id;
     }
@@ -457,9 +459,11 @@ void test_case_receive_msg_qos_window_wraps_twice(struct kunit * test)
     union ioctl_receive_msg_args receive_ret;
     struct publisher_shm_info pub_shm_infos[KUNIT_PUB_SHM_BUF_SIZE] = {0};
     KUNIT_ASSERT_EQ(
-      test, agnocast_ioctl_receive_msg(
-        TOPIC_NAME, current->nsproxy->ipc_ns, subscriber_id, pub_shm_infos,
-        KUNIT_PUB_SHM_BUF_SIZE, &receive_ret), 0);
+      test,
+      agnocast_ioctl_receive_msg(
+        TOPIC_NAME, current->nsproxy->ipc_ns, subscriber_id, pub_shm_infos, KUNIT_PUB_SHM_BUF_SIZE,
+        &receive_ret),
+      0);
     const uint32_t expected = min_t(uint32_t, qos_depth - received, MAX_RECEIVE_NUM);
     KUNIT_ASSERT_EQ(test, receive_ret.ret_entry_num, expected);
     for (uint32_t i = 0; i < expected; ++i) {
@@ -473,9 +477,11 @@ void test_case_receive_msg_qos_window_wraps_twice(struct kunit * test)
   union ioctl_receive_msg_args receive_ret;
   struct publisher_shm_info pub_shm_infos[KUNIT_PUB_SHM_BUF_SIZE] = {0};
   KUNIT_ASSERT_EQ(
-    test, agnocast_ioctl_receive_msg(
-      TOPIC_NAME, current->nsproxy->ipc_ns, subscriber_id, pub_shm_infos,
-      KUNIT_PUB_SHM_BUF_SIZE, &receive_ret), 0);
+    test,
+    agnocast_ioctl_receive_msg(
+      TOPIC_NAME, current->nsproxy->ipc_ns, subscriber_id, pub_shm_infos, KUNIT_PUB_SHM_BUF_SIZE,
+      &receive_ret),
+    0);
   KUNIT_EXPECT_EQ(test, receive_ret.ret_entry_num, 0);
   KUNIT_EXPECT_FALSE(test, receive_ret.ret_call_again);
 }
