@@ -10,6 +10,7 @@
 #include <chrono>
 #include <iostream>
 #include <list>
+#include <system_error>
 #include <thread>
 #include <unordered_map>
 #include <utility>
@@ -99,6 +100,11 @@ private:
   std::mutex client_publisher_mutex_;
   int get_next_timeout_ms_;
   int monitor_polling_interval_ms_;
+  // A child thread that cannot be made is retried every monitoring round, for availability: one
+  // group waits for a thread instead of the container failing. Its error is reported at most every
+  // 10 s, with the failures counted so far. Guarded by executor_wrappers_mutex_.
+  rclcpp::Clock spawn_report_clock_{RCL_STEADY_TIME};
+  size_t spawn_failures_ = 0;
   rclcpp::CallbackGroup::SharedPtr monitor_callback_group_;
   rclcpp::TimerBase::SharedPtr monitor_timer_;
 };
@@ -188,8 +194,10 @@ void ComponentManagerCallbackIsolated::start_executor_for_callback_group(
   auto it = executor_wrappers.emplace(executor_wrappers.begin(), executor);
   auto & executor_wrapper = *it;
 
-  executor_wrapper.thread_ =
-    std::thread([&executor_wrapper, group_id = std::move(group_id), this]() {
+  // If the thread cannot be made, the wrapper is taken out again and the executor, dropped here,
+  // releases the group, which a later monitoring round starts again.
+  try {
+    executor_wrapper.thread_ = std::thread([&executor_wrapper, group_id, this]() {
       auto tid = syscall(SYS_gettid);
 
       {
@@ -199,6 +207,14 @@ void ComponentManagerCallbackIsolated::start_executor_for_callback_group(
 
       executor_wrapper.executor_->spin();
     });
+  } catch (const std::system_error & e) {
+    ++spawn_failures_;
+    RCLCPP_ERROR_THROTTLE(
+      this->get_logger(), spawn_report_clock_, 10000,
+      "Could not start a child thread for callback group %s: %s (%zu failures so far)",
+      group_id.c_str(), e.what(), spawn_failures_);
+    executor_wrappers.erase(it);
+  }
 }
 
 void ComponentManagerCallbackIsolated::add_node_to_executor(uint64_t node_id)

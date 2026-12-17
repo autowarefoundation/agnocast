@@ -9,10 +9,28 @@
 #include <sys/syscall.h>
 #include <unistd.h>
 
+#include <algorithm>
+#include <system_error>
+
 namespace agnocast
 {
 
 constexpr int CV_TIMEOUT_MS = 100;
+
+namespace
+{
+
+// Makes room for one more element, growing the capacity as push_back() would, so that the next
+// push_back() or emplace_back() does not allocate.
+template <typename T>
+void reserve_one_more(std::vector<T> & records)
+{
+  if (records.size() == records.capacity()) {
+    records.reserve(std::max<size_t>(1, records.capacity() * 2));
+  }
+}
+
+}  // namespace
 
 AgnocastOnlyCallbackIsolatedExecutor::AgnocastOnlyCallbackIsolatedExecutor(int next_exec_timeout_ms)
 : next_exec_timeout_ms_(next_exec_timeout_ms)
@@ -86,9 +104,16 @@ void AgnocastOnlyCallbackIsolatedExecutor::spin()
   std::mutex client_publisher_mutex;
   auto client_publisher = agnocast::create_agnocast_client_publisher();
 
+  // A child thread that cannot be made is retried every monitoring round, for availability: one
+  // group waits for a thread instead of spin() ending for every group. Its error is reported at
+  // most every 10 s, with the failures counted so far. spawn_child_executor runs only on this
+  // thread.
+  rclcpp::Clock report_clock{RCL_STEADY_TIME};
+  size_t spawn_failures = 0;
+
   // Note: spawn_child_executor must be called while holding child_resources_mutex_.
   auto spawn_child_executor =
-    [this, &client_publisher, &client_publisher_mutex](
+    [this, &client_publisher, &client_publisher_mutex, &report_clock, &spawn_failures](
       const rclcpp::CallbackGroup::SharedPtr & group,
       const rclcpp::node_interfaces::NodeBaseInterface::SharedPtr & node) {
       auto agnocast_topics = agnocast::get_agnocast_topics_by_group(group);
@@ -98,20 +123,34 @@ void AgnocastOnlyCallbackIsolatedExecutor::spin()
         std::make_shared<AgnocastOnlySingleThreadedExecutor>(next_exec_timeout_ms_);
       agnocast_executor->add_callback_group(group, node);
 
+      // Room in every record first: once the thread runs, nothing below may throw, as a thread
+      // dropped unjoined ends the process.
+      reserve_one_more(weak_child_executors_);
+      reserve_one_more(child_threads_);
+      // The thread next: if it cannot be made, nothing is recorded and the executor, dropped here,
+      // releases the group, which a later monitoring round spawns again.
+      try {
+        child_threads_.emplace_back([executor = agnocast_executor, callback_group_id,
+                                     &client_publisher, &client_publisher_mutex]() {
+          auto tid = static_cast<pid_t>(syscall(SYS_gettid));
+
+          {
+            std::lock_guard<std::mutex> lock{client_publisher_mutex};
+            agnocast::publish_callback_group_info(client_publisher, tid, callback_group_id);
+          }
+
+          executor->spin();
+        });
+      } catch (const std::system_error & e) {
+        ++spawn_failures;
+        RCLCPP_ERROR_THROTTLE(
+          logger, report_clock, 10000,
+          "Could not start a child thread for callback group %s: %s (%zu failures so far)",
+          callback_group_id.c_str(), e.what(), spawn_failures);
+        return;
+      }
+
       weak_child_executors_.push_back(agnocast_executor);
-
-      child_threads_.emplace_back([executor = std::move(agnocast_executor),
-                                   callback_group_id = std::move(callback_group_id),
-                                   &client_publisher, &client_publisher_mutex]() {
-        auto tid = static_cast<pid_t>(syscall(SYS_gettid));
-
-        {
-          std::lock_guard<std::mutex> lock{client_publisher_mutex};
-          agnocast::publish_callback_group_info(client_publisher, tid, callback_group_id);
-        }
-
-        executor->spin();
-      });
     };
 
   {
