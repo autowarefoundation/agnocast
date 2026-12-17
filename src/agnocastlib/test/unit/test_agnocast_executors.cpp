@@ -634,8 +634,16 @@ TEST_F(BridgeIdleChildTest, stop_callback_group_wakes_an_idle_child)
     std::launch::async, [executor = executor, group]() { executor->stop_callback_group(group); });
 
   // Assert
-  ASSERT_EQ(stopped.wait_for(5s), std::future_status::ready)
-    << "stop_callback_group() must wake the idle child";
+  const bool stopped_in_time = stopped.wait_for(5s) == std::future_status::ready;
+  agnocast::TimerBase::SharedPtr waking_timer;
+  if (!stopped_in_time) {
+    // A new Agnocast entity of the group wakes the child, so that the stop returns and the test
+    // fails here instead of hanging in the destructor of the future.
+    waking_timer = agnocast::create_timer(
+      node.get(), clock, rclcpp::Duration(std::chrono::hours(1)), []() {}, group);
+    stopped.wait();
+  }
+  ASSERT_TRUE(stopped_in_time) << "stop_callback_group() must wake the idle child";
   EXPECT_FALSE(group->get_associated_with_executor_atomic().load());
 }
 
