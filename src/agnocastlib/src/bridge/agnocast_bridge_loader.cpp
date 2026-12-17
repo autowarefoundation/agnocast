@@ -70,7 +70,8 @@ std::function<bool(const ipc_shared_ptr<void> &, const std::shared_ptr<void> &)>
 
 }  // namespace
 
-BridgeLoader::BridgeLoader(const rclcpp::Logger & logger) : logger_(logger)
+BridgeLoader::BridgeLoader(const rclcpp::Logger & logger)
+: logger_(logger), library_paths_(generate_library_paths())
 {
 }
 
@@ -229,17 +230,13 @@ void * BridgeLoader::get_bridge_factory_symbol(
 {
   const char * type_label = is_service ? "service" : "message";
   std::string snake_type = convert_type_to_snake_case(type_name);
-  if (!library_paths_) {
-    library_paths_ = generate_library_paths();
-  }
-  const std::vector<std::string> & lib_paths = *library_paths_;
 
   std::string last_dlopen_error;
-  void * handle = load_library_from_paths(lib_paths, last_dlopen_error);
+  void * handle = load_library_from_paths(library_paths_, last_dlopen_error);
   if (handle == nullptr) {
-    if (!lib_paths.empty()) {
+    if (!library_paths_.empty()) {
       std::string tried_paths;
-      for (const auto & path : lib_paths) {
+      for (const auto & path : library_paths_) {
         tried_paths += "\n  - " + path;
       }
       RCLCPP_WARN(

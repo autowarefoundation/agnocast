@@ -6,7 +6,6 @@
 #include <rclcpp/rclcpp.hpp>
 
 #include <memory>
-#include <optional>
 #include <string>
 #include <unordered_map>
 #include <vector>
@@ -43,7 +42,7 @@ private:
   std::unordered_map<std::string, void *> loaded_libraries_;
   // Where the plugin library may be: found once, as it does not change while the process runs.
   // Finding it walks every prefix of AMENT_PREFIX_PATH, all of them when no plugin is installed.
-  std::optional<std::vector<std::string>> library_paths_;
+  const std::vector<std::string> library_paths_;
 
   static PubsubBridgeResult create_r2a_pubsub_bridge_generic(
     const rclcpp::Node::SharedPtr & node, const std::string & topic_name,
