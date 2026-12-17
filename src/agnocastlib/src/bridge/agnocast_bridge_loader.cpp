@@ -4,6 +4,7 @@
 #include "agnocast/agnocast_client.hpp"
 #include "agnocast/agnocast_service.hpp"
 #include "agnocast/bridge/agnocast_bridge_node.hpp"
+#include "agnocast/bridge/agnocast_bridge_utils.hpp"
 #include "agnocast/vendor/rclcpp/generic_client.hpp"
 #include "agnocast/vendor/rclcpp/generic_service.hpp"
 #include "rclcpp/version.h"
@@ -284,8 +285,8 @@ PubsubBridgeResult BridgeLoader::create_r2a_pubsub_bridge_generic(
   // - Jazzy treats the callback as AnySubscriptionCallback, but if we receive the message as
   //   std::shared_ptr<SerializedMessage>, rclcpp deep-copies the message.
   // Keep the Humble/Jazzy split here for performance optimization.
-  auto sub = node->create_generic_subscription(
-    topic_name, message_type, qos,
+  auto sub = create_generic_subscription_cached(
+    node, topic_name, message_type, qos,
 #if RCLCPP_VERSION_MAJOR >= 28
     [agno_pub](const rclcpp::SerializedMessage & serialized_msg) {
       agno_pub->publish(serialized_msg);
@@ -307,8 +308,8 @@ PubsubBridgeResult BridgeLoader::create_a2r_pubsub_bridge_generic(
   const rclcpp::Node::SharedPtr & node, const std::string & topic_name,
   const std::string & message_type, const rclcpp::QoS & qos)
 {
-  auto ros_pub = node->create_generic_publisher(
-    topic_name, message_type,
+  auto ros_pub = create_generic_publisher_cached(
+    node, topic_name, message_type,
     rclcpp::QoS(agnocast::DEFAULT_QOS_DEPTH).reliable().transient_local());
 
   // auto_add=false: the bridge manager adds this group to the executor explicitly, after the

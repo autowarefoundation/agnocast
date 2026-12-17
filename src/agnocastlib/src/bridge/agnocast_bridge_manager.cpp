@@ -637,8 +637,9 @@ bool BridgeManager::create_pubsub_parts(
       part.message_type = message_type;
       part.receiver_qos = rclcpp::QoS(source.qos_depth).durability(durability);
       part.topic_generation = topic_generation;
-      part.writer = container_node_->create_generic_publisher(
-        topic_name, message_type, rclcpp::QoS(DEFAULT_QOS_DEPTH).reliable().transient_local());
+      part.writer = create_generic_publisher_cached(
+        container_node_, topic_name, message_type,
+        rclcpp::QoS(DEFAULT_QOS_DEPTH).reliable().transient_local());
       a2r_parts_.emplace(topic_name, std::move(part));
     }
   } catch (const std::exception & e) {
