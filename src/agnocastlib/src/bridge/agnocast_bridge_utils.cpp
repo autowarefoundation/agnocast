@@ -110,6 +110,11 @@ std::string get_bridge_node_name(const uint64_t self_ipc_ns_inode)
   return node_name;
 }
 
+bool is_node_name_shared(const std::vector<std::string> & node_names, const std::string & full_name)
+{
+  return std::count(node_names.begin(), node_names.end(), full_name) > 1;
+}
+
 rclcpp::QoS get_subscriber_qos(const std::string & topic_name, topic_local_id_t subscriber_id)
 {
   struct ioctl_get_subscriber_qos_args get_subscriber_qos_args = {};

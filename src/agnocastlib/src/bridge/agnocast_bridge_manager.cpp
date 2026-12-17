@@ -524,6 +524,7 @@ void BridgeManager::sync_pubsub_bridges()
   const bool full_sync = graph_changed || now - last_full_ros2_sync_ >= ROS2_FULL_SYNC_INTERVAL;
   if (full_sync) {
     last_full_ros2_sync_ = now;
+    warn_if_node_name_shared();
   }
   std::set<std::string> bridged_topics;
   for (const auto & entry : r2a_parts_) {
@@ -671,6 +672,28 @@ bool BridgeManager::create_pubsub_parts(
     failed_parts_.erase(failed);
   }
   return true;
+}
+
+void BridgeManager::warn_if_node_name_shared()
+{
+  const std::string self_name = container_node_->get_fully_qualified_name();
+  bool shared = false;
+  try {
+    shared = is_node_name_shared(container_node_->get_node_names(), self_name);
+  } catch (const std::exception & e) {
+    RCLCPP_DEBUG(logger_, "Failed to list the ROS 2 nodes: %s", e.what());
+    return;
+  }
+  if (shared && !node_name_shared_) {
+    // sync_ros2_side() tells the bridge's own endpoints from the others by this name.
+    RCLCPP_WARN(
+      logger_,
+      "Another ROS 2 node is also named '%s'. If it is a bridge with the same "
+      "AGNOCAST_BRIDGE_NODE_NAME_SUFFIX, each takes the other's ROS 2 endpoints for its own, and "
+      "the two do not bridge to each other. Give each bridge its own suffix.",
+      self_name.c_str());
+  }
+  node_name_shared_ = shared;
 }
 
 void BridgeManager::sync_ros2_side(const std::string & topic_name)
