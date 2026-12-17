@@ -32,14 +32,6 @@ public:
   explicit BridgeLoader(const rclcpp::Logger & logger);
   ~BridgeLoader();
 
-  PubsubBridgeResult create_r2a_pubsub_bridge(
-    rclcpp::Node::SharedPtr node, const std::string & topic_name, const std::string & message_type,
-    const rclcpp::QoS & qos);
-
-  PubsubBridgeResult create_a2r_pubsub_bridge(
-    rclcpp::Node::SharedPtr node, const std::string & topic_name, const std::string & message_type,
-    const rclcpp::QoS & qos);
-
   ServiceBridgeEntity create_r2a_service_bridge(
     rclcpp::Node::SharedPtr node, const std::string & service_name,
     const std::string & service_type, const rclcpp::QoS & qos);
@@ -74,14 +66,6 @@ private:
 
   // path -> handle
   std::unordered_map<std::string, void *> loaded_libraries_;
-
-  static PubsubBridgeResult create_r2a_pubsub_bridge_generic(
-    const rclcpp::Node::SharedPtr & node, const std::string & topic_name,
-    const std::string & message_type, const rclcpp::QoS & qos);
-
-  static PubsubBridgeResult create_a2r_pubsub_bridge_generic(
-    const rclcpp::Node::SharedPtr & node, const std::string & topic_name,
-    const std::string & message_type, const rclcpp::QoS & qos);
 
   // Makes its own groups when none are given.
   static ServiceBridgeEntity create_r2a_service_bridge_generic(
