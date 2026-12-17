@@ -69,9 +69,12 @@ jobs:
         run: |
           set -euo pipefail
           git fetch origin ${{ github.base_ref }}
-          if git diff --name-only origin/${{ github.base_ref }}...HEAD -- \
+          # Store the list first so that a git failure fails this step under set -e
+          # instead of being read as "no changes".
+          CHANGED="$(git diff --name-only origin/${{ github.base_ref }}...HEAD -- \
               agnocast_kmod/ src/agnocast_ioctl_wrapper/include/ \
-              .github/kunit/ .github/workflows/kunit.yaml | grep -q .; then
+              .github/kunit/ .github/workflows/kunit.yaml)"
+          if [ -n "$CHANGED" ]; then
             echo "relevant=true" >> "$GITHUB_OUTPUT"
           else
             echo "No kmod changes, skipping KUnit"

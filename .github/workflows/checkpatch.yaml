@@ -29,8 +29,11 @@ jobs:
         id: check_changes
         run: |
           set -euo pipefail
-          if git diff --name-only origin/${{ github.base_ref }}...HEAD -- \
-              agnocast_kmod/ src/agnocast_ioctl_wrapper/include/ | grep -q .; then
+          # Store the list first so that a git failure fails this step under set -e
+          # instead of being read as "no changes".
+          CHANGED="$(git diff --name-only origin/${{ github.base_ref }}...HEAD -- \
+              agnocast_kmod/ src/agnocast_ioctl_wrapper/include/)"
+          if [ -n "$CHANGED" ]; then
             echo "kmod_changed=true" >> "$GITHUB_OUTPUT"
           else
             echo "No kmod changes, skipping checkpatch"
