@@ -3,8 +3,10 @@
 
 #include "agnocast/agnocast_callback_isolated_executor.hpp"
 #include "agnocast/agnocast_ioctl.hpp"
+#include "agnocast/agnocast_subscription.hpp"
 #include "agnocast/agnocast_utils.hpp"
 #include "agnocast/bridge/agnocast_bridge_msg.hpp"
+#include "agnocast/bridge/agnocast_bridge_node.hpp"
 #include "agnocast/bridge/agnocast_bridge_utils.hpp"
 #include "agnocast/cie_client_utils.hpp"
 #include "rclcpp/version.h"
@@ -13,12 +15,17 @@
 #include <unistd.h>
 
 #include <algorithm>
+#include <cerrno>
 #include <chrono>
 #include <cstddef>
 #include <cstring>
 #include <deque>
+#include <iterator>
 #include <mutex>
+#include <set>
+#include <stdexcept>
 #include <string>
+#include <vector>
 
 namespace agnocast
 {
@@ -85,7 +92,7 @@ void BridgeManager::run()
 void BridgeManager::worker_loop()
 {
   // Also the maintenance polling interval, not just a safety net for the CV: the
-  // sweep below must run periodically (bridge teardown, daemon lease expiry) even
+  // sweep below must run periodically (bridge teardown, the ROS 2 side of the bridges) even
   // while no message arrives. Do not drop it in favour of a plain wait().
   constexpr auto WORKER_TIMEOUT = std::chrono::milliseconds(1000);
 
@@ -116,21 +123,13 @@ void BridgeManager::worker_loop()
     if (shutting_down()) {
       break;
     }
-    check_and_create_pubsub_bridges();
-
-    if (shutting_down()) {
-      break;
-    }
-    create_daemon_forced_bridges();
-
-    check_and_remove_pubsub_bridges();
+    sync_pubsub_bridges();
 
     if (shutting_down()) {
       break;
     }
     check_and_update_service_bridges();
 
-    check_and_remove_request_cache();
     check_and_request_shutdown();
   }
 }
@@ -139,6 +138,7 @@ void BridgeManager::start_ros_execution()
 {
   const std::string node_name = get_bridge_node_name(self_ipc_ns_inode_);
   container_node_ = std::make_shared<rclcpp::Node>(node_name);
+  graph_event_ = container_node_->get_graph_event();
 
   // We must not use single-threaded executors because of how service bridges work. Service bridges
   // require two callback groups to execute concurrently. If a single-threaded executor is used, it
@@ -198,8 +198,8 @@ void BridgeManager::parse_and_enqueue(const void * data, std::size_t size)
         return;
       }
       break;
-    case BridgeMsgType::PubSub:
-      if (!validate_variant_size(bridge_msg_wire_size<BridgeMsgPubSubPayload>())) {
+    case BridgeMsgType::Wake:
+      if (!validate_variant_size(BRIDGE_WAKE_MSG_SIZE)) {
         return;
       }
       break;
@@ -255,22 +255,14 @@ void BridgeManager::dispatch_bridge_message(const BridgeMsg & msg)
       active_service_bridges_.emplace(service_name, std::move(sb_item));
       break;
     }
-    case BridgeMsgType::PubSub: {
-      const auto & payload = msg.payload.pubsub;
-      std::string topic_name = static_cast<const char *>(payload.topic_name);
-      topic_local_id_t target_id = payload.target_id;
-      std::string message_type = static_cast<const char *>(payload.message_type);
-
-      request_cache_[topic_name][target_id] = payload;
-
-      create_pubsub_bridge_if_needed(
-        topic_name, request_cache_[topic_name], message_type, payload.direction);
+    case BridgeMsgType::Wake:
+    case BridgeMsgType::DaemonPubSub:
+      // Wake: the endpoints are read from the kernel module on every pass of the worker loop; the
+      // message only wakes the worker, so that a new endpoint is bridged without waiting.
+      // DaemonPubSub: nothing to do, as the parts of every Agnocast topic of the domain are made
+      // from the kernel module's endpoints, whether or not another namespace asks for them, and a
+      // bridge of another namespace reaches them through ROS 2.
       break;
-    }
-    case BridgeMsgType::DaemonPubSub: {
-      register_daemon_pubsub_request(msg.payload.daemon_pubsub);
-      break;
-    }
     case BridgeMsgType::DaemonService: {
       register_daemon_service_request(msg.payload.daemon_service);
       break;
@@ -287,18 +279,6 @@ void BridgeManager::dispatch_bridge_message(const BridgeMsg & msg)
   }
 }
 
-void BridgeManager::register_daemon_pubsub_request(const BridgeMsgDaemonPubSubPayload & req)
-{
-  const std::string topic_name = static_cast<const char *>(req.topic_name);
-  const std::string message_type = static_cast<const char *>(req.type_name);
-
-  const auto forced_until = daemon_force_deadline(std::chrono::steady_clock::now());
-  auto & forced =
-    (req.direction == BridgeDirection::ROS2_TO_AGNOCAST) ? daemon_forced_r2a_ : daemon_forced_a2r_;
-  forced.insert_or_assign(
-    topic_name, DaemonForcedRequest{message_type, daemon_request_qos(req), forced_until});
-}
-
 void BridgeManager::register_daemon_service_request(const BridgeMsgDaemonServicePayload & req)
 {
   const std::string service_name = static_cast<const char *>(req.service_name);
@@ -308,86 +288,6 @@ void BridgeManager::register_daemon_service_request(const BridgeMsgDaemonService
     return;
   }
   it->second.handle_daemon_request();
-}
-
-bool BridgeManager::is_daemon_forced(
-  const std::string & topic_name, BridgeDirection direction) const
-{
-  const auto & forced =
-    (direction == BridgeDirection::ROS2_TO_AGNOCAST) ? daemon_forced_r2a_ : daemon_forced_a2r_;
-  const auto it = forced.find(topic_name);
-  return it != forced.end() &&
-         is_daemon_force_active(it->second.forced_until, std::chrono::steady_clock::now());
-}
-
-void BridgeManager::create_daemon_forced_bridges()
-{
-  for (const bool is_r2a : {true, false}) {
-    auto & forced = is_r2a ? daemon_forced_r2a_ : daemon_forced_a2r_;
-    for (auto it = forced.begin(); it != forced.end();) {
-      const std::string & topic_name = it->first;
-
-      // Lease expired: drop the force and let the normal on-demand lifecycle resume.
-      if (std::chrono::steady_clock::now() >= it->second.forced_until) {
-        it = forced.erase(it);
-        continue;
-      }
-
-      const bool already_active = is_r2a ? active_pubsub_r2a_bridges_.count(topic_name) > 0
-                                         : active_pubsub_a2r_bridges_.count(topic_name) > 0;
-      // The same-graph DDS counterpart check is skipped while forced, but a live
-      // local Agnocast endpoint is still required for the bridge to carry traffic.
-      const auto count = is_r2a ? get_agnocast_subscriber_count(topic_name).count
-                                : get_agnocast_publisher_count(topic_name).count;
-      if (!already_active && count > 0) {
-        activate_daemon_forced_bridge(topic_name, it->second.message_type, it->second.qos, is_r2a);
-      }
-      ++it;
-    }
-  }
-}
-
-void BridgeManager::activate_daemon_forced_bridge(
-  const std::string & topic_name, const std::string & message_type, const rclcpp::QoS & qos,
-  bool is_r2a)
-{
-  try {
-    PubsubBridgeResult result =
-      is_r2a ? loader_->create_r2a_pubsub_bridge(container_node_, topic_name, message_type, qos)
-             : loader_->create_a2r_pubsub_bridge(container_node_, topic_name, message_type, qos);
-    if (!result.entity_handle) {
-      return;
-    }
-    set_bridge_direction(result.callback_group, is_r2a);
-
-    if (is_r2a) {
-      if (!update_ros2_publisher_num(container_node_.get(), topic_name)) {
-        RCLCPP_ERROR(
-          logger_, "Failed to update ROS 2 publisher count for topic '%s'.", topic_name.c_str());
-      }
-      if (result.callback_group) {
-        executor_->add_callback_group(
-          result.callback_group, container_node_->get_node_base_interface());
-      }
-      active_pubsub_r2a_bridges_[topic_name] = result;
-    } else {
-      if (!update_ros2_subscriber_num(container_node_.get(), topic_name)) {
-        RCLCPP_ERROR(
-          logger_, "Failed to update ROS 2 subscriber count for topic '%s'.", topic_name.c_str());
-      }
-      if (result.callback_group) {
-        executor_->add_callback_group(
-          result.callback_group, container_node_->get_node_base_interface());
-      }
-      active_pubsub_a2r_bridges_[topic_name] = result;
-    }
-  } catch (const std::exception & e) {
-    RCLCPP_WARN(
-      logger_, "Failed to create daemon-forced bridge for '%s': %s", topic_name.c_str(), e.what());
-  } catch (...) {
-    RCLCPP_WARN(
-      logger_, "Unknown error creating daemon-forced bridge for '%s'", topic_name.c_str());
-  }
 }
 
 void BridgeManager::request_shutdown()
@@ -424,103 +324,239 @@ std::string BridgeManager::on_socket_request()
   return response;
 }
 
-void BridgeManager::check_and_create_pubsub_bridges()
+namespace
 {
-  for (auto cache_it = request_cache_.begin(); cache_it != request_cache_.end();) {
-    const auto & topic_name = cache_it->first;
-    auto & requests = cache_it->second;
 
-    if (requests.empty()) {
-      cache_it = request_cache_.erase(cache_it);
-      continue;
+// Every Agnocast service request and response topic starts with this (see
+// create_service_request_topic_name() and create_service_response_topic_name()).
+constexpr const char * SERVICE_TOPIC_PREFIX = "/AGNOCAST_SRV_";
+constexpr int LIST_FAILURE_WARN_INTERVAL_MS = 10000;
+// The first sizes of the buffers below, grown on -ENOBUFS.
+constexpr size_t INITIAL_TOPIC_NUM = 256;
+constexpr size_t INITIAL_ENDPOINT_NUM = 16;
+
+struct ListedTopic
+{
+  std::string name;
+  uint32_t domain_id;
+};
+
+// Called only from the worker thread. The buffers are kept and grown on -ENOBUFS.
+// The list holds every topic of the IPC namespace, of all domains and service topics included,
+// and fails as a whole past MAX_TOPIC_NUM topics, as it does for agnocast_ioctl_wrapper's list.
+std::vector<ListedTopic> list_agnocast_topics(bool & ok)
+{
+  static std::vector<char> names(INITIAL_TOPIC_NUM * TOPIC_NAME_BUFFER_SIZE);
+  static std::vector<uint32_t> domains(INITIAL_TOPIC_NUM);
+  ok = false;
+  for (;;) {
+    union ioctl_topic_list_args args = {};
+    args.topic_name_buffer_addr = reinterpret_cast<uint64_t>(names.data());
+    args.domain_id_buffer_addr = reinterpret_cast<uint64_t>(domains.data());
+    args.topic_name_buffer_size = static_cast<uint32_t>(domains.size());
+    if (ioctl(agnocast_fd, AGNOCAST_GET_TOPIC_LIST_CMD, &args) == 0) {
+      std::vector<ListedTopic> topics;
+      topics.reserve(args.ret_topic_num);
+      for (uint32_t i = 0; i < args.ret_topic_num; i++) {
+        const char * name = &names[static_cast<size_t>(i) * TOPIC_NAME_BUFFER_SIZE];
+        topics.push_back({std::string(name, strnlen(name, TOPIC_NAME_BUFFER_SIZE)), domains[i]});
+      }
+      ok = true;
+      return topics;
     }
-
-    const std::string message_type =
-      static_cast<const char *>(requests.begin()->second.message_type);
-
-    create_pubsub_bridge_if_needed(
-      topic_name, requests, message_type, BridgeDirection::ROS2_TO_AGNOCAST);
-    create_pubsub_bridge_if_needed(
-      topic_name, requests, message_type, BridgeDirection::AGNOCAST_TO_ROS2);
-
-    if (requests.empty()) {
-      cache_it = request_cache_.erase(cache_it);
-    } else {
-      ++cache_it;
+    if (errno != ENOBUFS || domains.size() >= MAX_TOPIC_NUM) {
+      return {};
     }
+    const size_t size = std::min(domains.size() * 4, static_cast<size_t>(MAX_TOPIC_NUM));
+    names.resize(size * TOPIC_NAME_BUFFER_SIZE);
+    domains.resize(size);
   }
 }
 
-void BridgeManager::check_and_remove_pubsub_bridges()
+// Called only from the worker thread. The buffer is kept and grown on -ENOBUFS.
+std::vector<topic_endpoint_ret> get_topic_endpoints(
+  const std::string & topic_name, uint32_t domain_id, bool & ok, uint64_t & topic_generation)
 {
-  auto r2a_it = active_pubsub_r2a_bridges_.begin();
-  while (r2a_it != active_pubsub_r2a_bridges_.end()) {
-    const std::string & topic_name = r2a_it->first;
-    auto result = get_agnocast_subscriber_count(topic_name);
-    bool is_demanded_by_ros2 = has_external_ros2_publisher(container_node_.get(), topic_name);
-    if (result.count == -1) {
-      RCLCPP_ERROR(
-        logger_, "Failed to get subscriber count for topic '%s'. Requesting shutdown.",
-        topic_name.c_str());
-      if (ioctl(agnocast_fd, AGNOCAST_NOTIFY_BRIDGE_SHUTDOWN_CMD) < 0) {
-        RCLCPP_ERROR(logger_, "Failed to notify bridge shutdown: %s", strerror(errno));
-      }
-      request_shutdown();
-      return;
+  constexpr size_t MAX_ENDPOINT_NUM = MAX_PUBLISHER_NUM + MAX_SUBSCRIBER_NUM;
+  static std::vector<topic_endpoint_ret> buffer(INITIAL_ENDPOINT_NUM);
+  ok = false;
+  for (;;) {
+    union ioctl_topic_endpoints_args args = {};
+    args.topic_name = {topic_name.c_str(), topic_name.size()};
+    args.endpoint_ret_buffer_addr = reinterpret_cast<uint64_t>(buffer.data());
+    args.endpoint_ret_buffer_size = static_cast<uint32_t>(buffer.size());
+    args.domain_id = domain_id;
+    if (ioctl(agnocast_fd, AGNOCAST_GET_TOPIC_ENDPOINTS_CMD, &args) == 0) {
+      ok = true;
+      topic_generation = args.ret_topic_generation;
+      return {buffer.begin(), buffer.begin() + args.ret_endpoint_num};
+    }
+    if (errno != ENOBUFS || buffer.size() >= MAX_ENDPOINT_NUM) {
+      return {};
+    }
+    buffer.resize(std::min(buffer.size() * 4, MAX_ENDPOINT_NUM));
+  }
+}
+
+// Writes the topic's ROS 2 subscribers and publishers outside the bridge, so that the Agnocast
+// publishers and subscriptions count them.
+void write_ros2_nums(const std::string & topic_name, uint32_t subscribers, uint32_t publishers)
+{
+  struct ioctl_set_ros2_subscriber_num_args sub_args = {};
+  sub_args.topic_name = {topic_name.c_str(), topic_name.size()};
+  sub_args.ros2_subscriber_num = subscribers;
+  if (ioctl(agnocast_fd, AGNOCAST_SET_ROS2_SUBSCRIBER_NUM_CMD, &sub_args) < 0) {
+    throw std::runtime_error(
+      std::string("AGNOCAST_SET_ROS2_SUBSCRIBER_NUM_CMD failed: ") + strerror(errno));
+  }
+  struct ioctl_set_ros2_publisher_num_args pub_args = {};
+  pub_args.topic_name = {topic_name.c_str(), topic_name.size()};
+  pub_args.ros2_publisher_num = publishers;
+  if (ioctl(agnocast_fd, AGNOCAST_SET_ROS2_PUBLISHER_NUM_CMD, &pub_args) < 0) {
+    throw std::runtime_error(
+      std::string("AGNOCAST_SET_ROS2_PUBLISHER_NUM_CMD failed: ") + strerror(errno));
+  }
+}
+
+}  // namespace
+
+void BridgeManager::sync_pubsub_bridges()
+{
+  bool listed = false;
+  const auto topics = list_agnocast_topics(listed);
+  if (!listed) {
+    RCLCPP_WARN_THROTTLE(
+      logger_, *clock_, LIST_FAILURE_WARN_INTERVAL_MS, "Failed to list the Agnocast topics: %s",
+      strerror(errno));
+    return;
+  }
+
+  const uint32_t own_domain = get_ros_domain_id();
+  // By topic and direction (true for R2A), the parts that are to stay.
+  std::set<std::pair<std::string, bool>> wanted;
+  std::set<std::string> new_topics;
+  for (const auto & topic : topics) {
+    // The topics of the Agnocast services carry their requests and responses within Agnocast; the
+    // service bridges handle them.
+    if (topic.domain_id != own_domain || topic.name.rfind(SERVICE_TOPIC_PREFIX, 0) == 0) {
+      continue;
     }
 
-    // A daemon-forced cross-NS bridge is kept alive without a same-graph DDS
-    // counterpart; only a vanished local Agnocast endpoint (count <= 0) removes it.
-    const bool keep_forced = is_daemon_forced(topic_name, BridgeDirection::ROS2_TO_AGNOCAST);
-    if (result.count <= 0 || (!is_demanded_by_ros2 && !keep_forced)) {
-      if (r2a_it->second.callback_group) {
-        // Mirror the add at creation. Remove before stop so the monitoring loop cannot re-spawn
-        // the group mid-teardown.
-        executor_->remove_callback_group(r2a_it->second.callback_group);
-        executor_->stop_callback_group(r2a_it->second.callback_group);
+    bool ok = false;
+    uint64_t generation = 0;
+    const auto endpoints = get_topic_endpoints(topic.name, own_domain, ok, generation);
+    if (!ok) {
+      RCLCPP_WARN_THROTTLE(
+        logger_, *clock_, LIST_FAILURE_WARN_INTERVAL_MS, "Failed to list the endpoints of '%s': %s",
+        topic.name.c_str(), strerror(errno));
+      // The parts are kept until the endpoints can be read again.
+      wanted.emplace(topic.name, true);
+      wanted.emplace(topic.name, false);
+      continue;
+    }
+
+    for (const bool is_r2a : {true, false}) {
+      const topic_endpoint_ret * source = find_bridge_source_endpoint(endpoints, is_r2a);
+      if (source == nullptr) {
+        continue;
       }
-      r2a_it = active_pubsub_r2a_bridges_.erase(r2a_it);
-    } else {
-      if (!update_ros2_publisher_num(container_node_.get(), topic_name)) {
-        RCLCPP_ERROR(
-          logger_, "Failed to update ROS 2 publisher count for topic '%s'.", topic_name.c_str());
+      wanted.emplace(topic.name, is_r2a);
+
+      // Parts made for an earlier generation of the topic are made again.
+      if (is_r2a) {
+        const auto it = r2a_parts_.find(topic.name);
+        if (it != r2a_parts_.end()) {
+          if (it->second.topic_generation == generation) {
+            continue;
+          }
+          stop_group(it->second.bridge.callback_group);
+          r2a_parts_.erase(it);
+        }
+      } else {
+        const auto it = a2r_parts_.find(topic.name);
+        if (it != a2r_parts_.end()) {
+          if (it->second.topic_generation == generation) {
+            continue;
+          }
+          stop_group(it->second.receiver_group);
+          a2r_parts_.erase(it);
+        }
       }
-      ++r2a_it;
+
+      auto failed = failed_parts_.find({topic.name, is_r2a});
+      if (failed != failed_parts_.end() && failed->second.topic_generation != generation) {
+        failed_parts_.erase(failed);
+        failed = failed_parts_.end();
+      }
+      if (failed != failed_parts_.end() && !retry_due(failed->second.retry)) {
+        continue;
+      }
+      if (create_pubsub_parts(topic.name, *source, generation, is_r2a)) {
+        new_topics.insert(topic.name);
+      }
     }
   }
 
-  auto a2r_it = active_pubsub_a2r_bridges_.begin();
-  while (a2r_it != active_pubsub_a2r_bridges_.end()) {
-    const std::string & topic_name = a2r_it->first;
-    auto result = get_agnocast_publisher_count(topic_name);
-    bool is_demanded_by_ros2 = has_external_ros2_subscriber(container_node_.get(), topic_name);
-    if (result.count == -1) {
-      RCLCPP_ERROR(
-        logger_, "Failed to get publisher count for topic '%s'. Requesting shutdown.",
-        topic_name.c_str());
-      if (ioctl(agnocast_fd, AGNOCAST_NOTIFY_BRIDGE_SHUTDOWN_CMD) < 0) {
-        RCLCPP_ERROR(logger_, "Failed to notify bridge shutdown: %s", strerror(errno));
-      }
-      request_shutdown();
-      return;
+  for (auto it = r2a_parts_.begin(); it != r2a_parts_.end();) {
+    if (wanted.count({it->first, true}) > 0) {
+      ++it;
+      continue;
     }
+    stop_group(it->second.bridge.callback_group);
+    it = r2a_parts_.erase(it);
+  }
+  for (auto it = a2r_parts_.begin(); it != a2r_parts_.end();) {
+    if (wanted.count({it->first, false}) > 0) {
+      ++it;
+      continue;
+    }
+    stop_group(it->second.receiver_group);
+    it = a2r_parts_.erase(it);
+  }
+  for (auto it = failed_parts_.begin(); it != failed_parts_.end();) {
+    it = wanted.count(it->first) > 0 ? std::next(it) : failed_parts_.erase(it);
+  }
 
-    const bool keep_forced = is_daemon_forced(topic_name, BridgeDirection::AGNOCAST_TO_ROS2);
-    if (result.count <= 0 || (!is_demanded_by_ros2 && !keep_forced)) {
-      if (a2r_it->second.callback_group) {
-        // Mirror the add at creation. Remove before stop so the monitoring loop cannot re-spawn
-        // the group mid-teardown.
-        executor_->remove_callback_group(a2r_it->second.callback_group);
-        executor_->stop_callback_group(a2r_it->second.callback_group);
-      }
-      a2r_it = active_pubsub_a2r_bridges_.erase(a2r_it);
-    } else {
-      if (!update_ros2_subscriber_num(container_node_.get(), topic_name)) {
-        RCLCPP_ERROR(
-          logger_, "Failed to update ROS 2 subscriber count for topic '%s'.", topic_name.c_str());
-      }
-      ++a2r_it;
+  constexpr auto ROS2_FULL_SYNC_INTERVAL = std::chrono::seconds(5);
+  const auto now = std::chrono::steady_clock::now();
+  // check_and_clear() first: a change of the graph during this sync is then seen by the next one.
+  const bool graph_changed = graph_event_ && graph_event_->check_and_clear();
+  const bool full_sync = graph_changed || now - last_full_ros2_sync_ >= ROS2_FULL_SYNC_INTERVAL;
+  if (full_sync) {
+    last_full_ros2_sync_ = now;
+    warn_if_node_name_shared();
+  }
+  std::set<std::string> bridged_topics;
+  for (const auto & entry : r2a_parts_) {
+    bridged_topics.insert(entry.first);
+  }
+  for (const auto & entry : a2r_parts_) {
+    bridged_topics.insert(entry.first);
+  }
+  for (const auto & topic_name : bridged_topics) {
+    const auto failed = failed_ros2_syncs_.find(topic_name);
+    const auto a2r = a2r_parts_.find(topic_name);
+    const bool due = full_sync || new_topics.count(topic_name) > 0 ||
+                     (failed != failed_ros2_syncs_.end() && retry_due(failed->second)) ||
+                     (a2r != a2r_parts_.end() && a2r->second.receiver_retry.failures > 0 &&
+                      retry_due(a2r->second.receiver_retry));
+    if (!due) {
+      continue;
     }
+    // One topic whose ROS 2 side cannot be synced does not stop the others.
+    try {
+      sync_ros2_side(topic_name);
+      failed_ros2_syncs_.erase(topic_name);
+    } catch (const std::exception & e) {
+      if (note_failure(failed_ros2_syncs_[topic_name], e.what())) {
+        RCLCPP_WARN(
+          logger_, "Failed to sync the ROS 2 side of the bridges of '%s': %s", topic_name.c_str(),
+          e.what());
+      }
+    }
+  }
+  for (auto it = failed_ros2_syncs_.begin(); it != failed_ros2_syncs_.end();) {
+    it = bridged_topics.count(it->first) > 0 ? std::next(it) : failed_ros2_syncs_.erase(it);
   }
 }
 
@@ -545,22 +581,6 @@ void BridgeManager::check_and_update_service_bridges()
   }
 }
 
-void BridgeManager::check_and_remove_request_cache()
-{
-  for (auto cache_it = request_cache_.begin(); cache_it != request_cache_.end();) {
-    const auto & topic_name = cache_it->first;
-    auto & requests = cache_it->second;
-
-    remove_invalid_requests(topic_name, requests);
-
-    if (requests.empty()) {
-      cache_it = request_cache_.erase(cache_it);
-    } else {
-      ++cache_it;
-    }
-  }
-}
-
 void BridgeManager::check_and_request_shutdown()
 {
   struct ioctl_check_and_request_bridge_shutdown_args args = {};
@@ -574,122 +594,239 @@ void BridgeManager::check_and_request_shutdown()
   }
 }
 
-bool BridgeManager::should_create_pubsub_bridge(
-  const std::string & topic_name, BridgeDirection direction) const
+bool BridgeManager::create_pubsub_parts(
+  const std::string & topic_name, const topic_endpoint_ret & source, uint64_t topic_generation,
+  bool is_r2a)
 {
-  if (direction == BridgeDirection::ROS2_TO_AGNOCAST) {
-    if (active_pubsub_r2a_bridges_.count(topic_name) > 0) {
-      return false;
-    }
+  const std::string message_type(
+    static_cast<const char *>(source.type_name),
+    strnlen(static_cast<const char *>(source.type_name), sizeof(source.type_name)));
+  const auto durability = source.qos_is_transient_local ? rclcpp::DurabilityPolicy::TransientLocal
+                                                        : rclcpp::DurabilityPolicy::Volatile;
+  const std::pair<std::string, bool> key{topic_name, is_r2a};
+  const char * direction = is_r2a ? "R2A" : "A2R";
 
-    const auto stats = get_agnocast_subscriber_count(topic_name);
-    if (stats.count <= 0) {
-      return false;
-    }
-
-    return has_external_ros2_publisher(container_node_.get(), topic_name);
-  }
-  if (active_pubsub_a2r_bridges_.count(topic_name) > 0) {
-    return false;
-  }
-
-  const auto stats = get_agnocast_publisher_count(topic_name);
-  if (stats.count <= 0) {
-    return false;
-  }
-
-  return has_external_ros2_subscriber(container_node_.get(), topic_name);
-}
-
-void BridgeManager::create_pubsub_bridge_if_needed(
-  const std::string & topic_name, RequestMap & requests, const std::string & message_type,
-  BridgeDirection direction)
-{
-  if (!should_create_pubsub_bridge(topic_name, direction)) {
-    return;
-  }
-
-  topic_local_id_t qos_source_id = -1;
-  for (const auto & [id, req] : requests) {
-    if (req.direction == direction) {
-      qos_source_id = id;
-      break;
-    }
-  }
-  if (qos_source_id == -1) {
-    return;
-  }
-
+  std::string error;
   try {
-    const bool is_r2a = (direction == BridgeDirection::ROS2_TO_AGNOCAST);
-
-    PubsubBridgeResult result;
     if (is_r2a) {
-      auto qos = get_subscriber_qos(topic_name, qos_source_id);
-      result = loader_->create_r2a_pubsub_bridge(container_node_, topic_name, message_type, qos);
-    } else {
-      auto qos = get_publisher_qos(topic_name, qos_source_id);
-      result = loader_->create_a2r_pubsub_bridge(container_node_, topic_name, message_type, qos);
-    }
-
-    if (result.entity_handle) {
-      set_bridge_direction(result.callback_group, is_r2a);
-      if (is_r2a) {
-        if (!update_ros2_publisher_num(container_node_.get(), topic_name)) {
-          RCLCPP_ERROR(
-            logger_, "Failed to update ROS 2 publisher count for topic '%s'.", topic_name.c_str());
-        }
-        if (result.callback_group) {
-          executor_->add_callback_group(
-            result.callback_group, container_node_->get_node_base_interface());
-        }
-        active_pubsub_r2a_bridges_[topic_name] = result;
-      } else {
-        if (!update_ros2_subscriber_num(container_node_.get(), topic_name)) {
-          RCLCPP_ERROR(
-            logger_, "Failed to update ROS 2 subscriber count for topic '%s'.", topic_name.c_str());
-        }
-        if (result.callback_group) {
-          executor_->add_callback_group(
-            result.callback_group, container_node_->get_node_base_interface());
-        }
-        active_pubsub_a2r_bridges_[topic_name] = result;
+      const auto qos = rclcpp::QoS(source.qos_depth)
+                         .durability(durability)
+                         .reliability(
+                           source.qos_is_reliable ? rclcpp::ReliabilityPolicy::Reliable
+                                                  : rclcpp::ReliabilityPolicy::BestEffort);
+      R2APart part;
+      part.bridge =
+        loader_->create_r2a_pubsub_bridge(container_node_, topic_name, message_type, qos);
+      part.topic_generation = topic_generation;
+      if (!part.bridge.entity_handle) {
+        throw std::runtime_error("the bridge plugin made no subscription");
       }
+      const auto group = part.bridge.callback_group;
+      r2a_parts_.emplace(topic_name, std::move(part));
+      if (group) {
+        set_bridge_direction(group, true);
+        try {
+          executor_->add_callback_group(group, container_node_->get_node_base_interface());
+        } catch (...) {
+          r2a_parts_.erase(topic_name);
+          throw;
+        }
+      }
+    } else {
+      A2RPart part;
+      part.message_type = message_type;
+      part.receiver_qos = rclcpp::QoS(source.qos_depth).durability(durability);
+      part.topic_generation = topic_generation;
+      part.writer = container_node_->create_generic_publisher(
+        topic_name, message_type, rclcpp::QoS(DEFAULT_QOS_DEPTH).reliable().transient_local());
+      a2r_parts_.emplace(topic_name, std::move(part));
     }
-
   } catch (const std::exception & e) {
-    RCLCPP_WARN(
-      logger_, "Failed to create bridge for '%s': %s. Removing invalid request ID %d.",
-      topic_name.c_str(), e.what(), qos_source_id);
-    requests.erase(qos_source_id);
+    error = e.what();
   } catch (...) {
-    RCLCPP_WARN(
-      logger_, "Unknown error creating bridge for '%s'. Removing invalid request ID %d.",
-      topic_name.c_str(), qos_source_id);
-    requests.erase(qos_source_id);
+    error = "unknown error";
   }
+
+  if (!error.empty()) {
+    auto & failed = failed_parts_[key];
+    failed.topic_generation = topic_generation;
+    if (note_failure(failed.retry, error)) {
+      RCLCPP_WARN(
+        logger_, "Failed to make the %s bridge of '%s' (type '%s'): %s", direction,
+        topic_name.c_str(), message_type.c_str(), error.c_str());
+    }
+    if (give_up_if_too_long(failed.retry)) {
+      RCLCPP_WARN(
+        logger_,
+        "Gave up making the %s bridge of '%s' after %u failures; it is tried again when the topic "
+        "is made again.",
+        direction, topic_name.c_str(), failed.retry.failures);
+    }
+    return false;
+  }
+  const auto failed = failed_parts_.find(key);
+  if (failed != failed_parts_.end()) {
+    RCLCPP_INFO(
+      logger_, "Made the %s bridge of '%s' after %u failures", direction, topic_name.c_str(),
+      failed->second.retry.failures);
+    failed_parts_.erase(failed);
+  }
+  return true;
 }
 
-void BridgeManager::remove_invalid_requests(
-  const std::string & topic_name, RequestMap & request_map)
+void BridgeManager::warn_if_node_name_shared()
 {
-  for (auto req_it = request_map.begin(); req_it != request_map.end();) {
-    const auto target_id = req_it->first;
-    const auto & msg = req_it->second;
+  const std::string self_name = container_node_->get_fully_qualified_name();
+  bool shared = false;
+  try {
+    shared = is_node_name_shared(container_node_->get_node_names(), self_name);
+  } catch (const std::exception & e) {
+    RCLCPP_DEBUG(logger_, "Failed to list the ROS 2 nodes: %s", e.what());
+    return;
+  }
+  if (shared && !node_name_shared_) {
+    // sync_ros2_side() tells the bridge's own endpoints from the others by this name.
+    RCLCPP_WARN(
+      logger_,
+      "Another ROS 2 node is also named '%s'. If it is a bridge with the same "
+      "AGNOCAST_BRIDGE_NODE_NAME_SUFFIX, each takes the other's ROS 2 endpoints for its own, and "
+      "the two do not bridge to each other. Give each bridge its own suffix.",
+      self_name.c_str());
+  }
+  node_name_shared_ = shared;
+}
 
-    // Verify liveness by attempting to retrieve QoS.
-    // If the target no longer exists, an exception is thrown.
-    try {
-      if (msg.direction == BridgeDirection::ROS2_TO_AGNOCAST) {
-        get_subscriber_qos(topic_name, target_id);
-      } else {
-        get_publisher_qos(topic_name, target_id);
-      }
-      ++req_it;
-    } catch (...) {
-      req_it = request_map.erase(req_it);
+void BridgeManager::sync_ros2_side(const std::string & topic_name)
+{
+  // The bridge's own endpoints are all on the container node.
+  const std::string self_name = container_node_->get_name();
+  const std::string self_ns = container_node_->get_namespace();
+  const auto is_external = [&self_name, &self_ns](const rclcpp::TopicEndpointInfo & info) {
+    return info.node_name() != self_name || info.node_namespace() != self_ns;
+  };
+  const auto subscribers = container_node_->get_subscriptions_info_by_topic(topic_name);
+  const auto publishers = container_node_->get_publishers_info_by_topic(topic_name);
+  const auto external_subscribers =
+    static_cast<uint32_t>(std::count_if(subscribers.begin(), subscribers.end(), is_external));
+  const auto external_publishers =
+    static_cast<uint32_t>(std::count_if(publishers.begin(), publishers.end(), is_external));
+
+  const auto a2r = a2r_parts_.find(topic_name);
+  if (a2r != a2r_parts_.end()) {
+    auto & part = a2r->second;
+    if (external_subscribers == 0) {
+      // TODO(kobayu858): The writer keeps its history when the receiver is dropped, so a
+      // transient-local ROS 2 subscriber that comes later first gets those old messages, then the
+      // history of a transient-local Agnocast publisher again through the new receiver, some
+      // messages twice. To be fixed by pausing the receiver in the kernel module instead of
+      // dropping it, and by resuming it after the last message it passed on.
+      stop_group(part.receiver_group);
+      part.receiver_group.reset();
+      part.receiver.reset();
+      part.receiver_retry = RetryState{};
+    } else if (!part.receiver && retry_due(part.receiver_retry)) {
+      start_a2r_receiver(topic_name, part);
     }
   }
+
+  write_ros2_nums(topic_name, external_subscribers, external_publishers);
+}
+
+void BridgeManager::start_a2r_receiver(const std::string & topic_name, A2RPart & part)
+{
+  std::string error;
+  try {
+    // auto_add=false: the group is added to the executor below, after the subscription is made, so
+    // that it is never classified before its subscription exists.
+    auto group =
+      container_node_->create_callback_group(rclcpp::CallbackGroupType::MutuallyExclusive, false);
+    agnocast::SubscriptionOptions options;
+    options.ignore_local_publications = true;
+    options.callback_group = group;
+    auto writer = part.writer;
+    auto receiver = std::make_shared<agnocast::GenericSubscription>(
+      container_node_.get(), topic_name, part.message_type, part.receiver_qos,
+      [writer](const rclcpp::SerializedMessage & serialized_msg) {
+        writer->publish(serialized_msg);
+      },
+      options, agnocast::SubscriptionRole::BridgeInternal);
+    set_bridge_direction(group, false);
+    executor_->add_callback_group(group, container_node_->get_node_base_interface());
+    part.receiver = receiver;
+    part.receiver_group = group;
+  } catch (const std::exception & e) {
+    error = e.what();
+  } catch (...) {
+    error = "unknown error";
+  }
+
+  if (!error.empty()) {
+    if (note_failure(part.receiver_retry, error)) {
+      RCLCPP_WARN(
+        logger_, "Failed to make the A2R receiver of '%s' (type '%s'): %s", topic_name.c_str(),
+        part.message_type.c_str(), error.c_str());
+    }
+    if (give_up_if_too_long(part.receiver_retry)) {
+      RCLCPP_WARN(
+        logger_,
+        "Gave up making the A2R receiver of '%s' after %u failures; it is tried again when the "
+        "topic has a ROS 2 subscriber again after none, or is made again.",
+        topic_name.c_str(), part.receiver_retry.failures);
+    }
+    return;
+  }
+  if (part.receiver_retry.failures > 0) {
+    RCLCPP_INFO(
+      logger_, "Made the A2R receiver of '%s' after %u failures", topic_name.c_str(),
+      part.receiver_retry.failures);
+  }
+  part.receiver_retry = RetryState{};
+}
+
+void BridgeManager::stop_group(const rclcpp::CallbackGroup::SharedPtr & group)
+{
+  if (!group) {
+    return;
+  }
+  // Mirror the add at creation. Remove before stop so the monitoring loop cannot re-spawn the
+  // group mid-teardown.
+  executor_->remove_callback_group(group);
+  executor_->stop_callback_group(group);
+}
+
+bool BridgeManager::retry_due(const RetryState & state)
+{
+  return !state.gave_up &&
+         (state.failures == 0 || std::chrono::steady_clock::now() >= state.next_try);
+}
+
+bool BridgeManager::note_failure(RetryState & state, const std::string & error)
+{
+  constexpr uint32_t MAX_SHIFT = 5;  // 1 s << 5 = 32 s, capped below.
+  constexpr auto MAX_WAIT = std::chrono::seconds(30);
+  if (state.failures == 0) {
+    state.first_failure = std::chrono::steady_clock::now();
+  }
+  state.failures++;
+  const auto wait = std::min<std::chrono::seconds>(
+    std::chrono::seconds(1U << std::min(state.failures - 1, MAX_SHIFT)), MAX_WAIT);
+  state.next_try = std::chrono::steady_clock::now() + wait;
+  const bool warn = state.failures == 1 || error != state.error;
+  state.error = error;
+  return warn;
+}
+
+bool BridgeManager::give_up_if_too_long(RetryState & state)
+{
+  // 11 tries: the first, then after waits of 1, 2, 4, 8 and 16 s, then of 30 s.
+  constexpr auto PART_RETRY_PERIOD = std::chrono::minutes(3);
+  if (
+    state.gave_up || state.failures == 0 ||
+    std::chrono::steady_clock::now() - state.first_failure < PART_RETRY_PERIOD) {
+    return false;
+  }
+  state.gave_up = true;
+  return true;
 }
 
 }  // namespace agnocast

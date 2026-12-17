@@ -117,13 +117,8 @@ uint32_t get_subscription_count_core(const std::string & topic_name)
     inter_count--;
   }
 
-  uint32_t ros2_count = args.ret_ros2_subscriber_num;
-  // If an R2A bridge exists, exclude the ROS 2 subscriber created by the bridge
-  if (args.ret_r2a_bridge_exist && ros2_count > 0) {
-    ros2_count--;
-  }
-
-  return inter_count + args.ret_same_process_subscriber_num + ros2_count;
+  // The bridge manager writes only the ROS 2 subscribers outside the bridge.
+  return inter_count + args.ret_same_process_subscriber_num + args.ret_ros2_subscriber_num;
 }
 
 uint32_t get_same_process_subscription_count_core(const std::string & topic_name)
@@ -169,12 +164,11 @@ void PublisherBase::init_base(
 
   if (role == PublisherRole::Default) {
     if (!type_name.empty()) {
-      register_pubsub_bridge_by_type_name(
-        topic_name_, id_, type_name, BridgeDirection::AGNOCAST_TO_ROS2);
+      notify_bridge_of_pubsub();
     } else {
       RCLCPP_ERROR(
         logger,
-        "A2R bridge registration is skipped because the type_name is empty (topic: '%s'). "
+        "The A2R bridge does not use this publisher, as its type name is empty (topic: '%s'). "
         "Please make sure to specify the valid message type in normal use case.",
         topic_name_.c_str());
     }
@@ -262,8 +256,17 @@ TypeErasedPublisher::TypeErasedPublisher(
 ipc_shared_ptr<void> TypeErasedPublisher::borrow_loaned_message(size_t size)
 {
   increment_borrowed_publisher_num();
-  void * ptr = ::operator new(size);
-  return ipc_shared_ptr<void>(ptr, topic_name_, id_);
+  // A failed allocation must not leave the calling thread in shared-memory mode.
+  // The loan's control block can also throw after storage has been allocated.
+  void * ptr = nullptr;
+  try {
+    ptr = ::operator new(size);
+    return ipc_shared_ptr<void>(ptr, topic_name_, id_);
+  } catch (...) {
+    decrement_borrowed_publisher_num();
+    ::operator delete(ptr);
+    throw;
+  }
 }
 
 void GenericPublisher::load_type_support(const std::string & topic_type)
@@ -272,9 +275,9 @@ void GenericPublisher::load_type_support(const std::string & topic_type)
   // fail to load or an invalid message type name is provided. These
   // exceptions are not handled here, causing the constructor to exit
   // immediately.
-  ts_lib_ = rclcpp::get_typesupport_library(topic_type, "rosidl_typesupport_cpp");
+  ts_lib_ = get_typesupport_library_cached(topic_type, "rosidl_typesupport_cpp");
   ts_lib_introspection_ =
-    rclcpp::get_typesupport_library(topic_type, "rosidl_typesupport_introspection_cpp");
+    get_typesupport_library_cached(topic_type, "rosidl_typesupport_introspection_cpp");
 #if RCLCPP_VERSION_MAJOR >= 28
   type_support_handle_ =
     rclcpp::get_message_typesupport_handle(topic_type, "rosidl_typesupport_cpp", *ts_lib_);

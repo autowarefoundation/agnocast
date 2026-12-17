@@ -5,6 +5,7 @@
 
 #include <cstdlib>
 #include <string>
+#include <vector>
 
 namespace
 {
@@ -56,6 +57,17 @@ TEST_F(GetBridgeNodeNameTest, too_long_suffix_falls_back_to_default)
   const std::string long_suffix(256, 'a');
   setenv("AGNOCAST_BRIDGE_NODE_NAME_SUFFIX", long_suffix.c_str(), 1);
   EXPECT_EQ(agnocast::get_bridge_node_name(123), default_name_for(123));
+}
+
+TEST(IsNodeNameSharedTest, true_only_when_the_name_is_listed_more_than_once)
+{
+  const std::string self = "/agnocast_bridge_node_planning";
+  EXPECT_FALSE(agnocast::is_node_name_shared({}, self));
+  EXPECT_FALSE(agnocast::is_node_name_shared({self, "/talker"}, self));
+  // Another namespace, or a longer name with the same start, is another node.
+  EXPECT_FALSE(agnocast::is_node_name_shared(
+    {self, "/ns/agnocast_bridge_node_planning", "/agnocast_bridge_node_planning_2"}, self));
+  EXPECT_TRUE(agnocast::is_node_name_shared({self, "/talker", self}, self));
 }
 
 }  // namespace

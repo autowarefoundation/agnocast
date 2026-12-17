@@ -52,29 +52,35 @@ struct PublisherOptions
  *
  * Encodes two properties of a publisher:
  *   - whether it is used by the bridge implementation itself
- *   - whether it should issue an A2R bridge request on construction
+ *   - whether it wakes the bridge manager on construction
  *
- *   | Role            | kmod `is_bridge` | bridge request issued |
- *   |-----------------|------------------|-----------------------|
- *   | Default         | false            | yes (A2R)             |
- *   | AgnocastOnly    | false            | no                    |
- *   | BridgeInternal  | true             | no                    |
+ * The bridge manager decides what to bridge from the endpoints it reads from the kmod, leaving out
+ * those marked `is_bridge` and the topics of Agnocast services. The wake only makes it read them at
+ * once rather than on its next pass: apart from BridgeInternal, the role does not decide whether a
+ * publisher is bridged.
+ *
+ *   | Role            | kmod `is_bridge` | wakes the bridge manager |
+ *   |-----------------|------------------|--------------------------|
+ *   | Default         | false            | yes                      |
+ *   | AgnocastOnly    | false            | no                       |
+ *   | BridgeInternal  | true             | no                       |
  */
 enum class PublisherRole : uint8_t {
-  /// User-created publisher; issues an A2R bridge request.
+  /// User-created publisher; wakes the bridge manager.
   Default,
-  /// Used internally; no bridge request is issued.
+  /// Used internally by the service/client implementation, on the topics of Agnocast services,
+  /// which the bridge manager leaves to the service bridges; does not wake the bridge manager.
   /// Not intended for direct use by application code.
   AgnocastOnly,
-  /// Used by the bridge implementation itself; marked as bridge in kmod and
-  /// issues no bridge request.
+  /// Used by the bridge implementation itself; marked as bridge in kmod, so that the bridge manager
+  /// leaves it out, and does not wake the bridge manager.
   /// Not intended for direct use by application code.
   BridgeInternal,
 };
 
 // Base class for Agnocast publishers. This class handles the common operations
 // shared with all Agnocast publishers, such as kernel registration, GID generation, and
-// bridge registration.
+// waking the bridge manager.
 class PublisherBase
 {
   void generate_gid();
@@ -325,7 +331,7 @@ public:
   template <typename Deleter>
   void cancel_message(ipc_shared_ptr<void> && message, Deleter && deleter)
   {
-    if (!message || topic_name_ != message.get_topic_name()) {
+    if (!message || !message.matches_topic(topic_name_)) {
       RCLCPP_ERROR(logger, "Invalid message to cancel.");
       close(agnocast_fd);
       exit(EXIT_FAILURE);
@@ -345,7 +351,7 @@ public:
   template <typename Deleter>
   void publish(ipc_shared_ptr<void> && message, Deleter && deleter)
   {
-    if (!message || topic_name_ != message.get_topic_name()) {
+    if (!message || !message.matches_topic(topic_name_)) {
       RCLCPP_ERROR(logger, "Invalid message to publish.");
       close(agnocast_fd);
       exit(EXIT_FAILURE);

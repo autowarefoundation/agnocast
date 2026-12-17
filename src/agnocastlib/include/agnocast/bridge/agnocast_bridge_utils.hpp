@@ -15,6 +15,7 @@
 #include <stdexcept>
 #include <string>
 #include <utility>
+#include <vector>
 
 namespace agnocast
 {
@@ -59,6 +60,16 @@ BridgeMode get_bridge_mode();
 // The type name an endpoint registers with the kmod: empty when it does not fit the kmod's buffer.
 std::string type_name_for_kmod(const std::string & topic_name, const std::string & type_name);
 std::string get_bridge_node_name(uint64_t self_ipc_ns_inode);
+// Whether node_names, as rclcpp::Node::get_node_names() returns them, holds full_name more than
+// once, as when two bridges in one domain share an AGNOCAST_BRIDGE_NODE_NAME_SUFFIX.
+bool is_node_name_shared(
+  const std::vector<std::string> & node_names, const std::string & full_name);
+// The endpoint whose QoS and type a bridge is made with: an Agnocast subscriber of the application
+// for R2A, an Agnocast publisher for A2R. Skipped are the bridges' own endpoints and the ones
+// without a type name (none was given, or it was too long for the kernel module). nullptr if none
+// is left.
+const topic_endpoint_ret * find_bridge_source_endpoint(
+  const std::vector<topic_endpoint_ret> & endpoints, bool is_r2a);
 rclcpp::QoS get_subscriber_qos(const std::string & topic_name, topic_local_id_t subscriber_id);
 rclcpp::QoS get_publisher_qos(const std::string & topic_name, topic_local_id_t publisher_id);
 // Rebuild a QoS profile from the fields a daemon cross-NS request carries. The
@@ -67,10 +78,6 @@ rclcpp::QoS get_publisher_qos(const std::string & topic_name, topic_local_id_t p
 rclcpp::QoS daemon_request_qos(const BridgeMsgDaemonPubSubPayload & req);
 PublisherCountResult get_agnocast_publisher_count(const std::string & topic_name);
 SubscriberCountResult get_agnocast_subscriber_count(const std::string & topic_name);
-bool update_ros2_subscriber_num(const rclcpp::Node * node, const std::string & topic_name);
-bool update_ros2_publisher_num(const rclcpp::Node * node, const std::string & topic_name);
-bool has_external_ros2_publisher(const rclcpp::Node * node, const std::string & topic_name);
-bool has_external_ros2_subscriber(const rclcpp::Node * node, const std::string & topic_name);
 #if RCLCPP_VERSION_MAJOR < 28
 std::set<std::string> collect_external_ros2_client_service_names(rclcpp::Node * node);
 #endif
@@ -90,10 +97,8 @@ void register_service_bridge(
 /// set of setters to build a valid message.
 class BridgeRegistrationMsgBuilder
 {
-  BridgeMsgPubSubPayload pubsub_{};
   BridgeMsgServicePayload service_{};
   BridgeDirection direction_{BridgeDirection::ROS2_TO_AGNOCAST};
-  bool is_service_{false};
   bool failed_;
   std::string reason_;
 
@@ -105,10 +110,6 @@ public:
   BridgeRegistrationMsgBuilder();
 
   BridgeRegistrationMsgBuilder & set_direction(BridgeDirection direction);
-  BridgeRegistrationMsgBuilder & set_is_service(bool is_service);
-  BridgeRegistrationMsgBuilder & set_message_type(const char * message_type);
-  BridgeRegistrationMsgBuilder & set_topic_name(const char * topic_name);
-  BridgeRegistrationMsgBuilder & set_pubsub_target_id(topic_local_id_t target_id);
   BridgeRegistrationMsgBuilder & set_service_type(const char * service_type);
   BridgeRegistrationMsgBuilder & set_service_name(const char * service_name);
   BridgeRegistrationMsgBuilder & set_shadow_node_identity(
