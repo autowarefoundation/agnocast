@@ -135,6 +135,9 @@ struct publisher_info
   bool route_qos_is_transient_local;
   bool route_qos_is_reliable;
   uint32_t route_qos_depth;
+  // Of an R2A bridge publisher: the ROS 2 publishers outside the bridge it passes on, which the
+  // subscribers it reaches count as their own (see agnocast_ioctl_get_publisher_num()).
+  uint32_t route_ros2_peer_num;
   // The eventfd contexts PUBLISH signals, in no particular order. Membership depends only on the
   // endpoints, never on the message, so the list is built as endpoints register and publish only
   // reads it.
@@ -175,6 +178,9 @@ struct subscriber_info
   bool route_by_qos;
   bool route_qos_is_transient_local;
   uint32_t route_qos_depth;
+  // Of an A2R bridge subscriber: the ROS 2 subscribers outside the bridge it passes on to, which
+  // the publishers it takes from count as their own (see agnocast_ioctl_get_subscriber_num()).
+  uint32_t route_ros2_peer_num;
   // A paused bridge subscriber is neither woken nor handed messages.
   bool paused;
   struct eventfd_ctx * notify_ctx;  // eventfd for publish notifications (NULL for take_sub)

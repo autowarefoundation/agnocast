@@ -118,10 +118,15 @@ template void SubscriptionBase::init_base<agnocast::Node>(
   agnocast::Node *, const rclcpp::QoS &, const std::string &, bool, const SubscriptionOptions &,
   SubscriptionRole);
 
-uint32_t get_publisher_count_core(const std::string & topic_name)
+namespace
+{
+uint32_t query_publisher_count(
+  const std::string & topic_name, const bool for_subscriber, const topic_local_id_t subscriber_id)
 {
   union ioctl_get_publisher_num_args args = {};
   args.topic_name = {topic_name.c_str(), topic_name.size()};
+  args.for_subscriber = for_subscriber;
+  args.subscriber_id = subscriber_id;
   if (ioctl(agnocast_fd, AGNOCAST_GET_PUBLISHER_NUM_CMD, &args) < 0) {
     RCLCPP_ERROR(logger, "AGNOCAST_GET_PUBLISHER_NUM_CMD failed: %s", strerror(errno));
     close(agnocast_fd);
@@ -131,6 +136,18 @@ uint32_t get_publisher_count_core(const std::string & topic_name)
   // The kmod leaves the bridge's publishers out, and the bridge manager writes only the ROS 2
   // publishers outside the bridge.
   return args.ret_publisher_num + args.ret_ros2_publisher_num;
+}
+}  // namespace
+
+uint32_t get_publisher_count_core(const std::string & topic_name)
+{
+  return query_publisher_count(topic_name, false, 0);
+}
+
+uint32_t get_publisher_count_core(
+  const std::string & topic_name, const topic_local_id_t subscriber_id)
+{
+  return query_publisher_count(topic_name, true, subscriber_id);
 }
 
 void close_notify_eventfd(int notify_eventfd)

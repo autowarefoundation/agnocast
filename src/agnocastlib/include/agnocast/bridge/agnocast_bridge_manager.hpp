@@ -74,12 +74,15 @@ private:
     // The kernel module's generation of the topic the parts were made for: a topic made again may
     // carry another type.
     uint64_t topic_generation = 0;
+    // The ROS 2 publishers outside the bridge that match the reader's QoS, as last given to the
+    // kernel module with the sender's route: the group's subscribers count them.
+    uint32_t ros2_peer_num = 0;
   };
 
   // The A2R parts of a group, made once the topic has Agnocast publishers of the application of the
   // group's QoS. The ROS 2 writer, of the group's QoS, is made at once, so that ROS 2 subscribers
   // find the topic; the receiver, which takes the messages of the group's publishers only, while
-  // the topic has a ROS 2 subscriber outside the bridge.
+  // a ROS 2 subscriber outside the bridge matches the writer's QoS.
   struct A2RPart
   {
     std::string message_type;
@@ -88,6 +91,9 @@ private:
     std::shared_ptr<agnocast::GenericSubscription> receiver;
     rclcpp::CallbackGroup::SharedPtr receiver_group;
     RetryState receiver_retry;
+    // The ROS 2 subscribers outside the bridge that match the writer's QoS, as last given to the
+    // kernel module with the receiver's route: the group's publishers count them.
+    uint32_t ros2_peer_num = 0;
   };
 
   rclcpp::Logger logger_;
@@ -148,7 +154,7 @@ private:
   // Makes or drops the A2R receivers of the topic, and writes the topic's ROS 2 publishers and
   // subscribers outside the bridge to the kernel module. Throws if they cannot be written.
   void sync_ros2_side(const std::string & topic_name);
-  void start_a2r_receiver(const PartKey & key, A2RPart & part);
+  void start_a2r_receiver(const PartKey & key, A2RPart & part, uint32_t ros2_peer_num);
   void stop_group(const rclcpp::CallbackGroup::SharedPtr & group);
   void check_and_update_service_bridges();
   void check_and_request_shutdown();

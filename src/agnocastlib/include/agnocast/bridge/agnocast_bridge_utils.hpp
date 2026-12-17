@@ -77,6 +77,9 @@ std::map<BridgeGroup, std::string> group_bridge_endpoints(
 // "@Depth10@TransientLocal@Reliable", so that the parts of one topic and direction get different
 // IDs. An A2R group has no reliability.
 std::string bridge_group_label(const BridgeGroup & group);
+// Whether a ROS 2 publisher and subscriber of these QoS may be matched, as ROS 2 decides it. When
+// it cannot tell (a policy is unknown or the system default), they are taken to match.
+bool ros2_qos_may_match(const rclcpp::QoS & publisher_qos, const rclcpp::QoS & subscription_qos);
 // Bridge manager only: the next bridge-internal subscription made on this thread is added to the
 // kernel module paused, so that nothing reaches it before the manager routes it to its group.
 void set_next_bridge_subscription_paused(bool paused);

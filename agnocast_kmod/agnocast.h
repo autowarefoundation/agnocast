@@ -71,9 +71,21 @@ int agnocast_ioctl_get_subscriber_num(
   const char * topic_name, const struct ipc_namespace * ipc_ns, const pid_t pid,
   union ioctl_get_subscriber_num_args * ioctl_ret);
 
+// The same, but ret_ros2_subscriber_num counts only the ROS 2 subscribers the bridge reaches from
+// the publisher (see ioctl_get_subscriber_num_args::for_publisher).
+int agnocast_ioctl_get_subscriber_num_for_publisher(
+  const char * topic_name, const struct ipc_namespace * ipc_ns, const pid_t pid,
+  const topic_local_id_t publisher_id, union ioctl_get_subscriber_num_args * ioctl_ret);
+
 int agnocast_ioctl_get_publisher_num(
   const char * topic_name, const struct ipc_namespace * ipc_ns,
   union ioctl_get_publisher_num_args * ioctl_ret);
+
+// The same, but ret_ros2_publisher_num counts only the ROS 2 publishers the bridge reaches the
+// subscriber from (see ioctl_get_publisher_num_args::for_subscriber).
+int agnocast_ioctl_get_publisher_num_for_subscriber(
+  const char * topic_name, const struct ipc_namespace * ipc_ns,
+  const topic_local_id_t subscriber_id, union ioctl_get_publisher_num_args * ioctl_ret);
 
 int agnocast_ioctl_get_topic_list(
   const struct ipc_namespace * ipc_ns, const uint32_t max_topic_num, char ** topic_name_buf,

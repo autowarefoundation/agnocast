@@ -420,9 +420,11 @@ void write_ros2_nums(const std::string & topic_name, uint32_t subscribers, uint3
 
 // Routes a bridge endpoint to the Agnocast endpoints of its group, and resumes it if it was made
 // paused. An endpoint that is not routed would carry the whole topic: a bridge publisher would
-// reach every group's subscribers, and a receiver made paused would stay so.
+// reach every group's subscribers, and a receiver made paused would stay so. The group's Agnocast
+// endpoints count ros2_peer_num ROS 2 endpoints as their own.
 void route_to_group(
-  const std::string & topic_name, topic_local_id_t id, bool is_publisher, const BridgeGroup & group)
+  const std::string & topic_name, topic_local_id_t id, bool is_publisher, const BridgeGroup & group,
+  uint32_t ros2_peer_num)
 {
   struct ioctl_set_bridge_route_args args = {};
   args.topic_name = {topic_name.c_str(), topic_name.size()};
@@ -433,6 +435,7 @@ void route_to_group(
   args.qos_is_transient_local = group.qos_is_transient_local;
   args.qos_is_reliable = group.qos_is_reliable;
   args.qos_depth = group.qos_depth;
+  args.ros2_peer_num = ros2_peer_num;
   if (ioctl(agnocast_fd, AGNOCAST_SET_BRIDGE_ROUTE_CMD, &args) < 0) {
     throw std::runtime_error(
       std::string("AGNOCAST_SET_BRIDGE_ROUTE_CMD failed: ") + strerror(errno));
@@ -702,13 +705,14 @@ bool BridgeManager::create_pubsub_parts(
   try {
     if (group.is_r2a) {
       // The sender first, routed to the group before the reader exists, so that nothing it passes
-      // on reaches another group.
+      // on reaches another group. It has no ROS 2 publisher to count until the ROS 2 side is
+      // synced.
       R2APart part;
       part.message_type = message_type;
       part.sender = std::make_shared<agnocast::GenericPublisher>(
         container_node_.get(), topic_name, message_type, group_agnocast_qos(group),
         agnocast::PublisherOptions{}, agnocast::PublisherRole::BridgeInternal);
-      route_to_group(topic_name, part.sender->get_id(), true, group);
+      route_to_group(topic_name, part.sender->get_id(), true, group, part.ros2_peer_num);
       // auto_add=false: the group is added to the executor below, after the reader is made, so that
       // it is never classified before its subscription exists.
       part.reader_group =
@@ -786,12 +790,42 @@ void BridgeManager::sync_ros2_side(const std::string & topic_name)
     static_cast<uint32_t>(std::count_if(subscribers.begin(), subscribers.end(), is_external));
   const auto external_publishers =
     static_cast<uint32_t>(std::count_if(publishers.begin(), publishers.end(), is_external));
+  // A group's ROS 2 endpoint takes the group's QoS, so only some of the topic's ROS 2 endpoints
+  // match it, and ROS 2 counts only those. Its actual QoS is compared, not the one it was made
+  // with: the graph reports the others' deadline and liveliness lease as infinite, which a QoS
+  // that leaves them unset is taken not to offer.
+  const auto matching_subscribers = [&](const rclcpp::QoS & writer_qos) {
+    return static_cast<uint32_t>(
+      std::count_if(subscribers.begin(), subscribers.end(), [&](const auto & info) {
+        return is_external(info) && ros2_qos_may_match(writer_qos, info.qos_profile());
+      }));
+  };
+  const auto matching_publishers = [&](const rclcpp::QoS & reader_qos) {
+    return static_cast<uint32_t>(
+      std::count_if(publishers.begin(), publishers.end(), [&](const auto & info) {
+        return is_external(info) && ros2_qos_may_match(info.qos_profile(), reader_qos);
+      }));
+  };
+
+  for (auto & [key, part] : r2a_parts_) {
+    if (key.first != topic_name) {
+      continue;
+    }
+    const uint32_t ros2_peer_num = matching_publishers(part.reader->get_actual_qos());
+    if (ros2_peer_num != part.ros2_peer_num) {
+      route_to_group(topic_name, part.sender->get_id(), true, key.second, ros2_peer_num);
+      part.ros2_peer_num = ros2_peer_num;
+    }
+  }
 
   for (auto & [key, part] : a2r_parts_) {
     if (key.first != topic_name) {
       continue;
     }
-    if (external_subscribers == 0) {
+    // A receiver passes messages on only while a ROS 2 subscriber can take them: the others do not
+    // match the writer, and would make it serialize every message for no one.
+    const uint32_t ros2_peer_num = matching_subscribers(part.writer->get_actual_qos());
+    if (ros2_peer_num == 0) {
       // TODO(kobayu858): The writer keeps its history when the receiver is dropped, so a
       // transient-local ROS 2 subscriber that comes later first gets those old messages, then the
       // history of a transient-local Agnocast publisher again through the new receiver, some
@@ -801,15 +835,21 @@ void BridgeManager::sync_ros2_side(const std::string & topic_name)
       part.receiver_group.reset();
       part.receiver.reset();
       part.receiver_retry = RetryState{};
-    } else if (!part.receiver && retry_due(part.receiver_retry)) {
-      start_a2r_receiver(key, part);
+      part.ros2_peer_num = 0;
+    } else if (!part.receiver) {
+      if (retry_due(part.receiver_retry)) {
+        start_a2r_receiver(key, part, ros2_peer_num);
+      }
+    } else if (ros2_peer_num != part.ros2_peer_num) {
+      route_to_group(topic_name, part.receiver->get_id(), false, key.second, ros2_peer_num);
+      part.ros2_peer_num = ros2_peer_num;
     }
   }
 
   write_ros2_nums(topic_name, external_subscribers, external_publishers);
 }
 
-void BridgeManager::start_a2r_receiver(const PartKey & key, A2RPart & part)
+void BridgeManager::start_a2r_receiver(const PartKey & key, A2RPart & part, uint32_t ros2_peer_num)
 {
   const auto & [topic_name, group] = key;
   std::string error;
@@ -836,11 +876,12 @@ void BridgeManager::start_a2r_receiver(const PartKey & key, A2RPart & part)
       set_next_bridge_subscription_paused(false);
       throw;
     }
-    route_to_group(topic_name, receiver->get_id(), false, group);
+    route_to_group(topic_name, receiver->get_id(), false, group, ros2_peer_num);
     set_bridge_direction(receiver_group, false, bridge_group_label(group));
     executor_->add_callback_group(receiver_group, container_node_->get_node_base_interface());
     part.receiver = receiver;
     part.receiver_group = receiver_group;
+    part.ros2_peer_num = ros2_peer_num;
   } catch (const std::exception & e) {
     error = e.what();
   } catch (...) {
@@ -857,7 +898,8 @@ void BridgeManager::start_a2r_receiver(const PartKey & key, A2RPart & part)
       RCLCPP_WARN(
         logger_,
         "Gave up making the A2R receiver of '%s' (depth %u group) after %u failures; it is tried "
-        "again when the topic has a ROS 2 subscriber again after none, or is made again.",
+        "again when a ROS 2 subscriber matches the group again after none, or the topic is made "
+        "again.",
         topic_name.c_str(), group.qos_depth, part.receiver_retry.failures);
     }
     return;

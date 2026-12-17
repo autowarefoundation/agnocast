@@ -28,6 +28,9 @@ union ioctl_publish_msg_args publish_core(
   [[maybe_unused]] const void * publisher_handle, /* for CARET */ const std::string & topic_name,
   const topic_local_id_t publisher_id, const uint64_t msg_virtual_address);
 uint32_t get_subscription_count_core(const std::string & topic_name);
+// Counts only the ROS 2 subscribers the bridge reaches from this publisher.
+uint32_t get_subscription_count_core(
+  const std::string & topic_name, const topic_local_id_t publisher_id);
 uint32_t get_same_process_subscription_count_core(const std::string & topic_name);
 void increment_borrowed_publisher_num();
 void decrement_borrowed_publisher_num();
@@ -118,14 +121,16 @@ public:
 
   /**
    * @brief Return the total subscriber count for this topic (Agnocast + ROS 2 via bridge),
-   * including Agnocast subscribers in the publisher's own process.
+   * including Agnocast subscribers in the publisher's own process. As in ROS 2, a ROS 2 subscriber
+   * is counted only if its QoS matches the bridge's ROS 2 publisher that carries this publisher's
+   * messages.
    *
    * A same-process subscriber that set `ignore_local_publications` is counted even though it never
    * receives.
    * @return Total subscriber count.
    */
   AGNOCAST_PUBLIC
-  uint32_t get_subscription_count() const { return get_subscription_count_core(topic_name_); }
+  uint32_t get_subscription_count() const { return get_subscription_count_core(topic_name_, id_); }
 
   /**
    * @brief Return the number of Agnocast subscribers in the publisher's own process.

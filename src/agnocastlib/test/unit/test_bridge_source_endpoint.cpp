@@ -109,3 +109,39 @@ TEST(BridgeGroupLabelTest, tells_apart_the_groups_of_one_direction)
   // An A2R group has no reliability.
   EXPECT_EQ(agnocast::bridge_group_label(BridgeGroup{false, 5, false, false}), "@Depth5@Volatile");
 }
+
+TEST(Ros2QosMayMatchTest, follows_ros2_and_takes_an_unknown_policy_to_match)
+{
+  const auto qos = [](const bool reliable, const bool transient_local) {
+    rclcpp::QoS q{rclcpp::KeepLast(1)};
+    if (reliable) {
+      q.reliable();
+    } else {
+      q.best_effort();
+    }
+    if (transient_local) {
+      q.transient_local();
+    } else {
+      q.durability_volatile();
+    }
+    return q;
+  };
+  // A volatile publisher does not reach a transient-local subscriber, nor a best-effort one a
+  // reliable subscriber.
+  EXPECT_FALSE(agnocast::ros2_qos_may_match(qos(true, false), qos(true, true)));
+  EXPECT_FALSE(agnocast::ros2_qos_may_match(qos(false, false), qos(true, false)));
+  EXPECT_TRUE(agnocast::ros2_qos_may_match(qos(true, true), qos(false, false)));
+  EXPECT_TRUE(agnocast::ros2_qos_may_match(qos(true, false), qos(true, false)));
+
+  // The graph reports a deadline and a liveliness lease as infinite, and so does an endpoint's
+  // actual QoS: those match. A QoS that leaves them unset is taken not to offer them.
+  rclcpp::QoS reported = qos(true, false);
+  reported.get_rmw_qos_profile().deadline = RMW_DURATION_INFINITE;
+  reported.get_rmw_qos_profile().liveliness_lease_duration = RMW_DURATION_INFINITE;
+  EXPECT_TRUE(agnocast::ros2_qos_may_match(reported, reported));
+  EXPECT_FALSE(agnocast::ros2_qos_may_match(qos(true, false), reported));
+
+  rclcpp::QoS unknown = qos(true, true);
+  unknown.durability(rclcpp::DurabilityPolicy::Unknown);
+  EXPECT_TRUE(agnocast::ros2_qos_may_match(qos(true, false), unknown));
+}

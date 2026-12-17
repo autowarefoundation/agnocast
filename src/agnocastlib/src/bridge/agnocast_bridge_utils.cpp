@@ -94,6 +94,16 @@ std::string bridge_group_label(const BridgeGroup & group)
   return label;
 }
 
+bool ros2_qos_may_match(const rclcpp::QoS & publisher_qos, const rclcpp::QoS & subscription_qos)
+{
+  try {
+    return rclcpp::qos_check_compatible(publisher_qos, subscription_qos).compatibility !=
+           rclcpp::QoSCompatibility::Error;
+  } catch (const rclcpp::exceptions::QoSCheckCompatibleException &) {
+    return true;
+  }
+}
+
 namespace
 {
 thread_local bool next_bridge_subscription_paused = false;
