@@ -26,17 +26,29 @@ namespace
 // The executor whose child the current thread runs, set as the child thread starts.
 thread_local const void * child_thread_owner = nullptr;
 
-// The bridge's Agnocast child for one group. The base class wakes every next_exec_timeout_ms to
-// look for ROS 2 work (which does not wake its epoll), new Agnocast entities (an update request
-// only sets a flag) and a stop (cancel() only clears a flag). While the group has no ROS 2 entity
-// this waits without a timeout instead, and update requests and cancel_child() write an eventfd
-// that wakes it. An idle bridge thread then costs no wakeups instead of 20 a second.
+// Whether the group holds a ROS 2 entity, whose work does not wake an Agnocast executor's epoll.
+bool group_has_ros2_entity(const rclcpp::CallbackGroup::SharedPtr & group)
+{
+  bool found = false;
+  group->collect_all_ptrs(
+    [&found](const rclcpp::SubscriptionBase::SharedPtr &) { found = true; },
+    [&found](const rclcpp::ServiceBase::SharedPtr &) { found = true; },
+    [&found](const rclcpp::ClientBase::SharedPtr &) { found = true; },
+    [&found](const rclcpp::TimerBase::SharedPtr &) { found = true; },
+    [&found](const rclcpp::Waitable::SharedPtr &) { found = true; });
+  return found;
+}
+
+// The bridge's Agnocast child for a group with no ROS 2 entity. The base class wakes every
+// next_exec_timeout_ms to look for ROS 2 work, new Agnocast entities (an update request only sets a
+// flag) and a stop (cancel() only clears a flag). This one waits without a timeout instead, and
+// update requests and cancel_child() write an eventfd that wakes it. An idle bridge thread then
+// costs no wakeups instead of 20 a second. Whether a group has a ROS 2 entity is decided once, when
+// its child is made: the bridge adds a group to the executor only after making its entities.
 class BlockingDedicatedAgnocastExecutor : public SingleThreadedAgnocastExecutor
 {
-  const int timeout_ms_;
-  // -1 when it could not be made: then this child wakes every timeout_ms_, as the base class does.
+  // -1 when it could not be made: then this executor must not be used.
   const int wake_fd_;
-  rclcpp::CallbackGroup::SharedPtr group_;
 
   static int make_wake_fd(EpollManager & epoll_manager)
   {
@@ -57,29 +69,16 @@ class BlockingDedicatedAgnocastExecutor : public SingleThreadedAgnocastExecutor
     return fd;
   }
 
-  bool group_has_ros2_entity() const
-  {
-    bool found = false;
-    group_->collect_all_ptrs(
-      [&found](const rclcpp::SubscriptionBase::SharedPtr &) { found = true; },
-      [&found](const rclcpp::ServiceBase::SharedPtr &) { found = true; },
-      [&found](const rclcpp::ClientBase::SharedPtr &) { found = true; },
-      [&found](const rclcpp::TimerBase::SharedPtr &) { found = true; },
-      [&found](const rclcpp::Waitable::SharedPtr &) { found = true; });
-    return found;
-  }
-
 public:
-  explicit BlockingDedicatedAgnocastExecutor(int next_exec_timeout_ms)
-  : SingleThreadedAgnocastExecutor(rclcpp::ExecutorOptions{}, next_exec_timeout_ms),
-    timeout_ms_(next_exec_timeout_ms),
+  BlockingDedicatedAgnocastExecutor()
+  : SingleThreadedAgnocastExecutor(rclcpp::ExecutorOptions{}, -1 /*untimed*/),
     wake_fd_(make_wake_fd(*epoll_manager_))
   {
     if (wake_fd_ == -1) {
-      // Not fatal: only this child's idle wakeups come back.
       RCLCPP_WARN(
-        logger, "Could not set up a wake eventfd (%s); this bridge thread wakes every %d ms",
-        strerror(errno), timeout_ms_);
+        logger,
+        "Could not set up a wake eventfd (%s); this bridge thread falls back to a timed wait",
+        strerror(errno));
       return;
     }
     epoll_update_tracker_.set_wake_fd(wake_fd_);
@@ -98,57 +97,13 @@ public:
   BlockingDedicatedAgnocastExecutor(BlockingDedicatedAgnocastExecutor &&) = delete;
   BlockingDedicatedAgnocastExecutor & operator=(BlockingDedicatedAgnocastExecutor &&) = delete;
 
-  void dedicate(
-    const rclcpp::CallbackGroup::SharedPtr & group,
-    const rclcpp::node_interfaces::NodeBaseInterface::SharedPtr & node)
-  {
-    group_ = group;
-    dedicate_to_callback_group(group, node);
-  }
+  bool can_wake() const { return wake_fd_ != -1; }
 
   void wake() const
   {
-    if (wake_fd_ == -1) {
-      return;
-    }
     const uint64_t one = 1;
     const ssize_t ret = write(wake_fd_, &one, sizeof(one));
     (void)ret;
-  }
-
-  // The base class's loop, with the wait made untimed while the group has no ROS 2 entity. A ROS 2
-  // entity added to the group while it waits is noticed at the next wake; the bridge adds a group
-  // only after making its entities. The base class's mixed-group warning is not given.
-  void spin() override
-  {
-    if (spinning.exchange(true)) {
-      RCLCPP_ERROR(logger, "spin() called while already spinning");
-      close(agnocast_fd);
-      exit(EXIT_FAILURE);
-    }
-
-    RCPPUTILS_SCOPE_EXIT(this->cancel_requested_.store(false); this->spinning.store(false););
-
-    if (cancel_requested_.load()) {
-      return;
-    }
-
-    while (rclcpp::ok(this->context_) && spinning.load()) {
-      if (epoll_update_tracker_.take_update_request()) {
-        prepare_epoll();
-      }
-
-      const int timeout_ms = (wake_fd_ == -1 || group_has_ros2_entity()) ? timeout_ms_ : -1;
-      agnocast::AgnocastExecutable agnocast_executable;
-      if (get_next_agnocast_executable(agnocast_executable, timeout_ms)) {
-        execute_agnocast_executable(agnocast_executable);
-      }
-
-      rclcpp::AnyExecutable any_executable;
-      if (get_next_executable(any_executable, std::chrono::nanoseconds(0))) {
-        execute_any_executable(any_executable);
-      }
-    }
   }
 };
 
@@ -247,15 +202,21 @@ void CallbackIsolatedAgnocastExecutor::spin()
         executor = std::make_shared<rclcpp::executors::SingleThreadedExecutor>();
         std::static_pointer_cast<rclcpp::executors::SingleThreadedExecutor>(executor)
           ->add_callback_group(group, node);
-      } else if (agnocast::is_bridge_process) {
-        auto blocking = std::make_shared<BlockingDedicatedAgnocastExecutor>(next_exec_timeout_ms_);
-        blocking->dedicate(group, node);
-        executor = std::move(blocking);
       } else {
-        executor = std::make_shared<SingleThreadedAgnocastExecutor>(
-          rclcpp::ExecutorOptions{}, next_exec_timeout_ms_);
-        std::static_pointer_cast<SingleThreadedAgnocastExecutor>(executor)
-          ->dedicate_to_callback_group(group, node);
+        std::shared_ptr<SingleThreadedAgnocastExecutor> agnocast_executor;
+        if (agnocast::is_bridge_process && !group_has_ros2_entity(group)) {
+          auto blocking = std::make_shared<BlockingDedicatedAgnocastExecutor>();
+          // Not fatal when it cannot wake: only this child's idle wakeups come back.
+          if (blocking->can_wake()) {
+            agnocast_executor = std::move(blocking);
+          }
+        }
+        if (!agnocast_executor) {
+          agnocast_executor = std::make_shared<SingleThreadedAgnocastExecutor>(
+            rclcpp::ExecutorOptions{}, next_exec_timeout_ms_);
+        }
+        agnocast_executor->dedicate_to_callback_group(group, node);
+        executor = std::move(agnocast_executor);
       }
 
       std::promise<void> completion;
