@@ -36,18 +36,20 @@ inline void send_service_bridge_registration_by_type_name(
   const std::optional<std::pair<std::string, std::string>> & shadow_node_identity);
 
 // Wakes the bridge manager after an Agnocast publisher or subscription was made, so that it reads
-// the topic's endpoints from the kernel module without waiting for its next poll.
+// the topic's endpoints from the kernel module without waiting for its next poll. Sent once, and a
+// failure is ignored: the manager reads the kernel module on every pass of its worker anyway, at
+// least once a second, so a wake that is lost (the manager is not listening yet, or its queue is
+// full) only delays the bridge.
 inline void notify_bridge_of_pubsub()
 {
   if (get_bridge_mode() != BridgeMode::On) {
     return;
   }
-  static const auto logger = rclcpp::get_logger("agnocast_bridge_registrar");
 
   BridgeMsg msg{};
   msg.type = BridgeMsgType::Wake;
   const std::string uds_addr = create_uds_addr_for_bridge_request();
-  send_bridge_uds_message(uds_addr, &msg, BRIDGE_WAKE_MSG_SIZE, logger);
+  try_send_bridge_uds_message(uds_addr, &msg, BRIDGE_WAKE_MSG_SIZE);
 }
 
 inline void send_service_bridge_registration_by_type_name(
