@@ -465,7 +465,7 @@ RequestTopicView view_request_topic(const std::string & service_name)
     }
     view.servers++;
     server_depth = std::max(server_depth, ep.qos_depth);
-    server_reliable |= ep.qos_is_reliable;
+    server_reliable = server_reliable || ep.qos_is_reliable;
   }
   if (view.servers > 0) {
     view.server_qos = rclcpp::QoS(std::max<uint32_t>(server_depth, 1))
@@ -1014,6 +1014,9 @@ void BridgeManager::start_a2r_receiver(const PartKey & key, A2RPart & part, uint
                 PublisherWriterTable::Entry{std::move(made), std::chrono::steady_clock::now()})
               .first->second.writer;
         }
+        // Never null: the table holds only what create_generic_publisher() returned, and that
+        // throws rather than returning null.
+        // cppcheck-suppress nullPointerRedundantCheck
         writer->publish(msg);
       };
     } else {
@@ -1077,7 +1080,9 @@ void BridgeManager::sync_pub_writers(
   const auto & [topic_name, group] = key;
   auto & table = *part.pub_writers;
   std::vector<topic_local_id_t> missing;
-  // Released after the lock: the receiver's thread takes it for each message.
+  // Released after the lock: the receiver's thread takes it for each message. Declared out here on
+  // purpose, so that the writers are destroyed only once the lock below is released.
+  // cppcheck-suppress variableScope
   std::vector<std::shared_ptr<rclcpp::GenericPublisher>> dropped;
   {
     std::lock_guard<std::mutex> lock(table.mtx);
@@ -1162,10 +1167,10 @@ void BridgeManager::show_service(const BridgeMsgServicePayload & payload)
       part.shadow_node_identity = {
         static_cast<const char *>(payload.shadow_node_namespace),
         static_cast<const char *>(payload.shadow_node_name)};
-      std::string error;
-      part.shadow_node = find_or_create_shadow_node(part.shadow_node_identity, error);
+      std::string shadow_error;
+      part.shadow_node = find_or_create_shadow_node(part.shadow_node_identity, shadow_error);
       if (part.shadow_node == nullptr) {
-        throw std::runtime_error(error);
+        throw std::runtime_error(shadow_error);
       }
     }
     // The Agnocast service may already be gone: the bridge is then dropped on the next sync.
