@@ -52,6 +52,8 @@ void SubscriptionBase::initialize(
   union ioctl_add_subscriber_args add_subscriber_args = {};
   add_subscriber_args.topic_name = {topic_name_.c_str(), topic_name_.size()};
   add_subscriber_args.node_name = {node_name.c_str(), node_name.size()};
+  const std::string kmod_type_name = type_name_for_kmod(topic_name_, type_name);
+  add_subscriber_args.type_name = {kmod_type_name.c_str(), kmod_type_name.size()};
   add_subscriber_args.qos_depth = static_cast<uint32_t>(qos.depth());
   add_subscriber_args.qos_is_transient_local =
     qos.durability() == rclcpp::DurabilityPolicy::TransientLocal;
@@ -74,12 +76,11 @@ void SubscriptionBase::initialize(
 
   if (role == SubscriptionRole::Default) {
     if (!type_name.empty()) {
-      register_pubsub_bridge_by_type_name(
-        topic_name_, id_, type_name, BridgeDirection::ROS2_TO_AGNOCAST);
+      notify_bridge_of_pubsub();
     } else {
       RCLCPP_ERROR(
         logger,
-        "R2A bridge registration is skipped because the type_name is empty (topic: '%s'). "
+        "The R2A bridge does not use this subscription, as its type name is empty (topic: '%s'). "
         "Please make sure to specify the valid message type in normal use case.",
         topic_name_.c_str());
     }

@@ -6,6 +6,10 @@
 
 #include <atomic>
 #include <future>
+#include <memory>
+#include <mutex>
+#include <thread>
+#include <vector>
 
 namespace agnocast
 {
@@ -54,7 +58,7 @@ private:
     std::owner_less<rclcpp::CallbackGroup::WeakPtr>>
     weak_groups_to_nodes_ RCPPUTILS_TSA_GUARDED_BY(mutex_);
 
-  // Mutex to protect the aligned child resource vectors below.
+  // Mutex to protect the aligned child resource vectors below and retiring_children_.
   mutable std::mutex child_resources_mutex_;
 
   // Callback groups corresponding to each child executor, used by stop_callback_group()
@@ -72,6 +76,19 @@ private:
   // already finished when shutdown requests cancellation.
   std::vector<std::shared_future<void>> child_finished_
     RCPPUTILS_TSA_GUARDED_BY(child_resources_mutex_);
+
+  // The children spin() stops on its way out, which a stop_callback_group() meanwhile waits for.
+  // Each is taken out as soon as spin() has joined it.
+  struct RetiringChild
+  {
+    rclcpp::CallbackGroup::WeakPtr group;
+    // Ready once spin() has joined the thread, so that the executor is gone too.
+    std::shared_future<void> joined;
+    // Identifies the entry to the spin() that added it, which may not be the only spin() still
+    // stopping children: cancel() lets the executor be spun again before the first spin() returns.
+    const void * owner;
+  };
+  std::vector<RetiringChild> retiring_children_ RCPPUTILS_TSA_GUARDED_BY(child_resources_mutex_);
 
   std::vector<rclcpp::CallbackGroup::WeakPtr> get_manually_added_callback_groups_internal() const
     RCPPUTILS_TSA_REQUIRES(mutex_);
@@ -91,7 +108,9 @@ public:
     int next_exec_timeout_ms = 50, int monitor_polling_interval_ms = 100);
 
   /// Block the calling thread and process callbacks in a loop until rclcpp::shutdown() is called or
-  /// the executor is cancelled.
+  /// the executor is cancelled. A callback group whose child thread cannot be made (the thread
+  /// limit is reached, for instance) is tried again every monitoring round until one can, rather
+  /// than ending spin() for every group, for availability; the error is logged at most every 10 s.
   AGNOCAST_PUBLIC
   void spin() override;
 
@@ -102,6 +121,7 @@ public:
   void cancel();
 
   /// Stop the child executor running the given callback group, join its thread, and remove it.
+  /// If spin() is already stopping that child on its way out, wait until spin() has joined it.
   /// If group_ptr is nullptr or not found, this is a no-op.
   void stop_callback_group(const rclcpp::CallbackGroup::SharedPtr & group_ptr);
 

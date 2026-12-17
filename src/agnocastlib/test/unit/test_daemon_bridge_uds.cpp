@@ -66,7 +66,7 @@ TEST(DaemonBridgeUdsTest, DaemonServicePayloadWireLayout)
 
 TEST(DaemonBridgeUdsTest, BridgeMsgTypeNumeric)
 {
-  EXPECT_EQ(static_cast<uint32_t>(agnocast::BridgeMsgType::PubSub), 0u);
+  EXPECT_EQ(static_cast<uint32_t>(agnocast::BridgeMsgType::Wake), 0u);
   EXPECT_EQ(static_cast<uint32_t>(agnocast::BridgeMsgType::Service), 1u);
   EXPECT_EQ(static_cast<uint32_t>(agnocast::BridgeMsgType::DaemonPubSub), 2u);
   EXPECT_EQ(static_cast<uint32_t>(agnocast::BridgeMsgType::DaemonService), 3u);
@@ -79,9 +79,7 @@ TEST(DaemonBridgeUdsTest, BridgeMsgWireLayout)
   EXPECT_EQ(
     agnocast::bridge_msg_wire_size<agnocast::BridgeMsgDaemonPubSubPayload>(),
     4u + sizeof(agnocast::BridgeMsgDaemonPubSubPayload));
-  EXPECT_EQ(
-    agnocast::bridge_msg_wire_size<agnocast::BridgeMsgPubSubPayload>(),
-    4u + sizeof(agnocast::BridgeMsgPubSubPayload));
+  EXPECT_EQ(agnocast::BRIDGE_WAKE_MSG_SIZE, 4u);
   EXPECT_EQ(
     agnocast::bridge_msg_wire_size<agnocast::BridgeMsgServicePayload>(),
     4u + sizeof(agnocast::BridgeMsgServicePayload));

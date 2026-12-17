@@ -66,6 +66,8 @@ topic_local_id_t initialize_publisher(
   union ioctl_add_publisher_args pub_args = {};
   pub_args.topic_name = {topic_name.c_str(), topic_name.size()};
   pub_args.node_name = {node_name.c_str(), node_name.size()};
+  const std::string kmod_type_name = type_name_for_kmod(topic_name, type_name);
+  pub_args.type_name = {kmod_type_name.c_str(), kmod_type_name.size()};
   pub_args.qos_depth = qos.depth();
   pub_args.qos_is_transient_local = qos.durability() == rclcpp::DurabilityPolicy::TransientLocal;
   pub_args.is_bridge = is_bridge;
@@ -167,12 +169,11 @@ void PublisherBase::init_base(
 
   if (role == PublisherRole::Default) {
     if (!type_name.empty()) {
-      register_pubsub_bridge_by_type_name(
-        topic_name_, id_, type_name, BridgeDirection::AGNOCAST_TO_ROS2);
+      notify_bridge_of_pubsub();
     } else {
       RCLCPP_ERROR(
         logger,
-        "A2R bridge registration is skipped because the type_name is empty (topic: '%s'). "
+        "The A2R bridge does not use this publisher, as its type name is empty (topic: '%s'). "
         "Please make sure to specify the valid message type in normal use case.",
         topic_name_.c_str());
     }
@@ -260,8 +261,17 @@ TypeErasedPublisher::TypeErasedPublisher(
 ipc_shared_ptr<void> TypeErasedPublisher::borrow_loaned_message(size_t size)
 {
   increment_borrowed_publisher_num();
-  void * ptr = ::operator new(size);
-  return ipc_shared_ptr<void>(ptr, topic_name_, id_);
+  // A failed allocation must not leave the calling thread in shared-memory mode.
+  // The loan's control block can also throw after storage has been allocated.
+  void * ptr = nullptr;
+  try {
+    ptr = ::operator new(size);
+    return ipc_shared_ptr<void>(ptr, topic_name_, id_);
+  } catch (...) {
+    decrement_borrowed_publisher_num();
+    ::operator delete(ptr);
+    throw;
+  }
 }
 
 void GenericPublisher::load_type_support(const std::string & topic_type)

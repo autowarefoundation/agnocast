@@ -4,14 +4,19 @@
 #include <agnocast/cie_client_utils.hpp>
 #include <rclcpp/rclcpp.hpp>
 
+#include <algorithm>
 #include <chrono>
 #include <future>
+#include <system_error>
 #include <thread>
 
 namespace agnocast
 {
 namespace
 {
+
+// The executor whose child the current thread runs, set as the child thread starts.
+thread_local const void * child_thread_owner = nullptr;
 
 // The caller must own the thread, must not call from that thread, and must not hold a mutex
 // needed by its callbacks. The worker must make finished ready when it exits.
@@ -29,6 +34,16 @@ void cancel_and_join(std::thread & thread, const std::shared_future<void> & fini
     finished.wait_for(std::chrono::milliseconds(1));
   }
   thread.join();
+}
+
+// Makes room for one more element, growing the capacity as push_back() would, so that the next
+// push_back() or emplace_back() does not allocate.
+template <typename T>
+void reserve_one_more(std::vector<T> & records)
+{
+  if (records.size() == records.capacity()) {
+    records.reserve(std::max<size_t>(1, records.capacity() * 2));
+  }
 }
 
 }  // namespace
@@ -58,48 +73,19 @@ void CallbackIsolatedAgnocastExecutor::spin()
     return;
   }
 
-  std::vector<std::pair<
-    rclcpp::CallbackGroup::SharedPtr, rclcpp::node_interfaces::NodeBaseInterface::SharedPtr>>
-    groups_and_nodes;
-
-  {
-    std::lock_guard<std::mutex> guard{mutex_};
-
-    for (const auto & weak_group_to_node : weak_groups_to_nodes_) {
-      auto group = weak_group_to_node.first.lock();
-      if (!group) {
-        continue;
-      }
-
-      auto node = weak_group_to_node.second.lock();
-      if (!node) {
-        continue;
-      }
-
-      groups_and_nodes.emplace_back(group, node);
-    }
-
-    for (const auto & weak_node : weak_nodes_) {
-      auto node = weak_node.lock();
-      if (!node) {
-        continue;
-      }
-
-      node->for_each_callback_group(
-        [&groups_and_nodes, node](const rclcpp::CallbackGroup::SharedPtr & group) {
-          if (group && group->automatically_add_to_executor_with_node()) {
-            groups_and_nodes.emplace_back(group, node);
-          }
-        });
-    }
-  }  // guard mutex_
-
   std::mutex client_publisher_mutex;
   auto client_publisher = agnocast::create_rclcpp_client_publisher();
 
+  // A child thread that cannot be made is retried every monitoring round, for availability: one
+  // group waits for a thread instead of spin() ending for every group. Its error is reported at
+  // most every 10 s, with the failures counted so far. spawn_child_executor runs only on this
+  // thread.
+  rclcpp::Clock report_clock{RCL_STEADY_TIME};
+  size_t spawn_failures = 0;
+
   // Note: spawn_child_executor must be called while holding child_resources_mutex_.
   auto spawn_child_executor =
-    [this, &client_publisher, &client_publisher_mutex](
+    [this, &client_publisher, &client_publisher_mutex, &report_clock, &spawn_failures](
       const rclcpp::CallbackGroup::SharedPtr & group,
       const rclcpp::node_interfaces::NodeBaseInterface::SharedPtr & node) {
       std::shared_ptr<rclcpp::Executor> executor;
@@ -122,31 +108,91 @@ void CallbackIsolatedAgnocastExecutor::spin()
           ->dedicate_to_callback_group(group, node);
       }
 
+      std::promise<void> completion;
+      auto finished = completion.get_future().share();
+      // Room in every record first: once the thread runs, nothing below may throw, as a thread
+      // dropped unjoined ends the process.
+      reserve_one_more(child_callback_groups_);
+      reserve_one_more(weak_child_executors_);
+      reserve_one_more(child_finished_);
+      reserve_one_more(child_threads_);
+      // The thread next: if it cannot be made, nothing is recorded and the executor, dropped here,
+      // releases the group, which a later monitoring round spawns again.
+      try {
+        child_threads_.emplace_back([this, executor, callback_group_id, &client_publisher,
+                                     &client_publisher_mutex,
+                                     completion = std::move(completion)]() mutable {
+          child_thread_owner = this;
+          RCPPUTILS_SCOPE_EXIT(completion.set_value(););
+          auto tid = static_cast<pid_t>(syscall(SYS_gettid));
+
+          {
+            std::lock_guard<std::mutex> lock{client_publisher_mutex};
+            agnocast::publish_callback_group_info(client_publisher, tid, callback_group_id);
+          }
+
+          executor->spin();
+        });
+      } catch (const std::system_error & e) {
+        ++spawn_failures;
+        RCLCPP_ERROR_THROTTLE(
+          logger, report_clock, 10000,
+          "Could not start a child thread for callback group %s: %s (%zu failures so far)",
+          callback_group_id.c_str(), e.what(), spawn_failures);
+        return;
+      }
+
       child_callback_groups_.push_back(group);
       weak_child_executors_.push_back(executor);
-
-      std::promise<void> completion;
-      child_finished_.push_back(completion.get_future().share());
-      child_threads_.emplace_back([executor, callback_group_id = std::move(callback_group_id),
-                                   &client_publisher, &client_publisher_mutex,
-                                   completion = std::move(completion)]() mutable {
-        RCPPUTILS_SCOPE_EXIT(completion.set_value(););
-        auto tid = static_cast<pid_t>(syscall(SYS_gettid));
-
-        {
-          std::lock_guard<std::mutex> lock{client_publisher_mutex};
-          agnocast::publish_callback_group_info(client_publisher, tid, callback_group_id);
-        }
-
-        executor->spin();
-      });
+      child_finished_.push_back(std::move(finished));
     };
 
+  // The groups are collected and spawned under child_resources_mutex_, which stop_callback_group()
+  // takes, so that a remove_callback_group() and then a stop_callback_group() either complete
+  // before the collection or find the spawned child. Lock order: child_resources_mutex_, then
+  // mutex_.
   {
     std::lock_guard<std::mutex> guard{child_resources_mutex_};
     if (!spinning.load()) {
       return;
     }
+
+    std::vector<std::pair<
+      rclcpp::CallbackGroup::SharedPtr, rclcpp::node_interfaces::NodeBaseInterface::SharedPtr>>
+      groups_and_nodes;
+
+    {
+      std::lock_guard<std::mutex> guard{mutex_};
+
+      for (const auto & weak_group_to_node : weak_groups_to_nodes_) {
+        auto group = weak_group_to_node.first.lock();
+        if (!group) {
+          continue;
+        }
+
+        auto node = weak_group_to_node.second.lock();
+        if (!node) {
+          continue;
+        }
+
+        groups_and_nodes.emplace_back(group, node);
+      }
+
+      for (const auto & weak_node : weak_nodes_) {
+        auto node = weak_node.lock();
+        if (!node) {
+          continue;
+        }
+
+        node->for_each_callback_group(
+          [&groups_and_nodes, node](const rclcpp::CallbackGroup::SharedPtr & group) {
+            if (group && group->automatically_add_to_executor_with_node()) {
+              groups_and_nodes.emplace_back(group, node);
+            }
+          });
+      }
+    }  // guard mutex_
+
     for (auto & [group, node] : groups_and_nodes) {
       spawn_child_executor(group, node);
     }
@@ -156,6 +202,12 @@ void CallbackIsolatedAgnocastExecutor::spin()
   while (spinning.load() && rclcpp::ok()) {
     std::this_thread::sleep_for(std::chrono::milliseconds(monitor_polling_interval_ms_));
 
+    if (!spinning.load() || !rclcpp::ok()) {
+      break;
+    }
+
+    // Collected and spawned under child_resources_mutex_, as above.
+    std::lock_guard<std::mutex> child_guard{child_resources_mutex_};
     if (!spinning.load() || !rclcpp::ok()) {
       break;
     }
@@ -202,10 +254,6 @@ void CallbackIsolatedAgnocastExecutor::spin()
       continue;
     }
 
-    std::lock_guard<std::mutex> guard{child_resources_mutex_};
-    if (!spinning.load() || !rclcpp::ok()) {
-      break;
-    }
     for (auto & [group, node] : new_groups) {
       if (group->get_associated_with_executor_atomic().load()) {
         continue;
@@ -218,11 +266,20 @@ void CallbackIsolatedAgnocastExecutor::spin()
   // Move child resources out under the lock, then cancel and join OUTSIDE the lock.
   // A child thread's callback may call cancel() which acquires child_resources_mutex_,
   // so holding it during thread.join() would deadlock.
+  // The children are kept findable in retiring_children_ until joined, so that a
+  // stop_callback_group() meanwhile waits for its child instead of returning at once. Each entry is
+  // taken out right after its join.
   std::vector<std::thread> threads_to_join;
   std::vector<rclcpp::Executor::WeakPtr> executors_to_cancel;
   std::vector<std::shared_future<void>> finished;
+  std::vector<std::promise<void>> joined;
   {
     std::lock_guard<std::mutex> guard{child_resources_mutex_};
+    joined.resize(child_threads_.size());
+    for (size_t i = 0; i < child_threads_.size(); ++i) {
+      retiring_children_.push_back(
+        {child_callback_groups_[i], joined[i].get_future().share(), &joined[i]});
+    }
     threads_to_join = std::move(child_threads_);
     executors_to_cancel = std::move(weak_child_executors_);
     finished = std::move(child_finished_);
@@ -246,6 +303,14 @@ void CallbackIsolatedAgnocastExecutor::spin()
   };
   for (size_t i = 0; i < threads_to_join.size(); ++i) {
     cancel_and_join(threads_to_join[i], finished[i], cancel_children);
+    joined[i].set_value();
+    std::lock_guard<std::mutex> guard{child_resources_mutex_};
+    const void * const owner = &joined[i];
+    retiring_children_.erase(
+      std::remove_if(
+        retiring_children_.begin(), retiring_children_.end(),
+        [owner](const RetiringChild & retiring) { return retiring.owner == owner; }),
+      retiring_children_.end());
   }
 }
 
@@ -476,6 +541,8 @@ void CallbackIsolatedAgnocastExecutor::stop_callback_group(
   rclcpp::Executor::SharedPtr executor_to_cancel;
   std::shared_future<void> finished;
   bool found = false;
+  std::shared_future<void> retiring_joined;
+  const bool called_from_a_child = (child_thread_owner == this);
 
   {
     std::lock_guard<std::mutex> guard{child_resources_mutex_};
@@ -502,6 +569,27 @@ void CallbackIsolatedAgnocastExecutor::stop_callback_group(
         break;
       }
     }
+    if (!found) {
+      for (const auto & retiring : retiring_children_) {
+        if (retiring.group.lock() == group_ptr) {
+          retiring_joined = retiring.joined;
+          break;
+        }
+      }
+    }
+  }
+
+  if (retiring_joined.valid()) {
+    // spin() is stopping it, cancelling it until it finishes, so this only waits until spin() has
+    // joined it, as for a child found above, so that its executor is gone before the caller drops
+    // what the group runs. spin() joins the children in turn, so this waits for the children joined
+    // before it too: their callbacks must not wait for the caller. Not from a child thread of this
+    // executor, which returns as before spin() kept its children findable: a child waiting for one
+    // that spin() joins later, or for one that waits for it, would never finish.
+    if (!called_from_a_child) {
+      retiring_joined.wait();
+    }
+    return;
   }
 
   if (found && thread_to_join.joinable()) {
