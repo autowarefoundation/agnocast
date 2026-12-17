@@ -19,13 +19,10 @@ public:
   explicit BridgeLoader(const rclcpp::Logger & logger);
   ~BridgeLoader();
 
-  PubsubBridgeResult create_r2a_pubsub_bridge(
-    rclcpp::Node::SharedPtr node, const std::string & topic_name, const std::string & message_type,
-    const rclcpp::QoS & qos);
-
-  PubsubBridgeResult create_a2r_pubsub_bridge(
-    rclcpp::Node::SharedPtr node, const std::string & topic_name, const std::string & message_type,
-    const rclcpp::QoS & qos);
+  // A topic's bridge takes no plugin: its parts are generic, whatever the message type.
+  static PubsubBridgeResult create_r2a_pubsub_bridge(
+    const rclcpp::Node::SharedPtr & node, const std::string & topic_name,
+    const std::string & message_type, const rclcpp::QoS & qos);
 
   ServiceBridgeEntity create_r2a_service_bridge(
     rclcpp::Node::SharedPtr node, const std::string & service_name,
@@ -40,14 +37,9 @@ private:
 
   // path -> handle
   std::unordered_map<std::string, void *> loaded_libraries_;
-
-  static PubsubBridgeResult create_r2a_pubsub_bridge_generic(
-    const rclcpp::Node::SharedPtr & node, const std::string & topic_name,
-    const std::string & message_type, const rclcpp::QoS & qos);
-
-  static PubsubBridgeResult create_a2r_pubsub_bridge_generic(
-    const rclcpp::Node::SharedPtr & node, const std::string & topic_name,
-    const std::string & message_type, const rclcpp::QoS & qos);
+  // Where the plugin library may be: found once, as it does not change while the process runs.
+  // Finding it walks every prefix of AMENT_PREFIX_PATH, all of them when no plugin is installed.
+  const std::vector<std::string> library_paths_;
 
   static ServiceBridgeEntity create_r2a_service_bridge_generic(
     const rclcpp::Node::SharedPtr & node, const std::string & service_name,

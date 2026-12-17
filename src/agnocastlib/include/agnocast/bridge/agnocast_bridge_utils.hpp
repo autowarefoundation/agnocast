@@ -1,6 +1,7 @@
 #pragma once
 
 #include "agnocast/agnocast_ioctl.hpp"
+#include "agnocast/agnocast_utils.hpp"
 #include "agnocast/bridge/agnocast_bridge_msg.hpp"
 
 #include <rclcpp/rclcpp.hpp>
@@ -60,13 +61,16 @@ BridgeMode get_bridge_mode();
 // The type name an endpoint registers with the kmod: empty when it does not fit the kmod's buffer.
 std::string type_name_for_kmod(const std::string & topic_name, const std::string & type_name);
 std::string get_bridge_node_name(uint64_t self_ipc_ns_inode);
+// Whether node_names, as rclcpp::Node::get_node_names() returns them, holds full_name more than
+// once, as when two bridges in one domain share an AGNOCAST_BRIDGE_NODE_NAME_SUFFIX.
+bool is_node_name_shared(
+  const std::vector<std::string> & node_names, const std::string & full_name);
 // The endpoint whose QoS and type a bridge is made with: an Agnocast subscriber of the application
-// for R2A, an Agnocast publisher for A2R. Skipped are the bridges' own endpoints, the ones without
-// a type name (none was given, or it was too long for the kernel module), and `failed_ids`, the
-// ones that a bridge already failed to be created with. nullptr if none is left.
+// for R2A, an Agnocast publisher for A2R. Skipped are the bridges' own endpoints and the ones
+// without a type name (none was given, or it was too long for the kernel module). nullptr if none
+// is left.
 const topic_endpoint_ret * find_bridge_source_endpoint(
-  const std::vector<topic_endpoint_ret> & endpoints, bool is_r2a,
-  const std::set<topic_local_id_t> & failed_ids);
+  const std::vector<topic_endpoint_ret> & endpoints, bool is_r2a);
 rclcpp::QoS get_subscriber_qos(const std::string & topic_name, topic_local_id_t subscriber_id);
 rclcpp::QoS get_publisher_qos(const std::string & topic_name, topic_local_id_t publisher_id);
 // Rebuild a QoS profile from the fields a daemon cross-NS request carries. The
@@ -75,10 +79,6 @@ rclcpp::QoS get_publisher_qos(const std::string & topic_name, topic_local_id_t p
 rclcpp::QoS daemon_request_qos(const BridgeMsgDaemonPubSubPayload & req);
 PublisherCountResult get_agnocast_publisher_count(const std::string & topic_name);
 SubscriberCountResult get_agnocast_subscriber_count(const std::string & topic_name);
-bool update_ros2_subscriber_num(const rclcpp::Node * node, const std::string & topic_name);
-bool update_ros2_publisher_num(const rclcpp::Node * node, const std::string & topic_name);
-bool has_external_ros2_publisher(const rclcpp::Node * node, const std::string & topic_name);
-bool has_external_ros2_subscriber(const rclcpp::Node * node, const std::string & topic_name);
 #if RCLCPP_VERSION_MAJOR < 28
 std::set<std::string> collect_external_ros2_client_service_names(rclcpp::Node * node);
 #endif
@@ -118,5 +118,47 @@ public:
 
   std::pair<BridgeMsg, std::string> build_message();
 };
+
+// rclcpp::create_generic_publisher() and create_generic_subscription(), with the typesupport
+// library from get_typesupport_library_cached(): rclcpp's own looks it up again, through the whole
+// ament index, for every endpoint, which made most of the time of a bridge's ROS 2 endpoint.
+inline std::shared_ptr<rclcpp::GenericPublisher> create_generic_publisher_cached(
+  const std::shared_ptr<rclcpp::Node> & node, const std::string & topic_name,
+  const std::string & topic_type, const rclcpp::QoS & qos)
+{
+  auto topics = node->get_node_topics_interface();
+  const rclcpp::PublisherOptions options;
+  auto publisher = std::make_shared<rclcpp::GenericPublisher>(
+    topics->get_node_base_interface(),
+    get_typesupport_library_cached(topic_type, "rosidl_typesupport_cpp"), topic_name, topic_type,
+    qos, options);
+  topics->add_publisher(publisher, options.callback_group);
+  return publisher;
+}
+
+template <typename CallbackT>
+std::shared_ptr<rclcpp::GenericSubscription> create_generic_subscription_cached(
+  const std::shared_ptr<rclcpp::Node> & node, const std::string & topic_name,
+  const std::string & topic_type, const rclcpp::QoS & qos, CallbackT && callback,
+  const rclcpp::SubscriptionOptions & options)
+{
+  auto topics = node->get_node_topics_interface();
+  auto ts_lib = get_typesupport_library_cached(topic_type, "rosidl_typesupport_cpp");
+#if RCLCPP_VERSION_MAJOR >= 28
+  // As rclcpp's create_generic_subscription() does from Jazzy on.
+  rclcpp::AnySubscriptionCallback<rclcpp::SerializedMessage, std::allocator<void>> any_callback(
+    *options.get_allocator());
+  any_callback.set(std::forward<CallbackT>(callback));
+  auto subscription = std::make_shared<rclcpp::GenericSubscription>(
+    topics->get_node_base_interface(), std::move(ts_lib), topic_name, topic_type, qos, any_callback,
+    options);
+#else
+  auto subscription = std::make_shared<rclcpp::GenericSubscription>(
+    topics->get_node_base_interface(), std::move(ts_lib), topic_name, topic_type, qos,
+    std::forward<CallbackT>(callback), options);
+#endif
+  topics->add_subscription(subscription, options.callback_group);
+  return subscription;
+}
 
 }  // namespace agnocast
