@@ -51,22 +51,28 @@ struct SubscriptionOptions
  *
  * Encodes two properties of a subscription:
  *   - whether it is used by the bridge implementation itself
- *   - whether it should issue an R2A bridge request on construction
+ *   - whether it wakes the bridge manager on construction
  *
- *   | Role            | kmod `is_bridge` | bridge request issued |
- *   |-----------------|------------------|-----------------------|
- *   | Default         | false            | yes (R2A)             |
- *   | AgnocastOnly    | false            | no                    |
- *   | BridgeInternal  | true             | no                    |
+ * The bridge manager decides what to bridge from the endpoints it reads from the kmod, leaving out
+ * those marked `is_bridge` and the topics of Agnocast services. The wake only makes it read them at
+ * once rather than on its next pass: apart from BridgeInternal, the role does not decide whether a
+ * subscription is bridged.
+ *
+ *   | Role            | kmod `is_bridge` | wakes the bridge manager |
+ *   |-----------------|------------------|--------------------------|
+ *   | Default         | false            | yes                      |
+ *   | AgnocastOnly    | false            | no                       |
+ *   | BridgeInternal  | true             | no                       |
  */
 enum class SubscriptionRole : uint8_t {
-  /// User-created subscription; issues an R2A bridge request.
+  /// User-created subscription; wakes the bridge manager.
   Default,
-  /// Used internally by the service/client implementation; no bridge request.
+  /// Used internally by the service/client implementation, on the topics of Agnocast services,
+  /// which the bridge manager leaves to the service bridges; does not wake the bridge manager.
   /// Not intended for direct use by application code.
   AgnocastOnly,
-  /// Used by the bridge implementation itself; marked as bridge in kmod and
-  /// issues no bridge request.
+  /// Used by the bridge implementation itself; marked as bridge in kmod, so that the bridge manager
+  /// leaves it out, and does not wake the bridge manager.
   /// Not intended for direct use by application code.
   BridgeInternal,
 };

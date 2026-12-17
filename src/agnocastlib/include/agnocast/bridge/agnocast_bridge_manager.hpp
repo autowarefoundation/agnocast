@@ -124,10 +124,14 @@ private:
   rclcpp::Event::SharedPtr graph_event_;
   std::chrono::steady_clock::time_point last_full_ros2_sync_{};
   std::unordered_map<std::string, RetryState> failed_ros2_syncs_;
+  // Whether another ROS 2 node had the container node's name at the last full sync.
+  bool node_name_shared_ = false;
 
   std::unordered_map<std::string, ServiceBridgeItem> active_service_bridges_;
 
   void start_ros_execution();
+  // Warns once each time another ROS 2 node starts to share the container node's name.
+  void warn_if_node_name_shared();
   void start_worker_thread();
 
   void worker_loop();
