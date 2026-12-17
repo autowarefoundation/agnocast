@@ -362,9 +362,16 @@ ServiceBridgeEntity BridgeLoader::create_r2a_service_bridge_generic(
         return;
       }
 
+      // The client keeps this callback until the response comes, so it must not keep the service:
+      // the service keeps the client, and a request that never gets a response would keep both.
       agno_client->async_send_request(
         std::move(agno_req),
-        [service_handle, request_header](const agnocast::GenericClient::SharedFuture & future) {
+        [weak_service = std::weak_ptr<agnocast::vendor_rclcpp::GenericService>(service_handle),
+         request_header](const agnocast::GenericClient::SharedFuture & future) {
+          auto service_handle = weak_service.lock();
+          if (!service_handle) {
+            return;
+          }
           const auto & agno_res = future.get();
 
           // Reuse Agnocast response payload directly as ROS response buffer.
