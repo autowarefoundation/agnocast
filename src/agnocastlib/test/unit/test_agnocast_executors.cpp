@@ -545,6 +545,10 @@ TEST_F(BridgeIdleChildTest, picks_up_an_agnocast_timer_added_while_idle)
     node.get(), clock, rclcpp::Duration(std::chrono::hours(1)), []() {}, group);
   executor->add_node(node);
 
+  // Declared before spin_thread, so that they outlive the child: a timer dropped while the child
+  // takes its event ends the process, and the callback writes fired.
+  std::atomic_bool fired{false};
+  agnocast::TimerBase::SharedPtr timer;
   std::thread spin_thread([this]() { executor->spin(); });
   struct Cleanup
   {
@@ -576,8 +580,7 @@ TEST_F(BridgeIdleChildTest, picks_up_an_agnocast_timer_added_while_idle)
   EXPECT_LE(switches_after - switches_before, 1) << "The idle child woke by itself";
 
   // Act
-  std::atomic_bool fired{false};
-  auto timer = agnocast::create_timer(
+  timer = agnocast::create_timer(
     node.get(), clock, rclcpp::Duration(std::chrono::milliseconds(10)),
     [&fired]() { fired = true; }, group);
 
