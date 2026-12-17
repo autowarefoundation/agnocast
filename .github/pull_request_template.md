@@ -4,6 +4,9 @@
 
 ## How was this PR tested?
 
+<!-- CI runs the e2e, requires_kernel_module and KUnit tests as required checks.
+If needed, test what CI does not cover (e.g. real hardware, Autoware, performance) and describe it here. -->
+
 ## Notes for reviewers
 
 ## Post-merge checklist
