@@ -616,10 +616,10 @@ bool BridgeManager::create_pubsub_parts(
                                                   : rclcpp::ReliabilityPolicy::BestEffort);
       R2APart part;
       part.bridge =
-        loader_->create_r2a_pubsub_bridge(container_node_, topic_name, message_type, qos);
+        BridgeLoader::create_r2a_pubsub_bridge(container_node_, topic_name, message_type, qos);
       part.topic_generation = topic_generation;
       if (!part.bridge.entity_handle) {
-        throw std::runtime_error("the bridge plugin made no subscription");
+        throw std::runtime_error("the bridge made no subscription");
       }
       const auto group = part.bridge.callback_group;
       r2a_parts_.emplace(topic_name, std::move(part));
