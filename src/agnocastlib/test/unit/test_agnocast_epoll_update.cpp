@@ -71,10 +71,11 @@ TEST(EpollUpdateDispatcherTest, NotifyAllWritesTheWakeFdOnlyForTheEntitysGroup)
   drain(tracker);
   const int fd = eventfd(0, EFD_NONBLOCK | EFD_CLOEXEC);
   ASSERT_NE(fd, -1);
-  auto own_group =
-    std::make_shared<rclcpp::CallbackGroup>(rclcpp::CallbackGroupType::MutuallyExclusive);
+  rclcpp::init(0, nullptr);
+  auto node = std::make_shared<rclcpp::Node>("epoll_update_wake_group_test");
+  auto own_group = node->create_callback_group(rclcpp::CallbackGroupType::MutuallyExclusive, false);
   auto other_group =
-    std::make_shared<rclcpp::CallbackGroup>(rclcpp::CallbackGroupType::MutuallyExclusive);
+    node->create_callback_group(rclcpp::CallbackGroupType::MutuallyExclusive, false);
   tracker.set_wake_fd(fd, own_group.get());
 
   EpollUpdateDispatcher::get_instance().request_update_all(other_group.get());
@@ -92,6 +93,10 @@ TEST(EpollUpdateDispatcherTest, NotifyAllWritesTheWakeFdOnlyForTheEntitysGroup)
   EpollUpdateDispatcher::get_instance().request_update_all(own_group.get());
   const uint64_t wakes_after_unset = take_wakes(fd);
   close(fd);
+  other_group.reset();
+  own_group.reset();
+  node.reset();
+  rclcpp::shutdown();
 
   EXPECT_TRUE(requested_for_other);
   EXPECT_EQ(wakes_for_other, 0U);
