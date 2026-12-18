@@ -1386,8 +1386,28 @@ void BridgeManager::deepen_r2a_client(
   if (depth <= part.client_depth || !retry_due(part.client_depth_retry)) {
     return;
   }
-  const std::string error = set_bridge_depth(
+  std::string error = set_bridge_depth(
     create_service_request_topic_name(service_name), view.bridge_client_id, true, depth, false);
+  if (error.empty()) {
+    // The responses come back on the client's own response topic, at most one for each request the
+    // deeper request side lets through. Its subscriber would take only the newest of its old depth
+    // of them and skip the others for good, so it is deepened alike. The client is made on the
+    // container node, which names the topic with its request publisher's id.
+    const std::string response_topic = create_service_response_topic_name(
+      service_name, container_node_->get_fully_qualified_name(), view.bridge_client_id);
+    bool ok = false;
+    uint64_t generation = 0;
+    topic_local_id_t response_subscriber = -1;
+    for (const auto & ep :
+         get_topic_endpoints(response_topic, get_ros_domain_id(), ok, generation)) {
+      if (ep.is_bridge && !ep.is_publisher) {
+        response_subscriber = ep.id;
+      }
+    }
+    error = response_subscriber < 0
+              ? "the response subscriber of '" + response_topic + "' was not found"
+              : set_bridge_depth(response_topic, response_subscriber, false, depth, false);
+  }
   if (!error.empty()) {
     if (note_failure(part.client_depth_retry, error)) {
       RCLCPP_WARN(

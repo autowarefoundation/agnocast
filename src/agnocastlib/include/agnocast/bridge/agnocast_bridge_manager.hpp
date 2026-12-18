@@ -156,8 +156,9 @@ private:
     // The node that shows the agnocast::Node's name in the ROS 2 graph, if the service is one's.
     std::shared_ptr<rcl_node_t> shadow_node;
     std::pair<std::string, std::string> shadow_node_identity;
-    // The depth of the bridge's Agnocast client in the kernel module: the strongest Agnocast
-    // service's when made, raised when a deeper one comes.
+    // The depth of the bridge's Agnocast client in the kernel module, of both its request publisher
+    // and its response subscriber: the strongest Agnocast service's when made, raised when a deeper
+    // one comes.
     uint32_t client_depth = 0;
     RetryState client_depth_retry;
   };
