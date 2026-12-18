@@ -499,6 +499,16 @@ struct ioctl_set_bridge_qos_args
   uint32_t qos_depth;
 };
 
+// Marks a publisher of the topic as having its messages carried out of a transient-local bridge
+// subscriber by a ROS 2 publisher that has matched the ROS 2 subscribers that bridge subscriber
+// counts. Until it is marked, those ROS 2 subscribers are not counted as the publisher's. Only the
+// owner of such a bridge subscriber in the topic may mark one, and the mark stays.
+struct ioctl_set_bridge_writer_matched_args
+{
+  struct name_info topic_name;
+  topic_local_id_t publisher_id;
+};
+
 // ================================================
 // ioctl commands
 
@@ -542,6 +552,8 @@ struct ioctl_set_bridge_qos_args
 #define AGNOCAST_GET_TOPIC_ENDPOINTS_CMD _IOWR(0xA6, 34, union ioctl_topic_endpoints_args)
 #define AGNOCAST_SET_BRIDGE_ROUTE_CMD _IOW(0xA6, 35, struct ioctl_set_bridge_route_args)
 #define AGNOCAST_SET_BRIDGE_QOS_CMD _IOW(0xA6, 36, struct ioctl_set_bridge_qos_args)
+#define AGNOCAST_SET_BRIDGE_WRITER_MATCHED_CMD \
+  _IOW(0xA6, 37, struct ioctl_set_bridge_writer_matched_args)
 
 // ================================================
 // Size pins (LP64). The ioctl command number encodes the argument size, so any change here is an
@@ -583,6 +595,7 @@ AGNOCAST_ABI_ASSERT_SIZE(struct topic_endpoint_ret, 268);
 AGNOCAST_ABI_ASSERT_SIZE(union ioctl_topic_endpoints_args, 32);
 AGNOCAST_ABI_ASSERT_SIZE(struct ioctl_set_bridge_route_args, 40);
 AGNOCAST_ABI_ASSERT_SIZE(struct ioctl_set_bridge_qos_args, 32);
+AGNOCAST_ABI_ASSERT_SIZE(struct ioctl_set_bridge_writer_matched_args, 24);
 
 #ifdef __cplusplus
 #pragma GCC diagnostic pop

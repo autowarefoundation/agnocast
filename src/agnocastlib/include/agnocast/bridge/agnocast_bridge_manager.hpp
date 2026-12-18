@@ -90,6 +90,9 @@ private:
       // So that the sync does not drop a writer the receiver made after the endpoint list it
       // compares with.
       std::chrono::steady_clock::time_point made_at;
+      // Whether the kernel module was told that the writer has matched the ROS 2 subscribers the
+      // receiver counts (see mark_matched_writers()).
+      bool marked_matched = false;
     };
     // Taken by the receiver's thread as well.
     std::mutex mtx;
@@ -116,12 +119,11 @@ private:
     rclcpp::CallbackGroup::SharedPtr receiver_group;
     RetryState receiver_retry;
     bool receiver_paused = false;
-    // The number of the group's Agnocast publishers, counted by sync_pubsub_bridges(); only for a
-    // transient-local group.
-    size_t publisher_num = 0;
+    // The failures to mark a writer as matched in the kernel module.
+    RetryState writer_matched_retry;
     // The receiver's depth in the kernel module: the group's, raised to the deepest ROS 2
-    // subscriber's that matches the writer's QoS, and for a transient-local group to the group's
-    // times its publisher count.
+    // subscriber's that matches the writer's QoS. A transient-local receiver keeps it per
+    // publisher.
     uint32_t receiver_depth = 0;
     // The ROS 2 subscribers outside the bridge that match the writer's QoS, as last given to the
     // kernel module with the receiver's route: the group's publishers count them.
@@ -243,6 +245,9 @@ private:
   void sync_pub_writers(
     const PartKey & key, A2RPart & part, const std::set<topic_local_id_t> & publisher_ids,
     std::chrono::steady_clock::time_point listed_at);
+  // Tells the kernel module of each writer of a transient-local group that has matched as many
+  // ROS 2 subscribers as the receiver counts, so that its publisher counts them from then on.
+  void mark_matched_writers(const PartKey & key, A2RPart & part);
   void start_a2r_receiver(
     const PartKey & key, A2RPart & part, uint32_t depth, uint32_t ros2_peer_num);
   void stop_group(const rclcpp::CallbackGroup::SharedPtr & group);
