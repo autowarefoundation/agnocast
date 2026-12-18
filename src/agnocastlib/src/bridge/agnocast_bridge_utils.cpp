@@ -101,6 +101,37 @@ std::string bridge_group_label(const BridgeGroup & group)
 
 namespace
 {
+// An unset deadline or liveliness lease means none, as an infinite one does. rmw reports either
+// for the same endpoint depending on where it is read (an endpoint made with them unset, its actual
+// QoS, the graph), and the check takes an unset one not to offer what an infinite one asks for.
+rclcpp::QoS with_unset_durations_infinite(rclcpp::QoS qos)
+{
+  rmw_qos_profile_t & profile = qos.get_rmw_qos_profile();
+  const rmw_time_t unset = RMW_DURATION_UNSPECIFIED;
+  if (rmw_time_equal(profile.deadline, unset)) {
+    profile.deadline = RMW_DURATION_INFINITE;
+  }
+  if (rmw_time_equal(profile.liveliness_lease_duration, unset)) {
+    profile.liveliness_lease_duration = RMW_DURATION_INFINITE;
+  }
+  return qos;
+}
+}  // namespace
+
+bool ros2_qos_may_match(const rclcpp::QoS & publisher_qos, const rclcpp::QoS & subscription_qos)
+{
+  try {
+    return rclcpp::qos_check_compatible(
+             with_unset_durations_infinite(publisher_qos),
+             with_unset_durations_infinite(subscription_qos))
+             .compatibility != rclcpp::QoSCompatibility::Error;
+  } catch (const rclcpp::exceptions::QoSCheckCompatibleException &) {
+    return true;
+  }
+}
+
+namespace
+{
 thread_local bool next_bridge_subscription_paused = false;
 }  // namespace
 
@@ -148,6 +179,11 @@ std::string get_bridge_node_name(const uint64_t self_ipc_ns_inode)
   }
 
   return node_name;
+}
+
+bool is_node_name_shared(const std::vector<std::string> & node_names, const std::string & full_name)
+{
+  return std::count(node_names.begin(), node_names.end(), full_name) > 1;
 }
 
 rclcpp::QoS get_subscriber_qos(const std::string & topic_name, topic_local_id_t subscriber_id)
@@ -243,39 +279,6 @@ std::set<std::string> collect_external_ros2_client_service_names(rclcpp::Node * 
   return service_names;
 }
 #endif
-
-std::set<std::string> collect_external_ros2_service_names(rclcpp::Node * node)
-{
-  std::set<std::string> service_names;
-  if (node == nullptr) {
-    return service_names;
-  }
-
-  const std::string self_name = node->get_name();
-  const std::string self_ns = node->get_namespace();
-  const auto graph = node->get_node_graph_interface();
-
-  for (const auto & full_name : node->get_node_names()) {
-    const auto [ns, name] = split_full_node_name(full_name);
-
-    // The container node holds the ROS 2 service of every R2A bridge, which is not one an A2R
-    // bridge can forward to.
-    if (name == self_name && ns == self_ns) {
-      continue;
-    }
-
-    // The node may have left the graph since get_node_names().
-    try {
-      for (const auto & entry : graph->get_service_names_and_types_by_node(name, ns)) {
-        service_names.insert(entry.first);
-      }
-    } catch (const std::exception &) {
-      continue;
-    }
-  }
-
-  return service_names;
-}
 
 rclcpp::QoS get_service_qos(const std::string & service_name)
 {

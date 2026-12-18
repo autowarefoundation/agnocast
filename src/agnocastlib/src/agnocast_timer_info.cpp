@@ -294,7 +294,7 @@ void register_timer_info(
     id2_timer_info[timer_id] = std::move(timer_info);
   }
 
-  EpollUpdateDispatcher::get_instance().request_update_all();
+  EpollUpdateDispatcher::get_instance().request_update_all(callback_group.get());
 }
 
 void handle_timer_event(TimerInfo & timer_info)

@@ -66,6 +66,9 @@ private:
 
   // path -> handle
   std::unordered_map<std::string, void *> loaded_libraries_;
+  // Where the plugin library may be: found once, as it does not change while the process runs.
+  // Finding it walks every prefix of AMENT_PREFIX_PATH, all of them when no plugin is installed.
+  const std::vector<std::string> library_paths_;
 
   // Makes its own groups when none are given.
   static ServiceBridgeEntity create_r2a_service_bridge_generic(

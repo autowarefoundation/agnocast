@@ -1,6 +1,7 @@
 #pragma once
 
 #include "agnocast/agnocast_ioctl.hpp"
+#include "agnocast/agnocast_utils.hpp"
 #include "agnocast/bridge/agnocast_bridge_msg.hpp"
 
 #include <rclcpp/rclcpp.hpp>
@@ -51,6 +52,10 @@ std::string type_name_for_kmod(const std::string & topic_name, const std::string
 std::string get_bridge_node_name(uint64_t self_ipc_ns_inode);
 // The group an Agnocast endpoint of the application falls into.
 BridgeGroup bridge_group_of(const topic_endpoint_ret & endpoint);
+// Whether node_names, as rclcpp::Node::get_node_names() returns them, holds full_name more than
+// once, as when two bridges in one domain share an AGNOCAST_BRIDGE_NODE_NAME_SUFFIX.
+bool is_node_name_shared(
+  const std::vector<std::string> & node_names, const std::string & full_name);
 // The groups a topic's endpoints fall into, each with the type of its first endpoint. Skipped are
 // the bridges' own endpoints and the ones without a type name (none was given, or it was too long
 // for the kernel module).
@@ -60,6 +65,10 @@ std::map<BridgeGroup, std::string> group_bridge_endpoints(
 // "@Depth10@TransientLocal@Reliable", so that the parts of one topic and direction get different
 // IDs. An A2R group has no reliability.
 std::string bridge_group_label(const BridgeGroup & group);
+// Whether a ROS 2 publisher and subscriber of these QoS may be matched, as ROS 2 decides it. When
+// it cannot tell (a policy is unknown or the system default), they are taken to match. An unset
+// deadline or liveliness lease is taken as infinite, as DDS does.
+bool ros2_qos_may_match(const rclcpp::QoS & publisher_qos, const rclcpp::QoS & subscription_qos);
 // Bridge manager only: the next bridge-internal subscription made on this thread is added to the
 // kernel module paused, so that nothing reaches it before the manager routes it to its group.
 void set_next_bridge_subscription_paused(bool paused);
@@ -72,8 +81,6 @@ int get_agnocast_subscriber_count(const std::string & topic_name);
 #if RCLCPP_VERSION_MAJOR < 28
 std::set<std::string> collect_external_ros2_client_service_names(rclcpp::Node * node);
 #endif
-// The services of the ROS 2 graph, leaving out those of `node` itself (the bridge's own).
-std::set<std::string> collect_external_ros2_service_names(rclcpp::Node * node);
 rclcpp::QoS get_service_qos(const std::string & service_name);
 bool is_agnocast_service_alive(const std::string & service_name, std::string & reason);
 std::pair<std::string, std::string> split_full_node_name(const std::string & fqn);
@@ -110,5 +117,47 @@ public:
 
   std::pair<BridgeMsg, std::string> build_message();
 };
+
+// rclcpp::create_generic_publisher() and create_generic_subscription(), with the typesupport
+// library from get_typesupport_library_cached(): rclcpp's own looks it up again, through the whole
+// ament index, for every endpoint, which made most of the time of a bridge's ROS 2 endpoint.
+inline std::shared_ptr<rclcpp::GenericPublisher> create_generic_publisher_cached(
+  const std::shared_ptr<rclcpp::Node> & node, const std::string & topic_name,
+  const std::string & topic_type, const rclcpp::QoS & qos)
+{
+  auto topics = node->get_node_topics_interface();
+  const rclcpp::PublisherOptions options;
+  auto publisher = std::make_shared<rclcpp::GenericPublisher>(
+    topics->get_node_base_interface(),
+    get_typesupport_library_cached(topic_type, "rosidl_typesupport_cpp"), topic_name, topic_type,
+    qos, options);
+  topics->add_publisher(publisher, options.callback_group);
+  return publisher;
+}
+
+template <typename CallbackT>
+std::shared_ptr<rclcpp::GenericSubscription> create_generic_subscription_cached(
+  const std::shared_ptr<rclcpp::Node> & node, const std::string & topic_name,
+  const std::string & topic_type, const rclcpp::QoS & qos, CallbackT && callback,
+  const rclcpp::SubscriptionOptions & options)
+{
+  auto topics = node->get_node_topics_interface();
+  auto ts_lib = get_typesupport_library_cached(topic_type, "rosidl_typesupport_cpp");
+#if RCLCPP_VERSION_MAJOR >= 28
+  // As rclcpp's create_generic_subscription() does from Jazzy on.
+  rclcpp::AnySubscriptionCallback<rclcpp::SerializedMessage, std::allocator<void>> any_callback(
+    *options.get_allocator());
+  any_callback.set(std::forward<CallbackT>(callback));
+  auto subscription = std::make_shared<rclcpp::GenericSubscription>(
+    topics->get_node_base_interface(), std::move(ts_lib), topic_name, topic_type, qos, any_callback,
+    options);
+#else
+  auto subscription = std::make_shared<rclcpp::GenericSubscription>(
+    topics->get_node_base_interface(), std::move(ts_lib), topic_name, topic_type, qos,
+    std::forward<CallbackT>(callback), options);
+#endif
+  topics->add_subscription(subscription, options.callback_group);
+  return subscription;
+}
 
 }  // namespace agnocast
