@@ -726,9 +726,19 @@ void BridgeManager::sync_pubsub_bridges()
       };
       auto & found = is_r2a ? plain_ros2_publisher : plain_ros2_subscriber;
       if (!found) {
-        const auto infos = is_r2a ? container_node_->get_publishers_info_by_topic(topic.name)
-                                  : container_node_->get_subscriptions_info_by_topic(topic.name);
-        found = std::any_of(infos.begin(), infos.end(), is_plain);
+        // A failed graph query must not end the worker thread, and with it the manager. Taken as
+        // no other side: only a group not yet made asks, so nothing is dropped, and the waiting
+        // check asks again within a second.
+        try {
+          const auto infos = is_r2a ? container_node_->get_publishers_info_by_topic(topic.name)
+                                    : container_node_->get_subscriptions_info_by_topic(topic.name);
+          found = std::any_of(infos.begin(), infos.end(), is_plain);
+        } catch (const std::exception & e) {
+          RCLCPP_WARN(
+            logger_, "Failed to look up the ROS 2 %s of '%s': %s",
+            is_r2a ? "publishers" : "subscribers", topic.name.c_str(), e.what());
+          found = false;
+        }
       }
       return *found;
     };
