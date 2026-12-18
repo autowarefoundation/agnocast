@@ -2,6 +2,7 @@
 
 #include "agnocast/agnocast_publisher.hpp"
 #include "agnocast/agnocast_timer_info.hpp"
+#include "agnocast/agnocast_utils.hpp"
 #include "agnocast/node/agnocast_node.hpp"
 #include "agnocast_cie_thread_configurator/cie_thread_configurator.hpp"
 #include "rclcpp/rclcpp.hpp"
@@ -16,8 +17,10 @@
 #include <memory>
 #include <mutex>
 #include <sstream>
+#include <stdexcept>
 #include <string>
 #include <utility>
+#include <vector>
 
 namespace agnocast
 {
@@ -32,6 +35,9 @@ std::mutex bridge_directions_mtx;
 // The direction (true for R2A) and the QoS label of each bridge group.
 std::map<std::weak_ptr<rclcpp::CallbackGroup>, std::pair<bool, std::string>, std::owner_less<>>
   bridge_directions;
+std::mutex group_names_mtx;
+// The value is the whole callback group ID, "<node>@Name(<name>)".
+std::map<std::weak_ptr<rclcpp::CallbackGroup>, std::string, std::owner_less<>> group_names;
 }  // namespace
 
 void set_bridge_direction(
@@ -48,6 +54,64 @@ void set_bridge_direction(
   bridge_directions[group] = {is_r2a, qos_label};
 }
 
+void set_callback_group_name(
+  const rclcpp::node_interfaces::NodeBaseInterface::SharedPtr & node,
+  const rclcpp::CallbackGroup::SharedPtr & group, const std::string & name)
+{
+  if (!node || !group) {
+    throw std::invalid_argument("set_callback_group_name: node and group must not be null");
+  }
+  // Only these characters, so that the name can never break the "<node>@Name(<name>)" format
+  // or contain the '*' that the thread configurator reserves for "<node>/*" entries. Not
+  // std::isalnum, whose result depends on the locale.
+  const bool valid = !name.empty() && std::all_of(name.begin(), name.end(), [](char c) {
+    return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_';
+  });
+  if (!valid) {
+    throw std::invalid_argument(
+      "Invalid callback group name '" + name + "': use one or more of [A-Za-z0-9_]");
+  }
+  if (!node->callback_group_in_node(group)) {
+    throw std::invalid_argument(
+      "set_callback_group_name: the callback group does not belong to node '" +
+      std::string(node->get_fully_qualified_name()) + "'");
+  }
+
+  const std::string id = std::string(node->get_fully_qualified_name()) + "@Name(" + name + ")";
+  bool duplicate = false;
+  {
+    std::lock_guard<std::mutex> lock(group_names_mtx);
+    for (auto it = group_names.begin(); it != group_names.end();) {
+      if (it->first.expired()) {
+        it = group_names.erase(it);
+        continue;
+      }
+      duplicate = duplicate || (it->second == id && it->first.lock() != group);
+      ++it;
+    }
+    group_names[group] = id;
+  }
+
+  // Every executor sets this flag right after it computes the callback group ID.
+  if (group->get_associated_with_executor_atomic().load()) {
+    RCLCPP_WARN(
+      logger,
+      "set_callback_group_name() for '%s' was called after an executor took the group, so the "
+      "group keeps the callback group ID that the executor computed. Call it right after "
+      "create_callback_group(), before the executor spins.",
+      id.c_str());
+  }
+
+  if (duplicate) {
+    RCLCPP_WARN(
+      logger,
+      "Callback group ID '%s' is already used by another callback group. The threads of the two "
+      "groups cannot be configured separately, and a reapply of the thread configuration reaches "
+      "only the thread announced last. Give each callback group of a node its own name.",
+      id.c_str());
+  }
+}
+
 std::string create_callback_group_id(
   const rclcpp::CallbackGroup::SharedPtr & group,
   const rclcpp::node_interfaces::NodeBaseInterface::SharedPtr & node,
@@ -56,6 +120,14 @@ std::string create_callback_group_id(
   std::string ns = std::string(node->get_namespace());
   if (ns != "/") {
     ns = ns + "/";
+  }
+
+  {
+    std::lock_guard<std::mutex> lock(group_names_mtx);
+    const auto it = group_names.find(group);
+    if (it != group_names.end()) {
+      return it->second;
+    }
   }
 
   std::vector<std::string> entries;
