@@ -100,10 +100,15 @@ union ioctl_publish_msg_args publish_core(
   return publish_msg_args;
 }
 
-uint32_t get_subscription_count_core(const std::string & topic_name)
+namespace
+{
+uint32_t query_subscription_count(
+  const std::string & topic_name, const bool for_publisher, const topic_local_id_t publisher_id)
 {
   union ioctl_get_subscriber_num_args args = {};
   args.topic_name = {topic_name.c_str(), topic_name.size()};
+  args.for_publisher = for_publisher;
+  args.publisher_id = publisher_id;
   if (ioctl(agnocast_fd, AGNOCAST_GET_SUBSCRIBER_NUM_CMD, &args) < 0) {
     RCLCPP_ERROR(logger, "AGNOCAST_GET_SUBSCRIBER_NUM_CMD failed: %s", strerror(errno));
     close(agnocast_fd);
@@ -114,6 +119,18 @@ uint32_t get_subscription_count_core(const std::string & topic_name)
   // subscribers outside the bridge.
   return args.ret_other_process_subscriber_num + args.ret_same_process_subscriber_num +
          args.ret_ros2_subscriber_num;
+}
+}  // namespace
+
+uint32_t get_subscription_count_core(const std::string & topic_name)
+{
+  return query_subscription_count(topic_name, false, 0);
+}
+
+uint32_t get_subscription_count_core(
+  const std::string & topic_name, const topic_local_id_t publisher_id)
+{
+  return query_subscription_count(topic_name, true, publisher_id);
 }
 
 uint32_t get_same_process_subscription_count_core(const std::string & topic_name)
@@ -251,8 +268,17 @@ TypeErasedPublisher::TypeErasedPublisher(
 ipc_shared_ptr<void> TypeErasedPublisher::borrow_loaned_message(size_t size)
 {
   increment_borrowed_publisher_num();
-  void * ptr = ::operator new(size);
-  return ipc_shared_ptr<void>(ptr, topic_name_, id_);
+  // A failed allocation must not leave the calling thread in shared-memory mode.
+  // The loan's control block can also throw after storage has been allocated.
+  void * ptr = nullptr;
+  try {
+    ptr = ::operator new(size);
+    return ipc_shared_ptr<void>(ptr, topic_name_, id_);
+  } catch (...) {
+    decrement_borrowed_publisher_num();
+    ::operator delete(ptr);
+    throw;
+  }
 }
 
 void GenericPublisher::load_type_support(const std::string & topic_type)
@@ -261,9 +287,9 @@ void GenericPublisher::load_type_support(const std::string & topic_type)
   // fail to load or an invalid message type name is provided. These
   // exceptions are not handled here, causing the constructor to exit
   // immediately.
-  ts_lib_ = rclcpp::get_typesupport_library(topic_type, "rosidl_typesupport_cpp");
+  ts_lib_ = get_typesupport_library_cached(topic_type, "rosidl_typesupport_cpp");
   ts_lib_introspection_ =
-    rclcpp::get_typesupport_library(topic_type, "rosidl_typesupport_introspection_cpp");
+    get_typesupport_library_cached(topic_type, "rosidl_typesupport_introspection_cpp");
 #if RCLCPP_VERSION_MAJOR >= 28
   type_support_handle_ =
     rclcpp::get_message_typesupport_handle(topic_type, "rosidl_typesupport_cpp", *ts_lib_);

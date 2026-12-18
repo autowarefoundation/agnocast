@@ -16,13 +16,11 @@ name: kunit
 # Future: an --arch=arm64 matrix axis (qemu-system-aarch64) could be added to
 # catch arch-specific regressions.
 
+# pull_request has no paths filter: the "kunit" summary job is a required status
+# check, so it must report on every PR. The check-changes job skips the suite
+# when nothing relevant changed.
 on:
   pull_request:
-    paths:
-      - 'agnocast_kmod/**'
-      - 'src/agnocast_ioctl_wrapper/include/**'
-      - '.github/kunit/**'
-      - '.github/workflows/kunit.yaml'
   push:
     branches: [main]
     paths:
@@ -51,8 +49,42 @@ env:
   KUNIT_FILTER: 'agnocast*'
 
 jobs:
+  check-changes:
+    if: ${{ github.event_name == 'pull_request' }}
+    runs-on: ubuntu-24.04
+    outputs:
+      relevant: ${{ steps.check_diff.outputs.relevant }}
+    steps:
+      - name: Set PR fetch depth
+        run: echo "PR_FETCH_DEPTH=$(( ${{ github.event.pull_request.commits }} + 1 ))" >> "${GITHUB_ENV}"
+
+      - name: Checkout PR branch
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          fetch-depth: ${{ env.PR_FETCH_DEPTH }}
+
+      - name: Check for relevant changes
+        id: check_diff
+        run: |
+          set -euo pipefail
+          git fetch origin ${{ github.base_ref }}
+          # Store the list first so that a git failure fails this step under set -e
+          # instead of being read as "no changes".
+          CHANGED="$(git diff --name-only origin/${{ github.base_ref }}...HEAD -- \
+              agnocast_kmod/ src/agnocast_ioctl_wrapper/include/ \
+              .github/kunit/ .github/workflows/kunit.yaml)"
+          if [ -n "$CHANGED" ]; then
+            echo "relevant=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "No kmod changes, skipping KUnit"
+            echo "relevant=false" >> "$GITHUB_OUTPUT"
+          fi
+
   agnocast-kunit:
     name: agnocast-kunit (${{ matrix.kernel }})
+    needs: check-changes
+    if: ${{ !cancelled() && (github.event_name == 'push' || needs.check-changes.outputs.relevant == 'true') }}
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     strategy:
@@ -178,3 +210,20 @@ jobs:
             kunit-build/test.log
             kunit-build/.config
           if-no-files-found: ignore
+
+  # Summary job that provides a single status check for branch protection rules,
+  # since matrix jobs report one status per combination.
+  kunit:
+    if: ${{ always() }}
+    needs: [check-changes, agnocast-kunit]
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Check job results
+        run: |
+          for result in "${{ needs.check-changes.result }}" "${{ needs.agnocast-kunit.result }}"; do
+            if [ "$result" != "success" ] && [ "$result" != "skipped" ]; then
+              echo "One or more jobs failed: check-changes=${{ needs.check-changes.result }}, agnocast-kunit=${{ needs.agnocast-kunit.result }}"
+              exit 1
+            fi
+          done
+          echo "All jobs passed or were skipped"

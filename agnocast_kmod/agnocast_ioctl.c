@@ -431,6 +431,7 @@ static int insert_subscriber_info(
   (*new_info)->route_by_qos = false;
   (*new_info)->route_qos_is_transient_local = false;
   (*new_info)->route_qos_depth = 0;
+  (*new_info)->route_ros2_peer_num = 0;
   (*new_info)->paused = paused;
   (*new_info)->notify_ctx = notify_ctx;
   INIT_HLIST_NODE(&(*new_info)->node);
@@ -544,6 +545,7 @@ static int insert_publisher_info(
   (*new_info)->route_qos_is_transient_local = false;
   (*new_info)->route_qos_is_reliable = false;
   (*new_info)->route_qos_depth = 0;
+  (*new_info)->route_ros2_peer_num = 0;
   (*new_info)->notify_ctxs = NULL;
   (*new_info)->notify_num = 0;
   (*new_info)->notify_capacity = 0;
@@ -1266,13 +1268,13 @@ static int receive_msg_core(
     return 0;
   }
 
-  // node ends up on the qos_depth-th newest entry the subscriber can be handed, on its oldest
-  // unreceived deliverable entry when fewer than qos_depth of them are, and NULL when none are.
+  // Retain the oldest MAX_RECEIVE_NUM entries in the deliverable QoS window.
+  // Both read locks held by the caller keep these entry pointers valid.
   const int64_t oldest_wanted_entry_id = sub_info->latest_received_entry_id + 1;
-  struct rb_node * node = NULL;
+  struct entry_node * entries[MAX_RECEIVE_NUM];
   uint32_t deliverable_num = 0;
   for (struct rb_node * back = newest_node; back; back = rb_prev(back)) {
-    const struct entry_node * en = container_of(back, struct entry_node, node);
+    struct entry_node * en = container_of(back, struct entry_node, node);
     if (en->entry_id < oldest_wanted_entry_id) {
       break;
     }
@@ -1284,29 +1286,17 @@ static int receive_msg_core(
       continue;
     }
 
-    node = back;
+    entries[deliverable_num % MAX_RECEIVE_NUM] = en;
     if (++deliverable_num >= sub_info->qos_depth) {
       break;
     }
   }
 
-  for (; node; node = rb_next(node)) {
-    struct entry_node * en = container_of(node, struct entry_node, node);
-
-    if (ioctl_ret->ret_entry_num == MAX_RECEIVE_NUM) {
-      ioctl_ret->ret_call_again = ioctl_ret->ret_entry_num < deliverable_num;
-      break;
-    }
-
-    int ret = is_entry_deliverable(ns, wrapper, sub_info, en);
-    if (ret < 0) {
-      return ret;
-    }
-    if (ret == 0) {
-      continue;
-    }
-
-    ret = add_subscriber_reference(en, subscriber_id, false);
+  // Reverse insertion order preserves oldest-first delivery and the ABI.
+  const uint32_t receive_num = min_t(uint32_t, deliverable_num, MAX_RECEIVE_NUM);
+  for (uint32_t i = 0; i < receive_num; ++i) {
+    struct entry_node * en = entries[(deliverable_num - 1 - i) % MAX_RECEIVE_NUM];
+    int ret = add_subscriber_reference(en, subscriber_id, false);
     if (ret < 0) {
       return ret;
     }
@@ -1316,6 +1306,7 @@ static int receive_msg_core(
     ioctl_ret->ret_publisher_ids[ioctl_ret->ret_entry_num] = en->publisher_id;
     ioctl_ret->ret_entry_num++;
   }
+  ioctl_ret->ret_call_again = deliverable_num > receive_num;
 
   if (ioctl_ret->ret_entry_num > 0) {
     sub_info->latest_received_entry_id = ioctl_ret->ret_entry_ids[ioctl_ret->ret_entry_num - 1];
@@ -1490,8 +1481,58 @@ unlock_only_ns:
 static struct bridge_info * find_bridge_info(
   const struct agnocast_ns * ns, const char * topic_name);
 
-int agnocast_ioctl_get_subscriber_num(
+// Caller holds the namespace lock. The ROS 2 subscribers a publisher reaches through the bridge:
+// those that the A2R bridge subscribers taking its messages pass on to. ROS 2 counts only the
+// subscribers whose QoS matches, and the bridge's ROS 2 publisher of a group matches only some.
+static uint32_t ros2_subscriber_num_of(
+  const struct topic_wrapper * wrapper, const topic_local_id_t publisher_id)
+{
+  const struct publisher_info * pub_info = find_publisher_info(wrapper, publisher_id);
+  if (!pub_info) return 0;
+
+  uint32_t num = 0;
+  struct subscriber_info * sub_info;
+  int bkt_sub;
+  hash_for_each(wrapper->topic->sub_info_htable, bkt_sub, sub_info, node)
+  {
+    if (
+      sub_info->is_bridge && sub_info->domain_id == wrapper->domain_id &&
+      bridge_route_allows(pub_info, sub_info))
+      num += sub_info->route_ros2_peer_num;
+  }
+  return num;
+}
+
+static bool owner_is_alive(const struct agnocast_ns * ns, const pid_t pid);
+
+// Caller holds the namespace lock. The ROS 2 publishers a subscriber is reached from through the
+// bridge: those that the R2A bridge publishers reaching it pass on. A bridge publisher kept only
+// for the entries a subscriber still references is gone, and a bridge that comes after it counts
+// the same ROS 2 publishers again.
+static uint32_t ros2_publisher_num_of(
+  const struct agnocast_ns * ns, const struct topic_wrapper * wrapper,
+  const topic_local_id_t subscriber_id)
+{
+  const struct subscriber_info * sub_info = find_subscriber_info(wrapper, subscriber_id);
+  if (!sub_info) return 0;
+
+  uint32_t num = 0;
+  struct publisher_info * pub_info;
+  int bkt_pub;
+  hash_for_each(wrapper->topic->pub_info_htable, bkt_pub, pub_info, node)
+  {
+    if (
+      pub_info->is_bridge && !pub_info->removed && owner_is_alive(ns, pub_info->pid) &&
+      pub_info->domain_id == wrapper->domain_id && bridge_route_allows(pub_info, sub_info))
+      num += pub_info->route_ros2_peer_num;
+  }
+  return num;
+}
+
+// for_publisher: count only the ROS 2 subscribers the bridge reaches from publisher_id.
+static int get_subscriber_num(
   const char * topic_name, const struct ipc_namespace * ipc_ns, const pid_t pid,
+  const bool for_publisher, const topic_local_id_t publisher_id,
   union ioctl_get_subscriber_num_args * ioctl_ret)
 {
   ioctl_ret->ret_other_process_subscriber_num = 0;
@@ -1552,11 +1593,27 @@ int agnocast_ioctl_get_subscriber_num(
   ioctl_ret->ret_same_process_subscriber_num = intra_count;
   ioctl_ret->ret_other_domain_subscriber_num = other_domain_count;
   ioctl_ret->ret_bridge_subscriber_num = bridge_count;
-  ioctl_ret->ret_ros2_subscriber_num = READ_ONCE(wrapper->topic->ros2_subscriber_num);
+  ioctl_ret->ret_ros2_subscriber_num = for_publisher
+                                         ? ros2_subscriber_num_of(wrapper, publisher_id)
+                                         : READ_ONCE(wrapper->topic->ros2_subscriber_num);
 
   agnocast_ns_read_unlock(ns);
 
   return 0;
+}
+
+int agnocast_ioctl_get_subscriber_num(
+  const char * topic_name, const struct ipc_namespace * ipc_ns, const pid_t pid,
+  union ioctl_get_subscriber_num_args * ioctl_ret)
+{
+  return get_subscriber_num(topic_name, ipc_ns, pid, false, 0, ioctl_ret);
+}
+
+int agnocast_ioctl_get_subscriber_num_for_publisher(
+  const char * topic_name, const struct ipc_namespace * ipc_ns, const pid_t pid,
+  const topic_local_id_t publisher_id, union ioctl_get_subscriber_num_args * ioctl_ret)
+{
+  return get_subscriber_num(topic_name, ipc_ns, pid, true, publisher_id, ioctl_ret);
 }
 
 int agnocast_ioctl_set_ros2_subscriber_num(
@@ -1593,9 +1650,10 @@ int agnocast_ioctl_set_ros2_publisher_num(
   return ret;
 }
 
-int agnocast_ioctl_get_publisher_num(
-  const char * topic_name, const struct ipc_namespace * ipc_ns,
-  union ioctl_get_publisher_num_args * ioctl_ret)
+// for_subscriber: count only the ROS 2 publishers the bridge reaches subscriber_id from.
+static int get_publisher_num(
+  const char * topic_name, const struct ipc_namespace * ipc_ns, const bool for_subscriber,
+  const topic_local_id_t subscriber_id, union ioctl_get_publisher_num_args * ioctl_ret)
 {
   ioctl_ret->ret_publisher_num = 0;
   ioctl_ret->ret_ros2_publisher_num = 0;
@@ -1610,7 +1668,9 @@ int agnocast_ioctl_get_publisher_num(
     return 0;
   }
 
-  ioctl_ret->ret_ros2_publisher_num = READ_ONCE(wrapper->topic->ros2_publisher_num);
+  ioctl_ret->ret_ros2_publisher_num = for_subscriber
+                                        ? ros2_publisher_num_of(ns, wrapper, subscriber_id)
+                                        : READ_ONCE(wrapper->topic->ros2_publisher_num);
 
   // Match ROS 2's get_publisher_count: report only same-domain publishers.
   // A bridge rule still delivers cross-domain (see the publish/receive paths),
@@ -1635,6 +1695,20 @@ int agnocast_ioctl_get_publisher_num(
   agnocast_ns_read_unlock(ns);
 
   return 0;
+}
+
+int agnocast_ioctl_get_publisher_num(
+  const char * topic_name, const struct ipc_namespace * ipc_ns,
+  union ioctl_get_publisher_num_args * ioctl_ret)
+{
+  return get_publisher_num(topic_name, ipc_ns, false, 0, ioctl_ret);
+}
+
+int agnocast_ioctl_get_publisher_num_for_subscriber(
+  const char * topic_name, const struct ipc_namespace * ipc_ns,
+  const topic_local_id_t subscriber_id, union ioctl_get_publisher_num_args * ioctl_ret)
+{
+  return get_publisher_num(topic_name, ipc_ns, true, subscriber_id, ioctl_ret);
 }
 
 // Two-phase ioctl for exit process cleanup:
@@ -2183,6 +2257,7 @@ int agnocast_ioctl_set_bridge_route(
     pub_info->route_qos_is_transient_local = route_args->qos_is_transient_local;
     pub_info->route_qos_is_reliable = route_args->qos_is_reliable;
     pub_info->route_qos_depth = route_args->qos_depth;
+    pub_info->route_ros2_peer_num = route_args->ros2_peer_num;
     rebuild_notify_list(wrapper, pub_info);
   } else {
     struct subscriber_info * sub_info = find_subscriber_info(wrapper, route_args->id);
@@ -2198,6 +2273,7 @@ int agnocast_ioctl_set_bridge_route(
     sub_info->route_by_qos = route_args->by_qos;
     sub_info->route_qos_is_transient_local = route_args->qos_is_transient_local;
     sub_info->route_qos_depth = route_args->qos_depth;
+    sub_info->route_ros2_peer_num = route_args->ros2_peer_num;
     sub_info->paused = route_args->paused;
     // A transient-local subscriber keeps where it was, so that it takes what came while paused (or
     // all the latest, made paused before receiving anything), and nothing it took already.
@@ -3394,7 +3470,12 @@ static long get_subscriber_num_cmd(union ioctl_get_subscriber_num_args __user * 
     topic_name_buf, sizeof(topic_name_buf), &get_subscriber_num_args.topic_name);
   if (ret) return ret;
 
-  ret = agnocast_ioctl_get_subscriber_num(topic_name_buf, ipc_ns, pid, &get_subscriber_num_args);
+  ret =
+    get_subscriber_num_args.for_publisher
+      ? agnocast_ioctl_get_subscriber_num_for_publisher(
+          topic_name_buf, ipc_ns, pid, get_subscriber_num_args.publisher_id,
+          &get_subscriber_num_args)
+      : agnocast_ioctl_get_subscriber_num(topic_name_buf, ipc_ns, pid, &get_subscriber_num_args);
   if (copy_to_user(arg, &get_subscriber_num_args, sizeof(get_subscriber_num_args))) return -EFAULT;
   return ret;
 }
@@ -3412,7 +3493,10 @@ static long get_publisher_num_cmd(union ioctl_get_publisher_num_args __user * ar
     copy_name_from_user(topic_name_buf, sizeof(topic_name_buf), &get_publisher_num_args.topic_name);
   if (ret) return ret;
 
-  ret = agnocast_ioctl_get_publisher_num(topic_name_buf, ipc_ns, &get_publisher_num_args);
+  ret = get_publisher_num_args.for_subscriber
+          ? agnocast_ioctl_get_publisher_num_for_subscriber(
+              topic_name_buf, ipc_ns, get_publisher_num_args.subscriber_id, &get_publisher_num_args)
+          : agnocast_ioctl_get_publisher_num(topic_name_buf, ipc_ns, &get_publisher_num_args);
   if (copy_to_user(arg, &get_publisher_num_args, sizeof(get_publisher_num_args))) return -EFAULT;
   return ret;
 }
