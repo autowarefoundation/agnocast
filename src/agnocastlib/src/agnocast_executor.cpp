@@ -28,7 +28,7 @@ AgnocastExecutor::AgnocastExecutor(const rclcpp::ExecutorOptions & options)
     my_pid_, &ready_agnocast_executables_mutex_, &ready_agnocast_executables_);
   sources[static_cast<uint32_t>(EpollEventType::Clock)] = std::make_unique<ClockEventHandler>(
     my_pid_, &ready_agnocast_executables_mutex_, &ready_agnocast_executables_);
-  sources[static_cast<uint32_t>(EpollEventType::Shutdown)] = std::make_unique<DummyEventHandler>();
+  sources[static_cast<uint32_t>(EpollEventType::Shutdown)] = std::make_unique<WakeEventHandler>();
 
   epoll_manager_ = std::make_unique<EpollManager>(std::move(sources));
 }
