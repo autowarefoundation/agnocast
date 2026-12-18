@@ -2,6 +2,7 @@
 
 #include "agnocast/agnocast_publisher.hpp"
 #include "agnocast/agnocast_timer_info.hpp"
+#include "agnocast/agnocast_utils.hpp"
 #include "agnocast/node/agnocast_node.hpp"
 #include "agnocast_cie_thread_configurator/cie_thread_configurator.hpp"
 #include "rclcpp/rclcpp.hpp"
@@ -16,7 +17,9 @@
 #include <memory>
 #include <mutex>
 #include <sstream>
+#include <stdexcept>
 #include <string>
+#include <vector>
 
 namespace agnocast
 {
@@ -29,6 +32,8 @@ std::mutex bridge_directions_mtx;
 // owner_less keys a destroyed group by its control block, so a new group at the same address
 // never inherits its entry.
 std::map<std::weak_ptr<rclcpp::CallbackGroup>, bool, std::owner_less<>> bridge_directions;
+std::mutex group_names_mtx;
+std::map<std::weak_ptr<rclcpp::CallbackGroup>, std::string, std::owner_less<>> group_names;
 }  // namespace
 
 void set_bridge_direction(const rclcpp::CallbackGroup::SharedPtr & group, bool is_r2a)
@@ -44,6 +49,62 @@ void set_bridge_direction(const rclcpp::CallbackGroup::SharedPtr & group, bool i
   bridge_directions[group] = is_r2a;
 }
 
+void set_callback_group_name(
+  const rclcpp::node_interfaces::NodeBaseInterface::SharedPtr & node,
+  const rclcpp::CallbackGroup::SharedPtr & group, const std::string & name)
+{
+  if (!node || !group) {
+    throw std::invalid_argument("set_callback_group_name: node and group must not be null");
+  }
+  // Only these characters, so that the name can never break the "<node>@Name(<name>)" format
+  // or contain the '*' that the thread configurator reserves for "<node>/*" entries. Not
+  // std::isalnum, whose result depends on the locale.
+  const bool valid = !name.empty() && std::all_of(name.begin(), name.end(), [](char c) {
+    return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_';
+  });
+  if (!valid) {
+    throw std::invalid_argument(
+      "Invalid callback group name '" + name + "': use one or more of [A-Za-z0-9_]");
+  }
+  if (!node->callback_group_in_node(group)) {
+    throw std::invalid_argument(
+      "set_callback_group_name: the callback group does not belong to node '" +
+      std::string(node->get_fully_qualified_name()) + "'");
+  }
+
+  // Collected before group_names_mtx is taken, because for_each_callback_group holds the node's
+  // own mutex while it calls the function.
+  std::vector<rclcpp::CallbackGroup::SharedPtr> node_groups;
+  node->for_each_callback_group(
+    [&node_groups](const rclcpp::CallbackGroup::SharedPtr & g) { node_groups.push_back(g); });
+
+  bool duplicate = false;
+  {
+    std::lock_guard<std::mutex> lock(group_names_mtx);
+    for (auto it = group_names.begin(); it != group_names.end();) {
+      it = it->first.expired() ? group_names.erase(it) : std::next(it);
+    }
+    duplicate = std::any_of(node_groups.begin(), node_groups.end(), [&](const auto & g) {
+      if (g == group) {
+        return false;
+      }
+      const auto it = group_names.find(g);
+      return it != group_names.end() && it->second == name;
+    });
+    group_names[group] = name;
+  }
+
+  if (duplicate) {
+    const std::string fqn = node->get_fully_qualified_name();
+    RCLCPP_WARN(
+      logger,
+      "Callback group name '%s' is already used by another callback group of node '%s'. Both "
+      "groups get the callback group ID '%s@Name(%s)', so one thread configuration entry applies "
+      "to the threads of both. Give each callback group of a node its own name.",
+      name.c_str(), fqn.c_str(), fqn.c_str(), name.c_str());
+  }
+}
+
 std::string create_callback_group_id(
   const rclcpp::CallbackGroup::SharedPtr & group,
   const rclcpp::node_interfaces::NodeBaseInterface::SharedPtr & node,
@@ -52,6 +113,14 @@ std::string create_callback_group_id(
   std::string ns = std::string(node->get_namespace());
   if (ns != "/") {
     ns = ns + "/";
+  }
+
+  {
+    std::lock_guard<std::mutex> lock(group_names_mtx);
+    const auto it = group_names.find(group);
+    if (it != group_names.end()) {
+      return ns + node->get_name() + "@Name(" + it->second + ")";
+    }
   }
 
   std::vector<std::string> entries;

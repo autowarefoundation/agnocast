@@ -6,8 +6,14 @@
 #include <std_msgs/msg/bool.hpp>
 
 #include <gtest/gtest.h>
+#include <rcutils/logging.h>
 
+#include <atomic>
 #include <chrono>
+#include <cstdarg>
+#include <cstdio>
+#include <cstring>
+#include <stdexcept>
 #include <string>
 #include <vector>
 
@@ -244,4 +250,167 @@ TEST_F(CreateCallbackGroupIdTest, NodeBaseInterfaceOverload)
 
   // Assert
   EXPECT_EQ(id, "/test_node");
+}
+
+namespace
+{
+
+std::atomic_int duplicate_name_warnings{0};
+
+void count_duplicate_name_warnings(
+  const rcutils_log_location_t * /*location*/, int /*severity*/, const char * /*name*/,
+  rcutils_time_point_value_t /*timestamp*/, const char * format, va_list * args)
+{
+  char buf[1024];
+  va_list args_copy;
+  va_copy(args_copy, *args);
+  vsnprintf(buf, sizeof(buf), format, args_copy);
+  va_end(args_copy);
+  if (std::strstr(buf, "is already used by another callback group") != nullptr) {
+    ++duplicate_name_warnings;
+  }
+}
+
+}  // namespace
+
+class SetCallbackGroupNameTest : public CreateCallbackGroupIdTest
+{
+protected:
+  void SetUp() override
+  {
+    CreateCallbackGroupIdTest::SetUp();
+    duplicate_name_warnings = 0;
+    previous_handler_ = rcutils_logging_get_output_handler();
+    rcutils_logging_set_output_handler(count_duplicate_name_warnings);
+  }
+
+  void TearDown() override
+  {
+    rcutils_logging_set_output_handler(previous_handler_);
+    CreateCallbackGroupIdTest::TearDown();
+  }
+
+  rcutils_logging_output_handler_t previous_handler_{nullptr};
+};
+
+TEST_F(SetCallbackGroupNameTest, NamedGroupIdIgnoresEntities)
+{
+  // Arrange
+  auto group = node_->create_callback_group(rclcpp::CallbackGroupType::MutuallyExclusive);
+  agnocast::set_callback_group_name(node_.get(), group, "main");
+  rclcpp::SubscriptionOptions sub_options;
+  sub_options.callback_group = group;
+  auto sub_a = node_->create_subscription<std_msgs::msg::Bool>(
+    "/topic_a", 10, [](const std::shared_ptr<const std_msgs::msg::Bool>) {}, sub_options);
+  const auto before = agnocast::create_callback_group_id(group, node_, {"/topic_b"});
+
+  // Act: the group gets a timer, another subscription and another Agnocast subscription
+  auto timer = node_->create_wall_timer(std::chrono::seconds(1), []() {}, group);
+  auto sub_c = node_->create_subscription<std_msgs::msg::Bool>(
+    "/topic_c", 10, [](const std::shared_ptr<const std_msgs::msg::Bool>) {}, sub_options);
+  const auto after = agnocast::create_callback_group_id(group, node_, {"/topic_b", "/topic_d"});
+
+  // Assert
+  EXPECT_EQ(before, "/test_node@Name(main)");
+  EXPECT_EQ(after, before);
+}
+
+TEST_F(SetCallbackGroupNameTest, NamedDefaultGroup)
+{
+  // Arrange
+  const auto node_base = node_->get_node_base_interface();
+  const auto group = node_base->get_default_callback_group();
+
+  // Act: the NodeBaseInterface overload
+  agnocast::set_callback_group_name(node_base, group, "default_1");
+
+  // Assert
+  EXPECT_EQ(agnocast::create_callback_group_id(group, node_, {}), "/test_node@Name(default_1)");
+}
+
+TEST_F(SetCallbackGroupNameTest, UnnamedGroupIdUnchangedByNamedSibling)
+{
+  // Arrange
+  auto unnamed = node_->create_callback_group(rclcpp::CallbackGroupType::MutuallyExclusive);
+  auto timer = node_->create_wall_timer(std::chrono::seconds(1), []() {}, unnamed);
+  const auto before = agnocast::create_callback_group_id(unnamed, node_, {});
+
+  // Act
+  auto named = node_->create_callback_group(rclcpp::CallbackGroupType::MutuallyExclusive);
+  agnocast::set_callback_group_name(node_.get(), named, "main");
+
+  // Assert
+  EXPECT_EQ(before, "/test_node@Timer(1000000000)");
+  EXPECT_EQ(agnocast::create_callback_group_id(unnamed, node_, {}), before);
+}
+
+TEST_F(SetCallbackGroupNameTest, DuplicateNameInOneNodeWarns)
+{
+  // Arrange
+  auto group_a = node_->create_callback_group(rclcpp::CallbackGroupType::MutuallyExclusive);
+  auto group_b = node_->create_callback_group(rclcpp::CallbackGroupType::MutuallyExclusive);
+  agnocast::set_callback_group_name(node_.get(), group_a, "main");
+  ASSERT_EQ(duplicate_name_warnings, 0);
+
+  // Act
+  agnocast::set_callback_group_name(node_.get(), group_b, "main");
+
+  // Assert: a warning at the call, and both groups keep the name
+  EXPECT_EQ(duplicate_name_warnings, 1);
+  EXPECT_EQ(agnocast::create_callback_group_id(group_a, node_, {}), "/test_node@Name(main)");
+  EXPECT_EQ(agnocast::create_callback_group_id(group_b, node_, {}), "/test_node@Name(main)");
+}
+
+TEST_F(SetCallbackGroupNameTest, NameReusedWithoutDuplicateDoesNotWarn)
+{
+  // Another node can use the same name.
+  auto other_node = std::make_shared<rclcpp::Node>("other_node");
+  auto group = node_->create_callback_group(rclcpp::CallbackGroupType::MutuallyExclusive);
+  auto other_group =
+    other_node->create_callback_group(rclcpp::CallbackGroupType::MutuallyExclusive);
+  agnocast::set_callback_group_name(node_.get(), group, "main");
+  agnocast::set_callback_group_name(other_node.get(), other_group, "main");
+
+  // A group can get the same name again.
+  agnocast::set_callback_group_name(node_.get(), group, "main");
+
+  // The name of a destroyed group is free again.
+  {
+    auto destroyed = node_->create_callback_group(rclcpp::CallbackGroupType::MutuallyExclusive);
+    agnocast::set_callback_group_name(node_.get(), destroyed, "sub");
+  }
+  auto group_c = node_->create_callback_group(rclcpp::CallbackGroupType::MutuallyExclusive);
+  agnocast::set_callback_group_name(node_.get(), group_c, "sub");
+
+  EXPECT_EQ(duplicate_name_warnings, 0);
+}
+
+TEST_F(SetCallbackGroupNameTest, GroupOfAnotherNodeThrows)
+{
+  auto other_node = std::make_shared<rclcpp::Node>("other_node");
+  auto group = other_node->create_callback_group(rclcpp::CallbackGroupType::MutuallyExclusive);
+
+  EXPECT_THROW(
+    agnocast::set_callback_group_name(node_.get(), group, "main"), std::invalid_argument);
+}
+
+TEST_F(SetCallbackGroupNameTest, InvalidArgumentsThrow)
+{
+  auto group = node_->create_callback_group(rclcpp::CallbackGroupType::MutuallyExclusive);
+
+  for (const char * name : {"", "a@b", "a*", "a/b", "a b", "a(b)", "caf\xc3\xa9"}) {
+    EXPECT_THROW(agnocast::set_callback_group_name(node_.get(), group, name), std::invalid_argument)
+      << "name: '" << name << "'";
+  }
+  EXPECT_THROW(
+    agnocast::set_callback_group_name(node_.get(), nullptr, "main"), std::invalid_argument);
+  rclcpp::Node * null_node = nullptr;
+  EXPECT_THROW(agnocast::set_callback_group_name(null_node, group, "main"), std::invalid_argument);
+  EXPECT_THROW(
+    agnocast::set_callback_group_name(
+      rclcpp::node_interfaces::NodeBaseInterface::SharedPtr{}, group, "main"),
+    std::invalid_argument);
+
+  // A rejected name leaves the group with its entity-based ID.
+  EXPECT_EQ(agnocast::create_callback_group_id(group, node_, {}), "/test_node");
 }

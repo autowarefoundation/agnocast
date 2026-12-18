@@ -166,6 +166,18 @@ agnocast_components_register_node(agnocast_test_cie_late_callback_group_componen
   EXECUTABLE test_cie_late_callback_group
   EXECUTOR CallbackIsolatedAgnocastExecutor)
 
+add_library(agnocast_test_cie_named_callback_group_component SHARED src/test_named_callback_group_component.cpp)
+target_link_libraries(agnocast_test_cie_named_callback_group_component
+  ${rclcpp_TARGETS}
+  ${rclcpp_components_TARGETS}
+  ${agnocastlib_TARGETS}
+)
+
+agnocast_components_register_node(agnocast_test_cie_named_callback_group_component
+  PLUGIN "agnocast_e2e_test::TestNamedCallbackGroupComponent"
+  EXECUTABLE test_cie_named_callback_group
+  EXECUTOR CallbackIsolatedAgnocastExecutor)
+
 ament_export_targets(export_agnocast_test_talker_component)
 install(TARGETS agnocast_test_talker_component
         EXPORT export_agnocast_test_talker_component
@@ -211,6 +223,7 @@ install(TARGETS agnocast_test_client_component
                 agnocast_test_cie_publisher_component
                 agnocast_test_cie_subscription_component
                 agnocast_test_cie_late_callback_group_component
+                agnocast_test_cie_named_callback_group_component
         ARCHIVE DESTINATION lib
         LIBRARY DESTINATION lib
         RUNTIME DESTINATION bin
@@ -230,6 +243,7 @@ if(BUILD_TESTING)
   add_launch_test(test/functional/test_thread_configurator_multi_domain_launch.py TIMEOUT 120)
   add_launch_test(test/functional/test_thread_configurator_wildcard_launch.py TIMEOUT 120)
   add_launch_test(test/functional/test_thread_configurator_precedence_launch.py TIMEOUT 120)
+  add_launch_test(test/functional/test_thread_configurator_named_group_launch.py TIMEOUT 120)
 endif()
 
 ament_package()
