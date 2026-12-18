@@ -721,8 +721,8 @@ bool BridgeManager::create_pubsub_parts(
       rclcpp::SubscriptionOptions options;
       options.ignore_local_publications = true;
       options.callback_group = part.reader_group;
-      part.reader = container_node_->create_generic_subscription(
-        topic_name, message_type, group_ros2_qos(group),
+      part.reader = create_generic_subscription_cached(
+        container_node_, topic_name, message_type, group_ros2_qos(group),
         r2a_reader_callback(
           [sender = part.sender](const rclcpp::SerializedMessage & msg) { sender->publish(msg); }),
         options);
@@ -740,8 +740,8 @@ bool BridgeManager::create_pubsub_parts(
       A2RPart part;
       part.message_type = message_type;
       part.topic_generation = topic_generation;
-      part.writer =
-        container_node_->create_generic_publisher(topic_name, message_type, group_ros2_qos(group));
+      part.writer = create_generic_publisher_cached(
+        container_node_, topic_name, message_type, group_ros2_qos(group));
       a2r_parts_.emplace(key, std::move(part));
     }
   } catch (const std::exception & e) {
