@@ -1397,16 +1397,13 @@ void BridgeManager::deepen_r2a_client(
       service_name, container_node_->get_fully_qualified_name(), view.bridge_client_id);
     bool ok = false;
     uint64_t generation = 0;
-    topic_local_id_t response_subscriber = -1;
-    for (const auto & ep :
-         get_topic_endpoints(response_topic, get_ros_domain_id(), ok, generation)) {
-      if (ep.is_bridge && !ep.is_publisher) {
-        response_subscriber = ep.id;
-      }
-    }
-    error = response_subscriber < 0
+    const auto endpoints = get_topic_endpoints(response_topic, get_ros_domain_id(), ok, generation);
+    const auto response_subscriber = std::find_if(
+      endpoints.begin(), endpoints.end(),
+      [](const auto & ep) { return ep.is_bridge && !ep.is_publisher; });
+    error = response_subscriber == endpoints.end()
               ? "the response subscriber of '" + response_topic + "' was not found"
-              : set_bridge_depth(response_topic, response_subscriber, false, depth, false);
+              : set_bridge_depth(response_topic, response_subscriber->id, false, depth, false);
   }
   if (!error.empty()) {
     if (note_failure(part.client_depth_retry, error)) {
