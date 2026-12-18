@@ -109,6 +109,9 @@ private:
     // Taken by the receiver's thread as well.
     std::mutex mtx;
     std::map<topic_local_id_t, Entry> entries;
+    // The failures of the receiver to make a writer for a publisher not synced yet, so that it
+    // waits between tries as the sync does.
+    RetryState relay_retry;
   };
 
   // The A2R parts of a group, made once the topic has Agnocast publishers of the application of the

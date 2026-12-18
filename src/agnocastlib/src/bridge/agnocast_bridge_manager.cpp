@@ -884,7 +884,11 @@ void BridgeManager::sync_ros2_side(const std::string & topic_name)
   for (const auto & info : container_node_->get_subscriptions_info_by_topic(topic_name)) {
     if (is_external(info)) {
       external_subscribers++;
-      deepest_subscriber = std::max<uint64_t>(deepest_subscriber, info.qos_profile().depth());
+      // Only a keep-last depth counts. A keep-all subscriber gets no more than the group's depth,
+      // as from a ROS 2 publisher of that depth, whatever depth its RMW reports for it.
+      if (info.qos_profile().history() == rclcpp::HistoryPolicy::KeepLast) {
+        deepest_subscriber = std::max<uint64_t>(deepest_subscriber, info.qos_profile().depth());
+      }
     }
   }
   uint32_t external_publishers = 0;
@@ -915,11 +919,13 @@ void BridgeManager::sync_ros2_side(const std::string & topic_name)
         static_cast<uint64_t>(key.second.qos_depth) * std::max<size_t>(part.publisher_num, 1));
     }
     const uint32_t depth = bridge_depth(wanted_depth);
-    if (external_subscribers == 0) {
+    // A transient-local receiver, once started, keeps running without ROS 2 subscribers, so that
+    // its writers' history stays current: a ROS 2 subscriber that comes later gets the latest
+    // messages, as from a ROS 2 publisher, and not the ones from before a pause followed by the
+    // newer ones at the resume.
+    if (external_subscribers == 0 && (!key.second.qos_is_transient_local || !part.receiver)) {
       // Paused rather than dropped: a new receiver would take a new topic-local id, which the
-      // kernel module does not reuse, and would take the latest messages of a transient-local
-      // publisher again, which the writer's history already holds. A transient-local receiver,
-      // resumed, takes what came while it was paused and nothing it took already.
+      // kernel module does not reuse.
       if (part.receiver && !part.receiver_paused) {
         try {
           route_to_group(topic_name, part.receiver->get_id(), false, key.second, true);
@@ -983,8 +989,8 @@ void BridgeManager::start_a2r_receiver(const PartKey & key, A2RPart & part, uint
     std::function<void(const rclcpp::SerializedMessage &)> relay;
     if (part.pub_writers) {
       relay = [table = part.pub_writers, node = container_node_, topic = topic_name,
-               message_type = part.message_type,
-               writer_qos = group_ros2_qos(group)](const rclcpp::SerializedMessage & msg) {
+               message_type = part.message_type, writer_qos = group_ros2_qos(group),
+               depth = group.qos_depth, logger = logger_](const rclcpp::SerializedMessage & msg) {
         const topic_local_id_t publisher_id = agnocast::get_receiving_publisher_id();
         std::shared_ptr<rclcpp::GenericPublisher> writer;
         {
@@ -992,6 +998,8 @@ void BridgeManager::start_a2r_receiver(const PartKey & key, A2RPart & part, uint
           const auto it = table->entries.find(publisher_id);
           if (it != table->entries.end()) {
             writer = it->second.writer;
+          } else if (!retry_due(table->relay_retry)) {
+            return;  // Dropped until the next try, as when the writer cannot be made.
           }
         }
         if (!writer) {
@@ -1001,10 +1009,23 @@ void BridgeManager::start_a2r_receiver(const PartKey & key, A2RPart & part, uint
           std::shared_ptr<rclcpp::GenericPublisher> made;
           try {
             made = node->create_generic_publisher(topic, message_type, writer_qos);
-          } catch (const std::exception &) {
+          } catch (const std::exception & e) {
+            bool warn = false;
+            {
+              std::lock_guard<std::mutex> lock(table->mtx);
+              warn = note_failure(table->relay_retry, e.what());
+            }
+            if (warn) {
+              RCLCPP_WARN(
+                logger,
+                "Failed to make a writer of the A2R bridge of '%s' (depth %u group) for a "
+                "publisher not synced yet: %s",
+                topic.c_str(), depth, e.what());
+            }
             return;
           }
           std::lock_guard<std::mutex> lock(table->mtx);
+          table->relay_retry = RetryState{};
           writer =
             table->entries
               .try_emplace(
@@ -1012,6 +1033,9 @@ void BridgeManager::start_a2r_receiver(const PartKey & key, A2RPart & part, uint
                 PublisherWriterTable::Entry{std::move(made), std::chrono::steady_clock::now()})
               .first->second.writer;
         }
+        // Never null: the table holds only what create_generic_publisher() returned, and that
+        // throws rather than returning null.
+        // cppcheck-suppress nullPointerRedundantCheck
         writer->publish(msg);
       };
     } else {
@@ -1075,7 +1099,9 @@ void BridgeManager::sync_pub_writers(
   const auto & [topic_name, group] = key;
   auto & table = *part.pub_writers;
   std::vector<topic_local_id_t> missing;
-  // Released after the lock: the receiver's thread takes it for each message.
+  // Released after the lock: the receiver's thread takes it for each message. Declared out here on
+  // purpose, so that the writers are destroyed only once the lock below is released.
+  // cppcheck-suppress variableScope
   std::vector<std::shared_ptr<rclcpp::GenericPublisher>> dropped;
   {
     std::lock_guard<std::mutex> lock(table.mtx);
