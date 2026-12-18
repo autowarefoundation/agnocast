@@ -61,11 +61,18 @@ def calc_expect_pub_sub_num(config: dict) -> None:
     is_pub_volatile = not config['pub_transient_local']
     is_sub_transient_local = config['sub_transient_local']
 
-    if is_pub_volatile and is_sub_transient_local and not USE_AGNOCAST_PUB:
+    # A volatile publisher does not reach a transient-local ROS 2 subscriber, as in ROS 2: the
+    # bridge's ROS 2 publisher takes the durability of the Agnocast publishers it relays. An
+    # Agnocast publisher still reaches a transient-local Agnocast subscriber.
+    if is_pub_volatile and is_sub_transient_local:
         EXPECT_ROS2_SUB_NUM = 0
         EXPECT_INIT_ROS2_SUB_NUM = 0
-        EXPECT_SUB_NUM = 0
-        EXPECT_INIT_SUB_NUM = 0
+        if not USE_AGNOCAST_PUB:
+            EXPECT_SUB_NUM = 0
+            EXPECT_INIT_SUB_NUM = 0
+            return
+        EXPECT_SUB_NUM = min(EXPECT_PUB_NUM, config['sub_qos_depth'])
+        EXPECT_INIT_SUB_NUM = min(EXPECT_INIT_PUB_NUM, config['sub_qos_depth'])
         return
 
     EXPECT_ROS2_SUB_NUM = min(EXPECT_PUB_NUM, config['sub_qos_depth'])

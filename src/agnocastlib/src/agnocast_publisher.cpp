@@ -100,25 +100,37 @@ union ioctl_publish_msg_args publish_core(
   return publish_msg_args;
 }
 
-uint32_t get_subscription_count_core(const std::string & topic_name)
+namespace
+{
+uint32_t query_subscription_count(
+  const std::string & topic_name, const bool for_publisher, const topic_local_id_t publisher_id)
 {
   union ioctl_get_subscriber_num_args args = {};
   args.topic_name = {topic_name.c_str(), topic_name.size()};
+  args.for_publisher = for_publisher;
+  args.publisher_id = publisher_id;
   if (ioctl(agnocast_fd, AGNOCAST_GET_SUBSCRIBER_NUM_CMD, &args) < 0) {
     RCLCPP_ERROR(logger, "AGNOCAST_GET_SUBSCRIBER_NUM_CMD failed: %s", strerror(errno));
     close(agnocast_fd);
     exit(EXIT_FAILURE);
   }
 
-  uint32_t inter_count = args.ret_other_process_subscriber_num;
-  // If an A2R bridge exists, exclude the agnocast subscriber created by the bridge. The bridge
-  // runs in a forked process, so it is never part of the same-process count.
-  if (args.ret_a2r_bridge_exist && inter_count > 0) {
-    inter_count--;
-  }
+  // The kmod leaves the bridge's subscribers out, and the bridge manager writes only the ROS 2
+  // subscribers outside the bridge.
+  return args.ret_other_process_subscriber_num + args.ret_same_process_subscriber_num +
+         args.ret_ros2_subscriber_num;
+}
+}  // namespace
 
-  // The bridge manager writes only the ROS 2 subscribers outside the bridge.
-  return inter_count + args.ret_same_process_subscriber_num + args.ret_ros2_subscriber_num;
+uint32_t get_subscription_count_core(const std::string & topic_name)
+{
+  return query_subscription_count(topic_name, false, 0);
+}
+
+uint32_t get_subscription_count_core(
+  const std::string & topic_name, const topic_local_id_t publisher_id)
+{
+  return query_subscription_count(topic_name, true, publisher_id);
 }
 
 uint32_t get_same_process_subscription_count_core(const std::string & topic_name)

@@ -14,6 +14,7 @@
 #include <cstdarg>
 #include <cstdio>
 #include <cstdlib>
+#include <map>
 #include <memory>
 #include <set>
 #include <stdexcept>
@@ -66,14 +67,79 @@ std::string type_name_for_kmod(const std::string & topic_name, const std::string
   return {};
 }
 
-const topic_endpoint_ret * find_bridge_source_endpoint(
-  const std::vector<topic_endpoint_ret> & endpoints, const bool is_r2a)
+std::map<BridgeGroup, std::string> group_bridge_endpoints(
+  const std::vector<topic_endpoint_ret> & endpoints)
 {
-  const auto source =
-    std::find_if(endpoints.begin(), endpoints.end(), [is_r2a](const topic_endpoint_ret & ep) {
-      return ep.is_publisher != is_r2a && !ep.is_bridge && ep.type_name[0] != '\0';
-    });
-  return source == endpoints.end() ? nullptr : &*source;
+  std::map<BridgeGroup, std::string> groups;
+  for (const auto & ep : endpoints) {
+    if (ep.is_bridge || ep.type_name[0] == '\0') {
+      continue;
+    }
+    const BridgeGroup group{
+      !ep.is_publisher, ep.qos_depth, ep.qos_is_transient_local,
+      !ep.is_publisher && ep.qos_is_reliable};
+    const auto * type_name = static_cast<const char *>(ep.type_name);
+    groups.emplace(group, std::string(type_name, strnlen(type_name, sizeof(ep.type_name))));
+  }
+  return groups;
+}
+
+std::string bridge_group_label(const BridgeGroup & group)
+{
+  std::string label = "@Depth" + std::to_string(group.qos_depth);
+  label += group.qos_is_transient_local ? "@TransientLocal" : "@Volatile";
+  if (group.is_r2a) {
+    label += group.qos_is_reliable ? "@Reliable" : "@BestEffort";
+  }
+  return label;
+}
+
+namespace
+{
+// An unset deadline or liveliness lease means none, as an infinite one does. rmw reports either
+// for the same endpoint depending on where it is read (an endpoint made with them unset, its actual
+// QoS, the graph), and the check takes an unset one not to offer what an infinite one asks for.
+rclcpp::QoS with_unset_durations_infinite(rclcpp::QoS qos)
+{
+  rmw_qos_profile_t & profile = qos.get_rmw_qos_profile();
+  const rmw_time_t unset = RMW_DURATION_UNSPECIFIED;
+  if (rmw_time_equal(profile.deadline, unset)) {
+    profile.deadline = RMW_DURATION_INFINITE;
+  }
+  if (rmw_time_equal(profile.liveliness_lease_duration, unset)) {
+    profile.liveliness_lease_duration = RMW_DURATION_INFINITE;
+  }
+  return qos;
+}
+}  // namespace
+
+bool ros2_qos_may_match(const rclcpp::QoS & publisher_qos, const rclcpp::QoS & subscription_qos)
+{
+  try {
+    return rclcpp::qos_check_compatible(
+             with_unset_durations_infinite(publisher_qos),
+             with_unset_durations_infinite(subscription_qos))
+             .compatibility != rclcpp::QoSCompatibility::Error;
+  } catch (const rclcpp::exceptions::QoSCheckCompatibleException &) {
+    return true;
+  }
+}
+
+namespace
+{
+thread_local bool next_bridge_subscription_paused = false;
+}  // namespace
+
+void set_next_bridge_subscription_paused(bool paused)
+{
+  next_bridge_subscription_paused = paused;
+}
+
+bool take_next_bridge_subscription_paused()
+{
+  const bool paused = next_bridge_subscription_paused;
+  next_bridge_subscription_paused = false;
+  return paused;
 }
 
 std::string get_bridge_node_name(const uint64_t self_ipc_ns_inode)
@@ -162,39 +228,27 @@ rclcpp::QoS daemon_request_qos(const BridgeMsgDaemonPubSubPayload & req)
                           : rclcpp::ReliabilityPolicy::BestEffort);
 }
 
-SubscriberCountResult get_agnocast_subscriber_count(const std::string & topic_name)
+int get_agnocast_subscriber_count(const std::string & topic_name)
 {
   union ioctl_get_subscriber_num_args args = {};
   args.topic_name = {topic_name.c_str(), topic_name.size()};
   if (ioctl(agnocast_fd, AGNOCAST_GET_SUBSCRIBER_NUM_CMD, &args) < 0) {
     RCLCPP_ERROR(logger, "AGNOCAST_GET_SUBSCRIBER_NUM_CMD failed: %s", strerror(errno));
-    return {-1, false};
+    return -1;
   }
-
-  int total_subs =
-    static_cast<int>(args.ret_other_process_subscriber_num + args.ret_same_process_subscriber_num);
-  if (args.ret_a2r_bridge_exist && total_subs > 0) {
-    total_subs--;
-  }
-
-  return {total_subs, args.ret_a2r_bridge_exist};
+  return static_cast<int>(
+    args.ret_other_process_subscriber_num + args.ret_same_process_subscriber_num);
 }
 
-PublisherCountResult get_agnocast_publisher_count(const std::string & topic_name)
+int get_agnocast_publisher_count(const std::string & topic_name)
 {
   union ioctl_get_publisher_num_args args = {};
   args.topic_name = {topic_name.c_str(), topic_name.size()};
   if (ioctl(agnocast_fd, AGNOCAST_GET_PUBLISHER_NUM_CMD, &args) < 0) {
     RCLCPP_ERROR(logger, "AGNOCAST_GET_PUBLISHER_NUM_CMD failed: %s", strerror(errno));
-    return {-1, false};
+    return -1;
   }
-
-  int total_pubs = static_cast<int>(args.ret_publisher_num);
-  if (args.ret_r2a_bridge_exist && total_pubs > 0) {
-    total_pubs--;
-  }
-
-  return {total_pubs, args.ret_r2a_bridge_exist};
+  return static_cast<int>(args.ret_publisher_num);
 }
 
 #if RCLCPP_VERSION_MAJOR < 28

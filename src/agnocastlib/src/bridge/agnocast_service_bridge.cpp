@@ -256,13 +256,13 @@ bool ServiceBridgeItem::agno_client_exists()
 {
   const std::string request_topic_name = create_service_request_topic_name(service_name_);
 
-  PublisherCountResult result = get_agnocast_publisher_count(request_topic_name);
+  const int count = get_agnocast_publisher_count(request_topic_name);
 
-  if (result.count == -1) {
+  if (count == -1) {
     set_error_string("Failed to fetch publisher count from agnocast kernel module");
     return false;
   }
-  if (result.count == 0) {
+  if (count == 0) {
     set_error_string("No target Agnocast client found");
     return false;
   }
