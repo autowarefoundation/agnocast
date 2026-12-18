@@ -1139,9 +1139,19 @@ void BridgeManager::sync_a2r_services()
     }
 
     // Asked through the bridge's own ROS 2 client, which is matched only with a ROS 2 service of
-    // the same type.
-    const bool ros2_service =
-      std::static_pointer_cast<vendor_rclcpp::GenericClient>(part.client)->service_is_ready();
+    // the same type. A failed ask keeps the bridge as it is until the next sync.
+    bool ros2_service = false;
+    try {
+      ros2_service =
+        std::static_pointer_cast<vendor_rclcpp::GenericClient>(part.client)->service_is_ready();
+    } catch (const std::exception & e) {
+      RCLCPP_WARN_THROTTLE(
+        logger_, *clock_, LIST_FAILURE_WARN_INTERVAL_MS,
+        "Failed to ask whether the ROS 2 service of '%s' is ready: %s", service_name.c_str(),
+        e.what());
+      ++it;
+      continue;
+    }
     if (ros2_service && !part.server && retry_due(part.server_retry)) {
       rclcpp::CallbackGroup::SharedPtr group;
       std::string error;
