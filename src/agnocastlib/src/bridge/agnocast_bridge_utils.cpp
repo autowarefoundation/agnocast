@@ -67,6 +67,13 @@ std::string type_name_for_kmod(const std::string & topic_name, const std::string
   return {};
 }
 
+BridgeGroup bridge_group_of(const topic_endpoint_ret & endpoint)
+{
+  return BridgeGroup{
+    !endpoint.is_publisher, endpoint.qos_depth, endpoint.qos_is_transient_local,
+    !endpoint.is_publisher && endpoint.qos_is_reliable};
+}
+
 std::map<BridgeGroup, std::string> group_bridge_endpoints(
   const std::vector<topic_endpoint_ret> & endpoints)
 {
@@ -75,11 +82,9 @@ std::map<BridgeGroup, std::string> group_bridge_endpoints(
     if (ep.is_bridge || ep.type_name[0] == '\0') {
       continue;
     }
-    const BridgeGroup group{
-      !ep.is_publisher, ep.qos_depth, ep.qos_is_transient_local,
-      !ep.is_publisher && ep.qos_is_reliable};
     const auto * type_name = static_cast<const char *>(ep.type_name);
-    groups.emplace(group, std::string(type_name, strnlen(type_name, sizeof(ep.type_name))));
+    groups.emplace(
+      bridge_group_of(ep), std::string(type_name, strnlen(type_name, sizeof(ep.type_name))));
   }
   return groups;
 }
@@ -145,7 +150,7 @@ bool take_next_bridge_subscription_paused()
 std::string get_bridge_node_name(const uint64_t self_ipc_ns_inode)
 {
   std::string default_name =
-    "agnocast_bridge_node_" + std::to_string(self_ipc_ns_inode) + "_" + std::to_string(getpid());
+    BRIDGE_NODE_NAME_PREFIX + std::to_string(self_ipc_ns_inode) + "_" + std::to_string(getpid());
 
   const char * env_val = std::getenv("AGNOCAST_BRIDGE_NODE_NAME_SUFFIX");
   if (env_val == nullptr || *env_val == '\0') {
@@ -157,7 +162,7 @@ std::string get_bridge_node_name(const uint64_t self_ipc_ns_inode)
   std::replace(suffix.begin(), suffix.end(), '-', '_');
   std::replace(suffix.begin(), suffix.end(), '.', '_');
 
-  std::string node_name = "agnocast_bridge_node_" + suffix;
+  std::string node_name = BRIDGE_NODE_NAME_PREFIX + suffix;
 
   // rmw rejects node names longer than RMW_NODE_NAME_MAX_NAME_LENGTH.
   const bool valid = node_name.size() <= RMW_NODE_NAME_MAX_NAME_LENGTH &&
@@ -215,17 +220,6 @@ rclcpp::QoS get_publisher_qos(const std::string & topic_name, topic_local_id_t p
     .durability(
       get_publisher_qos_args.ret_is_transient_local ? rclcpp::DurabilityPolicy::TransientLocal
                                                     : rclcpp::DurabilityPolicy::Volatile);
-}
-
-rclcpp::QoS daemon_request_qos(const BridgeMsgDaemonPubSubPayload & req)
-{
-  return rclcpp::QoS(req.qos_depth)
-    .durability(
-      req.qos_is_transient_local ? rclcpp::DurabilityPolicy::TransientLocal
-                                 : rclcpp::DurabilityPolicy::Volatile)
-    .reliability(
-      req.qos_is_reliable ? rclcpp::ReliabilityPolicy::Reliable
-                          : rclcpp::ReliabilityPolicy::BestEffort);
 }
 
 int get_agnocast_subscriber_count(const std::string & topic_name)

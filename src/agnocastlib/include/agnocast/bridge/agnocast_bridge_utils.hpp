@@ -8,7 +8,6 @@
 
 #include <rclcpp/version.h>
 
-#include <chrono>
 #include <cstring>
 #include <map>
 #include <memory>
@@ -24,28 +23,6 @@ namespace agnocast
 {
 
 enum class BridgeMode { Off, On };
-
-// How long a daemon cross-NS bridge request keeps a bridge forced after the last
-// request. Must exceed the daemon's publish interval (1 s) so a few missed ticks
-// don't tear down a healthy cross-NS bridge, yet stay short so a vanished remote
-// endpoint stops being forced promptly.
-inline constexpr std::chrono::seconds DAEMON_FORCE_TTL{5};
-
-// A daemon-forced lease registered at `now` lasts until `now + DAEMON_FORCE_TTL`,
-// and is active while the current time is strictly before that deadline — i.e. the
-// half-open window [registered, registered + DAEMON_FORCE_TTL). Factored out of the
-// bridge manager so the lease/TTL boundary is unit-testable with an injected clock.
-inline std::chrono::steady_clock::time_point daemon_force_deadline(
-  const std::chrono::steady_clock::time_point now)
-{
-  return now + DAEMON_FORCE_TTL;
-}
-inline bool is_daemon_force_active(
-  const std::chrono::steady_clock::time_point deadline,
-  const std::chrono::steady_clock::time_point now)
-{
-  return now < deadline;
-}
 
 // The QoS of a group of a topic's Agnocast endpoints that one bridge part serves: the subscribers
 // of one QoS for R2A, or the publishers of one QoS for A2R.
@@ -65,10 +42,16 @@ struct BridgeGroup
   }
 };
 
+// The head of every bridge manager's node name (get_bridge_node_name()), with or without
+// AGNOCAST_BRIDGE_NODE_NAME_SUFFIX: the ROS 2 endpoints of the bridges are told apart by it.
+inline constexpr const char * BRIDGE_NODE_NAME_PREFIX = "agnocast_bridge_node_";
+
 BridgeMode get_bridge_mode();
 // The type name an endpoint registers with the kmod: empty when it does not fit the kmod's buffer.
 std::string type_name_for_kmod(const std::string & topic_name, const std::string & type_name);
 std::string get_bridge_node_name(uint64_t self_ipc_ns_inode);
+// The group an Agnocast endpoint of the application falls into.
+BridgeGroup bridge_group_of(const topic_endpoint_ret & endpoint);
 // Whether node_names, as rclcpp::Node::get_node_names() returns them, holds full_name more than
 // once, as when two bridges in one domain share an AGNOCAST_BRIDGE_NODE_NAME_SUFFIX.
 bool is_node_name_shared(
@@ -92,10 +75,6 @@ void set_next_bridge_subscription_paused(bool paused);
 bool take_next_bridge_subscription_paused();
 rclcpp::QoS get_subscriber_qos(const std::string & topic_name, topic_local_id_t subscriber_id);
 rclcpp::QoS get_publisher_qos(const std::string & topic_name, topic_local_id_t publisher_id);
-// Rebuild a QoS profile from the fields a daemon cross-NS request carries. The
-// daemon has no local endpoint to query, so reliability / durability / depth are
-// reconstructed from the request rather than from the kernel.
-rclcpp::QoS daemon_request_qos(const BridgeMsgDaemonPubSubPayload & req);
 // The Agnocast publishers and subscribers of a topic, the bridges' own left out; -1 on error.
 int get_agnocast_publisher_count(const std::string & topic_name);
 int get_agnocast_subscriber_count(const std::string & topic_name);
