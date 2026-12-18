@@ -6,6 +6,7 @@
 #include "agnocast_kunit_helpers.h"
 
 #include <kunit/test.h>
+#include <linux/delay.h>
 #include <linux/string.h>
 
 // The bridge's route and QoS ioctls: SET_BRIDGE_ROUTE routes a bridge endpoint to a QoS group and
@@ -498,4 +499,133 @@ void test_case_bridge_subscriber_skips_a_removed_publisher(struct kunit * test)
 
   const topic_local_id_t bridge_sub = setup_subscriber(test, 3000, 1, true, true);
   KUNIT_EXPECT_EQ(test, receive(test, bridge_sub, &ret), 0);
+}
+
+static uint32_t ros2_subscriber_num_of(struct kunit * test, const topic_local_id_t publisher_id)
+{
+  union ioctl_get_subscriber_num_args num = {0};
+  KUNIT_EXPECT_EQ(
+    test,
+    agnocast_ioctl_get_subscriber_num_for_publisher(
+      TOPIC_NAME, current->nsproxy->ipc_ns, current->tgid, publisher_id, &num),
+    0);
+  return num.ret_ros2_subscriber_num;
+}
+
+static uint32_t ros2_publisher_num_of(struct kunit * test, const topic_local_id_t subscriber_id)
+{
+  union ioctl_get_publisher_num_args num = {0};
+  KUNIT_EXPECT_EQ(
+    test,
+    agnocast_ioctl_get_publisher_num_for_subscriber(
+      TOPIC_NAME, current->nsproxy->ipc_ns, subscriber_id, &num),
+    0);
+  return num.ret_ros2_publisher_num;
+}
+
+// A publisher asking for its own count gets the ROS 2 subscribers of the A2R group taking its
+// messages, not those of the topic: another group's ROS 2 publisher may match other subscribers.
+void test_case_bridge_route_publisher_counts_its_groups_ros2_subscribers(struct kunit * test)
+{
+  uint64_t addr_volatile;
+  uint64_t addr_transient_local;
+  const topic_local_id_t pub_volatile =
+    setup_publisher(test, 1000, 1, false, false, &addr_volatile);
+  const topic_local_id_t pub_transient_local =
+    setup_publisher(test, 1001, 1, true, false, &addr_transient_local);
+  const pid_t owner = 2000;
+  const topic_local_id_t receiver = setup_subscriber(test, owner, 1, false, true);
+  struct ioctl_set_bridge_route_args args = subscriber_route(receiver);
+  args.by_qos = true;
+  args.qos_depth = 1;
+  args.qos_is_transient_local = false;
+  args.ros2_peer_num = 2;
+  KUNIT_ASSERT_EQ(
+    test, agnocast_ioctl_set_bridge_route(TOPIC_NAME, current->nsproxy->ipc_ns, owner, &args), 0);
+  KUNIT_ASSERT_EQ(
+    test, agnocast_ioctl_set_ros2_subscriber_num(TOPIC_NAME, current->nsproxy->ipc_ns, 7), 0);
+
+  KUNIT_EXPECT_EQ(test, ros2_subscriber_num_of(test, pub_volatile), (uint32_t)2);
+  // No receiver takes its messages.
+  KUNIT_EXPECT_EQ(test, ros2_subscriber_num_of(test, pub_transient_local), (uint32_t)0);
+  union ioctl_get_subscriber_num_args topic_num = {0};
+  KUNIT_ASSERT_EQ(
+    test,
+    agnocast_ioctl_get_subscriber_num(
+      TOPIC_NAME, current->nsproxy->ipc_ns, current->tgid, &topic_num),
+    0);
+  KUNIT_EXPECT_EQ(test, topic_num.ret_ros2_subscriber_num, (uint32_t)7);
+
+  // A paused receiver passes nothing on.
+  args.paused = true;
+  KUNIT_ASSERT_EQ(
+    test, agnocast_ioctl_set_bridge_route(TOPIC_NAME, current->nsproxy->ipc_ns, owner, &args), 0);
+  KUNIT_EXPECT_EQ(test, ros2_subscriber_num_of(test, pub_volatile), (uint32_t)0);
+}
+
+// A subscriber asking for its own count gets the ROS 2 publishers of the R2A group reaching it, not
+// those of the topic: another group's ROS 2 subscriber may match other publishers.
+void test_case_bridge_route_subscriber_counts_its_groups_ros2_publishers(struct kunit * test)
+{
+  const pid_t owner = 1000;
+  uint64_t addr;
+  const topic_local_id_t sender = setup_publisher(test, owner, 1, false, true, &addr);
+  const topic_local_id_t sub_in_group = setup_subscriber(test, 2000, 1, false, false);
+  const topic_local_id_t sub_out_of_group = setup_subscriber(test, 2001, 5, false, false);
+  struct ioctl_set_bridge_route_args args = publisher_route(sender);
+  args.by_qos = true;
+  args.qos_depth = 1;
+  args.qos_is_transient_local = false;
+  args.qos_is_reliable = true;
+  args.ros2_peer_num = 3;
+  KUNIT_ASSERT_EQ(
+    test, agnocast_ioctl_set_bridge_route(TOPIC_NAME, current->nsproxy->ipc_ns, owner, &args), 0);
+  KUNIT_ASSERT_EQ(
+    test, agnocast_ioctl_set_ros2_publisher_num(TOPIC_NAME, current->nsproxy->ipc_ns, 4), 0);
+
+  KUNIT_EXPECT_EQ(test, ros2_publisher_num_of(test, sub_in_group), (uint32_t)3);
+  KUNIT_EXPECT_EQ(test, ros2_publisher_num_of(test, sub_out_of_group), (uint32_t)0);
+  union ioctl_get_publisher_num_args topic_num = {0};
+  KUNIT_ASSERT_EQ(
+    test, agnocast_ioctl_get_publisher_num(TOPIC_NAME, current->nsproxy->ipc_ns, &topic_num), 0);
+  KUNIT_EXPECT_EQ(test, topic_num.ret_ros2_publisher_num, (uint32_t)4);
+}
+
+// An R2A sender whose bridge exited is kept while the subscriber still references one of its
+// messages, but its ROS 2 publishers are no longer counted: the bridge that comes after it counts
+// them again.
+void test_case_bridge_route_subscriber_leaves_out_an_exited_bridges_ros2_publishers(
+  struct kunit * test)
+{
+  const pid_t old_owner = 1000;
+  uint64_t addr;
+  const topic_local_id_t old_sender = setup_publisher(test, old_owner, 1, false, true, &addr);
+  const topic_local_id_t sub = setup_subscriber(test, 2000, 1, false, false);
+  struct ioctl_set_bridge_route_args args = publisher_route(old_sender);
+  args.by_qos = true;
+  args.qos_depth = 1;
+  args.qos_is_transient_local = false;
+  args.qos_is_reliable = true;
+  args.ros2_peer_num = 3;
+  KUNIT_ASSERT_EQ(
+    test, agnocast_ioctl_set_bridge_route(TOPIC_NAME, current->nsproxy->ipc_ns, old_owner, &args),
+    0);
+  publish(test, old_sender, addr);
+  union ioctl_receive_msg_args ret;
+  KUNIT_ASSERT_EQ(test, receive(test, sub, &ret), 1);
+  KUNIT_EXPECT_EQ(test, ros2_publisher_num_of(test, sub), (uint32_t)3);
+
+  agnocast_enqueue_exit_pid(old_owner);
+  msleep(20);  // for exit_worker_thread to handle the exit
+  KUNIT_ASSERT_TRUE(test, agnocast_is_proc_exited(old_owner));
+  KUNIT_EXPECT_EQ(test, ros2_publisher_num_of(test, sub), (uint32_t)0);
+
+  const pid_t new_owner = 1001;
+  uint64_t new_addr;
+  const topic_local_id_t new_sender = setup_publisher(test, new_owner, 1, false, true, &new_addr);
+  args.id = new_sender;
+  KUNIT_ASSERT_EQ(
+    test, agnocast_ioctl_set_bridge_route(TOPIC_NAME, current->nsproxy->ipc_ns, new_owner, &args),
+    0);
+  KUNIT_EXPECT_EQ(test, ros2_publisher_num_of(test, sub), (uint32_t)3);
 }

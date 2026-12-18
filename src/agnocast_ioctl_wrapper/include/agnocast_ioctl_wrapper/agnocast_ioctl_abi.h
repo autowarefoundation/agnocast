@@ -216,7 +216,15 @@ union ioctl_take_msg_args {
 };
 
 union ioctl_get_subscriber_num_args {
-  struct name_info topic_name;
+  struct
+  {
+    struct name_info topic_name;
+    // Set by a publisher asking for its own count: ret_ros2_subscriber_num then counts only the
+    // ROS 2 subscribers the bridge reaches from it (those whose QoS matches the bridge's ROS 2
+    // publisher of its group). Left unset, it counts all of the topic's.
+    bool for_publisher;
+    topic_local_id_t publisher_id;
+  };
   struct
   {
     uint32_t ret_other_process_subscriber_num;
@@ -231,7 +239,15 @@ union ioctl_get_subscriber_num_args {
 };
 
 union ioctl_get_publisher_num_args {
-  struct name_info topic_name;
+  struct
+  {
+    struct name_info topic_name;
+    // Set by a subscriber asking for its own count: ret_ros2_publisher_num then counts only the
+    // ROS 2 publishers the bridge reaches it from (those whose QoS matches the bridge's ROS 2
+    // subscriber of its group). Left unset, it counts all of the topic's.
+    bool for_subscriber;
+    topic_local_id_t subscriber_id;
+  };
   struct
   {
     uint32_t ret_publisher_num;
@@ -465,6 +481,10 @@ struct ioctl_set_bridge_route_args
   bool qos_is_transient_local;
   bool qos_is_reliable;
   uint32_t qos_depth;
+  // The ROS 2 endpoints outside the bridge whose QoS matches the group's bridge ROS 2 endpoint: the
+  // subscribers an A2R group reaches, or the publishers an R2A group takes from. A publisher or
+  // subscriber of the group that asks for its own count gets this number.
+  uint32_t ros2_peer_num;
 };
 
 // Bridge only: the caller must have made the subscriber (-EPERM otherwise). Changes a bridge
@@ -539,7 +559,7 @@ AGNOCAST_ABI_ASSERT_SIZE(union ioctl_receive_msg_args, 216);
 AGNOCAST_ABI_ASSERT_SIZE(union ioctl_publish_msg_args, 40);
 AGNOCAST_ABI_ASSERT_SIZE(union ioctl_take_msg_args, 40);
 AGNOCAST_ABI_ASSERT_SIZE(union ioctl_get_subscriber_num_args, 24);
-AGNOCAST_ABI_ASSERT_SIZE(union ioctl_get_publisher_num_args, 16);
+AGNOCAST_ABI_ASSERT_SIZE(union ioctl_get_publisher_num_args, 24);
 AGNOCAST_ABI_ASSERT_SIZE(struct ioctl_get_exit_process_args, 8);
 AGNOCAST_ABI_ASSERT_SIZE(struct ioctl_get_subscriber_qos_args, 32);
 AGNOCAST_ABI_ASSERT_SIZE(struct ioctl_get_publisher_qos_args, 32);
@@ -561,7 +581,7 @@ AGNOCAST_ABI_ASSERT_SIZE(struct topic_info_ret, 264);
 AGNOCAST_ABI_ASSERT_SIZE(union ioctl_topic_info_args, 32);
 AGNOCAST_ABI_ASSERT_SIZE(struct topic_endpoint_ret, 268);
 AGNOCAST_ABI_ASSERT_SIZE(union ioctl_topic_endpoints_args, 32);
-AGNOCAST_ABI_ASSERT_SIZE(struct ioctl_set_bridge_route_args, 32);
+AGNOCAST_ABI_ASSERT_SIZE(struct ioctl_set_bridge_route_args, 40);
 AGNOCAST_ABI_ASSERT_SIZE(struct ioctl_set_bridge_qos_args, 32);
 
 #ifdef __cplusplus

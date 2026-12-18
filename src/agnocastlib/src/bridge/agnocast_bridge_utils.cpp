@@ -101,6 +101,37 @@ std::string bridge_group_label(const BridgeGroup & group)
 
 namespace
 {
+// An unset deadline or liveliness lease means none, as an infinite one does. rmw reports either
+// for the same endpoint depending on where it is read (an endpoint made with them unset, its actual
+// QoS, the graph), and the check takes an unset one not to offer what an infinite one asks for.
+rclcpp::QoS with_unset_durations_infinite(rclcpp::QoS qos)
+{
+  rmw_qos_profile_t & profile = qos.get_rmw_qos_profile();
+  const rmw_time_t unset = RMW_DURATION_UNSPECIFIED;
+  if (rmw_time_equal(profile.deadline, unset)) {
+    profile.deadline = RMW_DURATION_INFINITE;
+  }
+  if (rmw_time_equal(profile.liveliness_lease_duration, unset)) {
+    profile.liveliness_lease_duration = RMW_DURATION_INFINITE;
+  }
+  return qos;
+}
+}  // namespace
+
+bool ros2_qos_may_match(const rclcpp::QoS & publisher_qos, const rclcpp::QoS & subscription_qos)
+{
+  try {
+    return rclcpp::qos_check_compatible(
+             with_unset_durations_infinite(publisher_qos),
+             with_unset_durations_infinite(subscription_qos))
+             .compatibility != rclcpp::QoSCompatibility::Error;
+  } catch (const rclcpp::exceptions::QoSCheckCompatibleException &) {
+    return true;
+  }
+}
+
+namespace
+{
 thread_local bool next_bridge_subscription_paused = false;
 }  // namespace
 
@@ -148,6 +179,11 @@ std::string get_bridge_node_name(const uint64_t self_ipc_ns_inode)
   }
 
   return node_name;
+}
+
+bool is_node_name_shared(const std::vector<std::string> & node_names, const std::string & full_name)
+{
+  return std::count(node_names.begin(), node_names.end(), full_name) > 1;
 }
 
 rclcpp::QoS get_subscriber_qos(const std::string & topic_name, topic_local_id_t subscriber_id)

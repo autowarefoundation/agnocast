@@ -31,6 +31,11 @@ struct ServiceBridgeDeps
 #endif
 };
 
+// Only the parameter services of the agnocast::Nodes are bridged by this machine. The bridge
+// manager bridges every other service up front (see BridgeManager::show_service() and
+// BridgeManager::show_a2r_client()), without waiting for the other side's demand, so the daemon's
+// lease below does not apply to them.
+//
 // Lifecycle of one service's bridge. NONE is not a stored state: the manager destroys the item as
 // soon as the machine reaches it. Arrow (1) is taken when a bridge request arrives; every other
 // arrow is checked once per maintenance tick by check_and_update(), which re-tests the numbered
@@ -127,9 +132,6 @@ class ServiceBridgeItem
   void set_error_string(const char * error_string);
   const char * get_error_string();
 
-  std::shared_ptr<rcl_node_t> find_or_create_shadow_node(
-    const std::pair<std::string, std::string> & identity);
-  static void erase_expired_shadow_node(const std::pair<std::string, std::string> & identity);
   bool acquire_shadow_node();
   void release_shadow_node();
 
@@ -152,6 +154,14 @@ class ServiceBridgeItem
   void check_and_update_pending(const ServiceBridgeDeps & deps);
 
 public:
+  // The endpoint-less node that shows an agnocast::Node's name in the ROS 2 graph, by (namespace,
+  // name), shared by every bridge of that node's services. nullptr, with the reason in `error`, if
+  // it cannot be made.
+  static std::shared_ptr<rcl_node_t> find_or_create_shadow_node(
+    const std::pair<std::string, std::string> & identity, std::string & error);
+  // Forgets the node of `identity` once nothing holds it any more.
+  static void erase_expired_shadow_node(const std::pair<std::string, std::string> & identity);
+
   ServiceBridgeState state() const { return state_; }
   const std::string & service_name() const { return service_name_; }
 
