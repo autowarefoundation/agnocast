@@ -96,6 +96,32 @@ TEST_F(BridgeConfigTest, unlisted_topics_wait_when_asked)
   EXPECT_TRUE(skipped_.empty());
 }
 
+TEST_F(BridgeConfigTest, a_domain_bridge_topic_is_made_up_front_even_when_written_to_wait)
+{
+  auto config = parse(
+    "topics:\n"
+    "  /a: {wait_for_ros2: true}\n"
+    "  /b: {wait_for_ros2: true}\n");
+  EXPECT_FALSE(config.unlisted_wait_for_ros2);
+  EXPECT_TRUE(config.waits_for_any());
+  EXPECT_FALSE(config.creates_up_front("/a"));
+  config.domain_bridge_topics.insert("/a");
+  EXPECT_TRUE(config.creates_up_front("/a"));
+  EXPECT_FALSE(config.creates_up_front("/b"));
+  EXPECT_TRUE(config.creates_up_front("/c"));
+  EXPECT_TRUE(skipped_.empty());
+}
+
+TEST_F(BridgeConfigTest, nothing_waits_without_wait_for_ros2)
+{
+  EXPECT_FALSE(agnocast::BridgeConfig{}.waits_for_any());
+  const auto config = parse(
+    "topics:\n"
+    "  /a: {r2a_qos: {depth: 5}}\n");
+  EXPECT_FALSE(config.waits_for_any());
+  EXPECT_TRUE(skipped_.empty());
+}
+
 TEST_F(BridgeConfigTest, enabled_is_an_unknown_key)
 {
   const auto config = parse(

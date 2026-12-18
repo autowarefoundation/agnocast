@@ -48,7 +48,8 @@ struct BridgeConfig
   // peer.
   bool unlisted_wait_for_ros2 = false;
   std::map<std::string, BridgeTopicConfig> topics;
-  // The topics of the domain_bridge configs, made at startup even when unlisted topics wait.
+  // The topics of the domain_bridge configs, made at startup even when they would wait, unlisted
+  // or written with `wait_for_ros2: true`. Read only when waits_for_any().
   std::set<std::string> domain_bridge_topics;
   std::string path;  // empty when no config file was read
 
@@ -57,6 +58,9 @@ struct BridgeConfig
 
   // Whether the groups of `topic_name` are made before any ROS 2 peer is seen.
   bool creates_up_front(const std::string & topic_name) const;
+
+  // Whether any topic, unlisted or written, waits for a ROS 2 peer.
+  bool waits_for_any() const;
 };
 
 // Parses the config file at `path`. A wrong value is skipped alone, with the reason added to

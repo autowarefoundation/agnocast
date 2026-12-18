@@ -214,10 +214,23 @@ bool BridgeConfig::creates_up_front(const std::string & topic_name) const
   if (!in_effect) {
     return true;
   }
+  // Before the topic's own entry: a cross-domain topic that waited would wait for domain_bridge
+  // while domain_bridge waits for it, whether or not it is written.
+  if (domain_bridge_topics.count(topic_name) > 0) {
+    return true;
+  }
   if (const auto * topic = find(topic_name)) {
     return !topic->wait_for_ros2;
   }
-  return !unlisted_wait_for_ros2 || domain_bridge_topics.count(topic_name) > 0;
+  return !unlisted_wait_for_ros2;
+}
+
+bool BridgeConfig::waits_for_any() const
+{
+  return in_effect && (unlisted_wait_for_ros2 ||
+                       std::any_of(topics.begin(), topics.end(), [](const auto & entry) {
+                         return entry.second.wait_for_ros2;
+                       }));
 }
 
 BridgeConfig parse_bridge_config_file(const std::string & path, std::vector<std::string> & reasons)
@@ -435,10 +448,10 @@ BridgeConfig load_bridge_config(const rclcpp::Logger & logger)
   for (const auto & reason : skipped) {
     RCLCPP_ERROR(logger, "Skipped in the bridge static config '%s': %s", env, reason.c_str());
   }
-  // The domain_bridge configs matter only when unlisted topics wait: the topics they bridge are
-  // then still made at startup, so that a cross-domain one does not wait for domain_bridge while
-  // domain_bridge waits for it.
-  if (config.unlisted_wait_for_ros2) {
+  // The domain_bridge configs matter only when some topic waits, unlisted or written: the topics
+  // they bridge are then still made at startup, so that a cross-domain one does not wait for
+  // domain_bridge while domain_bridge waits for it.
+  if (config.waits_for_any()) {
     for (const auto & path : domain_bridge_config_paths()) {
       try {
         const auto names = parse_domain_bridge_topics(path);
