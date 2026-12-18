@@ -119,6 +119,7 @@ uint32_t register_callback(
   };
 
   uint32_t callback_info_id = allocate_callback_info_id();
+  const rclcpp::CallbackGroup * const group = callback_group.get();
 
   {
     std::lock_guard<std::mutex> lock(id2_callback_info_mtx);
@@ -132,7 +133,7 @@ uint32_t register_callback(
       std::move(message_creator)};
   }
 
-  EpollUpdateDispatcher::get_instance().request_update_all();
+  EpollUpdateDispatcher::get_instance().request_update_all(group);
 
   return callback_info_id;
 }

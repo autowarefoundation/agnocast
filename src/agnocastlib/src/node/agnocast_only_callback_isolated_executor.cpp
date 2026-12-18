@@ -9,10 +9,17 @@
 #include <sys/syscall.h>
 #include <unistd.h>
 
+#include <chrono>
+#include <string>
+#include <system_error>
+#include <unordered_map>
+
 namespace agnocast
 {
 
 constexpr int CV_TIMEOUT_MS = 100;
+// How often the error of a callback group whose child thread cannot be made is reported.
+constexpr auto SPAWN_REPORT_INTERVAL = std::chrono::seconds(10);
 
 AgnocastOnlyCallbackIsolatedExecutor::AgnocastOnlyCallbackIsolatedExecutor(int next_exec_timeout_ms)
 : next_exec_timeout_ms_(next_exec_timeout_ms)
@@ -86,9 +93,21 @@ void AgnocastOnlyCallbackIsolatedExecutor::spin()
   std::mutex client_publisher_mutex;
   auto client_publisher = agnocast::create_agnocast_client_publisher();
 
+  // A child thread that cannot be made is retried every monitoring round, for availability: one
+  // group waits for a thread instead of spin() ending for every group. The error is reported for
+  // each group at most every 10 s, with the failures of that group counted so far, so that every
+  // group without a thread is named. A group's entry goes once its thread is made.
+  // spawn_child_executor runs only on this thread.
+  struct SpawnFailures
+  {
+    std::chrono::steady_clock::time_point last_report;
+    size_t count = 0;
+  };
+  std::unordered_map<std::string, SpawnFailures> spawn_failures;
+
   // Note: spawn_child_executor must be called while holding child_resources_mutex_.
   auto spawn_child_executor =
-    [this, &client_publisher, &client_publisher_mutex](
+    [this, &client_publisher, &client_publisher_mutex, &spawn_failures](
       const rclcpp::CallbackGroup::SharedPtr & group,
       const rclcpp::node_interfaces::NodeBaseInterface::SharedPtr & node) {
       auto agnocast_topics = agnocast::get_agnocast_topics_by_group(group);
@@ -100,18 +119,37 @@ void AgnocastOnlyCallbackIsolatedExecutor::spin()
 
       weak_child_executors_.push_back(agnocast_executor);
 
-      child_threads_.emplace_back([executor = std::move(agnocast_executor),
-                                   callback_group_id = std::move(callback_group_id),
-                                   &client_publisher, &client_publisher_mutex]() {
-        auto tid = static_cast<pid_t>(syscall(SYS_gettid));
+      // The thread last, so that nothing allocates once it runs. If it cannot be made,
+      // child_threads_ is left as it was, the record above is taken out again, and the executor,
+      // dropped here, releases the group, which a later monitoring round spawns again.
+      try {
+        child_threads_.emplace_back([executor = std::move(agnocast_executor), callback_group_id,
+                                     &client_publisher, &client_publisher_mutex]() {
+          auto tid = static_cast<pid_t>(syscall(SYS_gettid));
 
-        {
-          std::lock_guard<std::mutex> lock{client_publisher_mutex};
-          agnocast::publish_callback_group_info(client_publisher, tid, callback_group_id);
+          {
+            std::lock_guard<std::mutex> lock{client_publisher_mutex};
+            agnocast::publish_callback_group_info(client_publisher, tid, callback_group_id);
+          }
+
+          executor->spin();
+        });
+      } catch (const std::system_error & e) {
+        weak_child_executors_.pop_back();
+        const auto now = std::chrono::steady_clock::now();
+        auto [entry, first] = spawn_failures.try_emplace(callback_group_id);
+        auto & failures = entry->second;
+        ++failures.count;
+        if (first || now - failures.last_report >= SPAWN_REPORT_INTERVAL) {
+          failures.last_report = now;
+          RCLCPP_ERROR(
+            logger,
+            "Could not start a child thread for callback group %s: %s (%zu failures so far)",
+            callback_group_id.c_str(), e.what(), failures.count);
         }
-
-        executor->spin();
-      });
+        return;
+      }
+      spawn_failures.erase(callback_group_id);
     };
 
   {

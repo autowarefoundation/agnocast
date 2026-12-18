@@ -35,9 +35,16 @@ extern "C" ServiceBridgeEntity create_r2a_service_bridge_@(snake_type_name)(
       auto agno_req = agno_client->borrow_loaned_request();
       *agno_req = *ros_req;
 
+      // The client keeps this callback until the response comes, so it must not keep the service:
+      // the service keeps the client, and a request that never gets a response would keep both.
       agno_client->async_send_request(
-        std::move(agno_req), [service_handle, request_header](
-                               const typename agnocast::Client<ServiceT>::SharedFuture & future) {
+        std::move(agno_req),
+        [weak_service = std::weak_ptr<rclcpp::Service<ServiceT>>(service_handle),
+         request_header](const typename agnocast::Client<ServiceT>::SharedFuture & future) {
+          auto service_handle = weak_service.lock();
+          if (!service_handle) {
+            return;
+          }
           const auto & agno_res = future.get();
           service_handle->send_response(*request_header, *agno_res);
         });

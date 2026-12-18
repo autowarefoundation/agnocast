@@ -63,12 +63,7 @@ Examples:
 
 ## Testing Requirements
 
-Before submitting a PR, please ensure the following tests pass:
-
-- [ ] Autoware
-- [ ] `bash scripts/test/e2e_test_1to1.bash` (required)
-- [ ] `bash scripts/test/e2e_test_2to2.bash` (required)
-- [ ] kunit tests (required when modifying the kernel module)
+CI runs the e2e tests (`e2e_test_1to1`, `e2e_test_2to2`), the `requires_kernel_module` tests and the KUnit suite as required checks, once the PR has the `run-build-test` label. If needed, test what CI does not cover (e.g. real hardware, Autoware, performance) and describe it in the PR's "How was this PR tested?" section.
 
 ## Questions?
 
