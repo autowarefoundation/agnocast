@@ -52,8 +52,9 @@ protected:
   std::vector<rclcpp::CallbackGroup::SharedPtr> callback_groups_;
 
   // Keeps every client and service alive until TearDown() has joined the spin thread. A client's
-  // response callback still holds the response after the future is ready, and releasing it once the
-  // client's subscription is gone makes the process exit.
+  // internal response callback holds the response until it returns, after the future is ready, and
+  // releasing it once the client's subscription is gone makes the process exit. Services are kept
+  // for uniformity.
   std::vector<std::shared_ptr<void>> entities_;
 
   template <typename T>
