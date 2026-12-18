@@ -43,7 +43,7 @@ protected:
 TEST_F(BridgeConfigTest, no_config_creates_every_topic_up_front_without_qos)
 {
   const agnocast::BridgeConfig config;
-  EXPECT_FALSE(config.enabled);
+  EXPECT_FALSE(config.in_effect);
   EXPECT_TRUE(config.creates_up_front("/any"));
   EXPECT_EQ(config.find("/any"), nullptr);
 }
@@ -51,7 +51,7 @@ TEST_F(BridgeConfigTest, no_config_creates_every_topic_up_front_without_qos)
 TEST_F(BridgeConfigTest, empty_file_creates_every_topic_up_front)
 {
   const auto config = parse("");
-  EXPECT_TRUE(config.enabled);
+  EXPECT_TRUE(config.in_effect);
   EXPECT_TRUE(config.creates_up_front("/any"));
   EXPECT_TRUE(skipped_.empty());
 }
@@ -96,17 +96,55 @@ TEST_F(BridgeConfigTest, unlisted_topics_wait_when_asked)
   EXPECT_TRUE(skipped_.empty());
 }
 
-TEST_F(BridgeConfigTest, enabled_false_takes_nothing_in_effect)
+TEST_F(BridgeConfigTest, enabled_is_an_unknown_key)
 {
   const auto config = parse(
     "enabled: false\n"
     "unlisted_topics: {wait_for_ros2: true}\n"
     "topics:\n"
     "  /a: {wait_for_ros2: true, r2a_qos: {depth: 5}}\n");
-  EXPECT_FALSE(config.enabled);
-  EXPECT_TRUE(config.creates_up_front("/a"));
-  EXPECT_TRUE(config.creates_up_front("/b"));
-  EXPECT_EQ(config.find("/a"), nullptr);
+  EXPECT_TRUE(config.in_effect);
+  EXPECT_FALSE(config.creates_up_front("/a"));
+  EXPECT_FALSE(config.creates_up_front("/b"));
+  EXPECT_NE(config.find("/a"), nullptr);
+  EXPECT_EQ(skipped_.size(), 1U);
+}
+
+TEST_F(BridgeConfigTest, depth_must_be_positive)
+{
+  const auto config = parse(
+    "topics:\n"
+    "  /a:\n"
+    "    r2a_qos: {depth: 0}\n"
+    "    a2r_qos: {depth: -1}\n"
+    "  /b:\n"
+    "    r2a_qos: {depth: 1}\n");
+  const auto * a = config.find("/a");
+  ASSERT_NE(a, nullptr);
+  ASSERT_TRUE(a->r2a_qos.has_value());
+  EXPECT_FALSE(a->r2a_qos->depth.has_value());
+  ASSERT_TRUE(a->a2r_qos.has_value());
+  EXPECT_FALSE(a->a2r_qos->depth.has_value());
+  EXPECT_EQ(config.find("/b")->r2a_qos->depth, 1U);
+  EXPECT_EQ(skipped_.size(), 2U);
+}
+
+TEST_F(BridgeConfigTest, a_negative_deadline_or_lifespan_is_infinite_and_left_unset)
+{
+  const auto config = parse(
+    "topics:\n"
+    "  /a:\n"
+    "    a2r_qos: {deadline: -1, lifespan: -5}\n"
+    "    r2a_qos: {deadline: 0, lifespan: 7}\n");
+  const auto * a = config.find("/a");
+  ASSERT_NE(a, nullptr);
+  EXPECT_FALSE(a->a2r_qos->deadline_ns.has_value());
+  EXPECT_FALSE(a->a2r_qos->deadline_auto);
+  EXPECT_FALSE(a->a2r_qos->lifespan_ns.has_value());
+  EXPECT_FALSE(a->a2r_qos->lifespan_auto);
+  EXPECT_EQ(a->r2a_qos->deadline_ns, 0);
+  EXPECT_EQ(a->r2a_qos->lifespan_ns, 7);
+  EXPECT_TRUE(skipped_.empty());
 }
 
 TEST_F(BridgeConfigTest, a_wrong_value_is_skipped_alone)
@@ -141,7 +179,6 @@ TEST_F(BridgeConfigTest, a_file_unreadable_as_a_whole_throws)
   const std::vector<std::string> bad = {
     "topics: [\n",
     "- just a list\n",
-    "enabled: maybe\n",
   };
   for (const auto & text : bad) {
     EXPECT_THROW(parse(text), std::runtime_error) << text;

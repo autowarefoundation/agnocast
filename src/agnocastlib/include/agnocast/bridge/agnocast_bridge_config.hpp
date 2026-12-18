@@ -41,9 +41,9 @@ struct BridgeTopicConfig
 
 struct BridgeConfig
 {
-  // Whether a static config is in effect: false without a file, or with `enabled: false`. Every
-  // topic is then made at startup and split by QoS, as without a config.
-  bool enabled = false;
+  // Whether a static config file was read. Without one, every topic is made at startup and split by
+  // QoS.
+  bool in_effect = false;
   // `unlisted_topics.wait_for_ros2`: whether a topic not written under `topics` waits for a ROS 2
   // peer.
   bool unlisted_wait_for_ros2 = false;
@@ -61,8 +61,8 @@ struct BridgeConfig
 
 // Parses the config file at `path`. A wrong value is skipped alone, with the reason added to
 // `reasons`: a bad QoS field leaves the rest of its topic in effect, a topic name not starting with
-// '/' drops that topic. Only a file that cannot be read as a whole (missing, broken YAML, not a
-// map, or `enabled` not a boolean) throws std::runtime_error naming the path and the reason.
+// '/' drops that topic. Only a file that cannot be read as a whole (missing, broken YAML, or not a
+// map) throws std::runtime_error naming the path and the reason.
 BridgeConfig parse_bridge_config_file(const std::string & path, std::vector<std::string> & reasons);
 
 // The topic names a domain_bridge config bridges: each topic and its `remap` target, made absolute,

@@ -71,13 +71,18 @@ std::optional<std::string> as_scalar(const YAML::Node & node)
   return node.as<std::string>();
 }
 
-// A deadline or lifespan: an integer of nanoseconds or "auto", as domain_bridge reads them.
+// A deadline or lifespan: an integer of nanoseconds or "auto", as domain_bridge reads them. A
+// negative one means infinite, as in domain_bridge, and is left unset: the RMW default has no
+// deadline and no lifespan.
 void parse_duration(
   const YAML::Node & node, const std::string & what, std::optional<int64_t> & ns, bool & is_auto,
   Skipped & skipped)
 {
   try {
-    ns = node.as<int64_t>();
+    const auto value = node.as<int64_t>();
+    if (value >= 0) {
+      ns = value;
+    }
     return;
   } catch (const YAML::Exception &) {
   }
@@ -131,10 +136,10 @@ BridgeQosOverride parse_qos(const YAML::Node & node, const std::string & where, 
       depth = value.as<int64_t>();
     } catch (const YAML::Exception &) {
     }
-    if (depth && *depth >= 0) {
+    if (depth && *depth > 0) {
       qos.depth = static_cast<std::size_t>(*depth);
     } else {
-      skipped.add(where + ".depth must be a non-negative integer");
+      skipped.add(where + ".depth must be a positive integer");
     }
   }
   if (const auto value = node["deadline"]) {
@@ -197,7 +202,7 @@ std::string absolute_topic(const std::string & name)
 
 const BridgeTopicConfig * BridgeConfig::find(const std::string & topic_name) const
 {
-  if (!enabled) {
+  if (!in_effect) {
     return nullptr;
   }
   const auto it = topics.find(topic_name);
@@ -206,7 +211,7 @@ const BridgeTopicConfig * BridgeConfig::find(const std::string & topic_name) con
 
 bool BridgeConfig::creates_up_front(const std::string & topic_name) const
 {
-  if (!enabled) {
+  if (!in_effect) {
     return true;
   }
   if (const auto * topic = find(topic_name)) {
@@ -228,7 +233,7 @@ BridgeConfig parse_bridge_config_file(const std::string & path, std::vector<std:
 
   BridgeConfig config;
   config.path = path;
-  config.enabled = true;
+  config.in_effect = true;
   if (root.IsNull()) {
     return config;  // an empty file: in effect, with nothing written
   }
@@ -237,14 +242,7 @@ BridgeConfig parse_bridge_config_file(const std::string & path, std::vector<std:
   }
   Skipped skipped(reasons);
   try {
-    skip_unknown_keys(root, {"enabled", "unlisted_topics", "topics"}, "the top level", skipped);
-    if (const auto value = root["enabled"]) {
-      const auto enabled = as_bool(value);
-      if (!enabled) {
-        fail(path, "enabled must be true or false");
-      }
-      config.enabled = *enabled;
-    }
+    skip_unknown_keys(root, {"unlisted_topics", "topics"}, "the top level", skipped);
     if (const auto unlisted = root["unlisted_topics"]) {
       if (unlisted.IsMap()) {
         skip_unknown_keys(unlisted, {"wait_for_ros2"}, "unlisted_topics", skipped);
@@ -437,13 +435,6 @@ BridgeConfig load_bridge_config(const rclcpp::Logger & logger)
   for (const auto & reason : skipped) {
     RCLCPP_ERROR(logger, "Skipped in the bridge static config '%s': %s", env, reason.c_str());
   }
-  if (!config.enabled) {
-    RCLCPP_INFO(
-      logger,
-      "Bridge static config '%s': enabled=false (every topic is created at startup, split by QoS)",
-      env);
-    return config;
-  }
   // The domain_bridge configs matter only when unlisted topics wait: the topics they bridge are
   // then still made at startup, so that a cross-domain one does not wait for domain_bridge while
   // domain_bridge waits for it.
@@ -460,7 +451,7 @@ BridgeConfig load_bridge_config(const rclcpp::Logger & logger)
   }
   RCLCPP_INFO(
     logger,
-    "Bridge static config '%s': enabled=true, unlisted_topics.wait_for_ros2=%s, %zu topics, %zu "
+    "Bridge static config '%s': unlisted_topics.wait_for_ros2=%s, %zu topics, %zu "
     "from domain_bridge configs",
     env, config.unlisted_wait_for_ros2 ? "true" : "false", config.topics.size(),
     config.domain_bridge_topics.size());
