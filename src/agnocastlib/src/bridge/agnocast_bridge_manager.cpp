@@ -831,7 +831,11 @@ void BridgeManager::sync_ros2_side(const std::string & topic_name)
   for (const auto & info : container_node_->get_subscriptions_info_by_topic(topic_name)) {
     if (is_external(info)) {
       external_subscribers++;
-      deepest_subscriber = std::max<uint64_t>(deepest_subscriber, info.qos_profile().depth());
+      // Only a keep-last depth counts. A keep-all subscriber gets no more than the group's depth,
+      // as from a ROS 2 publisher of that depth, whatever depth its RMW reports for it.
+      if (info.qos_profile().history() == rclcpp::HistoryPolicy::KeepLast) {
+        deepest_subscriber = std::max<uint64_t>(deepest_subscriber, info.qos_profile().depth());
+      }
     }
   }
   uint32_t external_publishers = 0;
