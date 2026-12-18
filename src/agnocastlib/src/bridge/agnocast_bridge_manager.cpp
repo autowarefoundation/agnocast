@@ -936,8 +936,8 @@ void BridgeManager::start_a2r_receiver(const PartKey & key, A2RPart & part, uint
     std::function<void(const rclcpp::SerializedMessage &)> relay;
     if (part.pub_writers) {
       relay = [table = part.pub_writers, node = container_node_, topic = topic_name,
-               message_type = part.message_type,
-               writer_qos = group_ros2_qos(group)](const rclcpp::SerializedMessage & msg) {
+               message_type = part.message_type, writer_qos = group_ros2_qos(group),
+               depth = group.qos_depth, logger = logger_](const rclcpp::SerializedMessage & msg) {
         const topic_local_id_t publisher_id = agnocast::get_receiving_publisher_id();
         std::shared_ptr<rclcpp::GenericPublisher> writer;
         {
@@ -945,6 +945,8 @@ void BridgeManager::start_a2r_receiver(const PartKey & key, A2RPart & part, uint
           const auto it = table->entries.find(publisher_id);
           if (it != table->entries.end()) {
             writer = it->second.writer;
+          } else if (!retry_due(table->relay_retry)) {
+            return;  // Dropped until the next try, as when the writer cannot be made.
           }
         }
         if (!writer) {
@@ -954,10 +956,23 @@ void BridgeManager::start_a2r_receiver(const PartKey & key, A2RPart & part, uint
           std::shared_ptr<rclcpp::GenericPublisher> made;
           try {
             made = node->create_generic_publisher(topic, message_type, writer_qos);
-          } catch (const std::exception &) {
+          } catch (const std::exception & e) {
+            bool warn = false;
+            {
+              std::lock_guard<std::mutex> lock(table->mtx);
+              warn = note_failure(table->relay_retry, e.what());
+            }
+            if (warn) {
+              RCLCPP_WARN(
+                logger,
+                "Failed to make a writer of the A2R bridge of '%s' (depth %u group) for a "
+                "publisher not synced yet: %s",
+                topic.c_str(), depth, e.what());
+            }
             return;
           }
           std::lock_guard<std::mutex> lock(table->mtx);
+          table->relay_retry = RetryState{};
           writer =
             table->entries
               .try_emplace(
