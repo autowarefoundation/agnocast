@@ -34,7 +34,7 @@ const char * ServiceBridgeItem::get_error_string()
 
 // Returns nullptr if an error occurs while creating the shadow node (the error string will be set).
 std::shared_ptr<rcl_node_t> ServiceBridgeItem::find_or_create_shadow_node(
-  const std::pair<std::string, std::string> & identity)
+  const std::pair<std::string, std::string> & identity, std::string & error)
 {
   auto checked_rcl_node_options_fini = [](rcl_node_options_t * options) {
     if (rcl_node_options_fini(options) != RCL_RET_OK) {
@@ -59,7 +59,7 @@ std::shared_ptr<rcl_node_t> ServiceBridgeItem::find_or_create_shadow_node(
   options.use_global_arguments = false;
   if (rcl_parse_arguments(0, nullptr, options.allocator, &(options.arguments)) != RCL_RET_OK) {
     rcl_reset_error();
-    set_error_string("Failed to parse arguments while creating shadow node");
+    error = "Failed to parse arguments while creating shadow node";
     checked_rcl_node_options_fini(&options);
     return nullptr;
   }
@@ -80,7 +80,7 @@ std::shared_ptr<rcl_node_t> ServiceBridgeItem::find_or_create_shadow_node(
     rcl_node_init(node.get(), identity.second.c_str(), identity.first.c_str(), rcl_ctx, &options) !=
     RCL_RET_OK) {
     rcl_reset_error();
-    set_error_string("Failed to initialize shadow node");
+    error = "Failed to initialize shadow node";
     checked_rcl_node_options_fini(&options);
     return nullptr;
   }
@@ -107,8 +107,13 @@ bool ServiceBridgeItem::acquire_shadow_node()
     return true;
   }
 
-  shadow_node_ = find_or_create_shadow_node(*shadow_node_identity_);
-  return shadow_node_ != nullptr;
+  std::string error;
+  shadow_node_ = find_or_create_shadow_node(*shadow_node_identity_, error);
+  if (shadow_node_ == nullptr) {
+    set_error_string(error.c_str());
+    return false;
+  }
+  return true;
 }
 
 void ServiceBridgeItem::release_shadow_node()

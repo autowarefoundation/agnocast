@@ -96,6 +96,39 @@ private:
     uint32_t ros2_peer_num = 0;
   };
 
+  // An R2A service bridge, made as soon as an Agnocast service of the name registers, without
+  // waiting for a ROS 2 client: a ROS 2 service that relays each request to the Agnocast service
+  // through a bridge-internal Agnocast client.
+  struct R2AService
+  {
+    std::string type;
+    ServiceBridgeEntity entity;
+    // The node that shows the agnocast::Node's name in the ROS 2 graph, if the service is one's.
+    std::shared_ptr<rcl_node_t> shadow_node;
+    std::pair<std::string, std::string> shadow_node_identity;
+  };
+
+  // An R2A service bridge that could not be made, with the request to make it from.
+  struct FailedService
+  {
+    BridgeMsgServicePayload payload;
+    RetryState retry;
+  };
+
+  // An A2R service bridge, for a name with Agnocast clients and no Agnocast service. The ROS 2
+  // client is made as soon as an Agnocast client registers; the bridge-internal Agnocast service,
+  // which takes the requests and forwards them through it, only while a ROS 2 service of the name
+  // exists, so that the Agnocast clients never see a service nobody answers.
+  struct A2RService
+  {
+    std::string type;
+    std::shared_ptr<void> client;  // vendor_rclcpp::GenericClient
+    rclcpp::CallbackGroup::SharedPtr client_group;
+    std::shared_ptr<void> server;  // Holds `client`.
+    rclcpp::CallbackGroup::SharedPtr server_group;
+    RetryState server_retry;
+  };
+
   rclcpp::Logger logger_;
   // Steady clock for throttled logging. Owned here rather than taken from
   // container_node_, since throttled logging happens on the event loop thread.
@@ -127,6 +160,20 @@ private:
   // Whether another ROS 2 node had the container node's name at the last full sync.
   bool node_name_shared_ = false;
 
+  std::map<std::string, R2AService> r2a_services_;
+  std::map<std::string, FailedService> failed_services_;
+  std::map<std::string, A2RService> a2r_services_;
+  // A2R service names whose ROS 2 client could not be made.
+  std::map<std::string, RetryState> failed_a2r_clients_;
+  // Every A2R service name an Agnocast client asked for, with its type, kept while Agnocast clients
+  // exist: a name not bridged because of an Agnocast service is bridged once that service goes.
+  std::map<std::string, std::string> a2r_client_types_;
+  // The A2R services are synced on a service request, and otherwise at most every
+  // A2R_SERVICE_SYNC_INTERVAL, as each sync asks the kernel module about every A2R service name.
+  bool a2r_service_sync_due_ = false;
+  std::chrono::steady_clock::time_point last_a2r_service_sync_{};
+
+  // The parameter services keep the bridges below until they are made up front as well.
   std::unordered_map<std::string, ServiceBridgeItem> active_service_bridges_;
 
   void start_ros_execution();
@@ -162,6 +209,21 @@ private:
   void stop_group(const rclcpp::CallbackGroup::SharedPtr & group);
   void check_and_update_service_bridges();
   void check_and_request_shutdown();
+
+  void show_service(const BridgeMsgServicePayload & payload);
+  // Drops the R2A services whose Agnocast service is gone, and tries the failed ones again.
+  void sync_r2a_services();
+  std::map<std::string, R2AService>::iterator drop_r2a_service(
+    std::map<std::string, R2AService>::iterator it);
+  void show_a2r_client(const BridgeMsgServicePayload & payload);
+  void show_a2r_client(const std::string & service_name, const std::string & service_type);
+  // Adds the Agnocast service of each A2R service while a ROS 2 service of the name exists and
+  // drops it while none does, and drops the whole bridge once the Agnocast clients are gone or an
+  // Agnocast service took the name.
+  void sync_a2r_services();
+  void drop_a2r_server(A2RService & part);
+  std::map<std::string, A2RService>::iterator drop_a2r_service(
+    std::map<std::string, A2RService>::iterator it);
 
   static bool retry_due(const RetryState & state);
   // Returns whether the failure is worth a WARN.

@@ -32,6 +32,20 @@ public:
     rclcpp::Node::SharedPtr node, const std::string & service_name,
     const std::string & service_type, const rclcpp::QoS & qos);
 
+  // The two steps of an A2R service bridge, for a bridge manager that shows the ROS 2 client as
+  // soon as an Agnocast client exists and adds the Agnocast service only while a ROS 2 service
+  // does. The client is a vendor_rclcpp::GenericClient. The service's handle owns the Agnocast
+  // service and holds the client.
+  static std::shared_ptr<void> create_a2r_service_ros2_client(
+    const rclcpp::Node::SharedPtr & node, const std::string & service_name,
+    const std::string & service_type, const rclcpp::QoS & qos,
+    const rclcpp::CallbackGroup::SharedPtr & client_cb_group);
+  static std::shared_ptr<void> create_a2r_service_agnocast_server(
+    const rclcpp::Node::SharedPtr & node, const std::string & service_name,
+    const std::string & service_type, const rclcpp::QoS & qos,
+    const std::shared_ptr<void> & ros2_client,
+    const rclcpp::CallbackGroup::SharedPtr & srv_cb_group);
+
 private:
   rclcpp::Logger logger_;
 
