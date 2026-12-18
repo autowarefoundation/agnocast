@@ -51,6 +51,19 @@ protected:
   // failures on Humble. Reference: <https://github.com/ros2/rclcpp/issues/2163>
   std::vector<rclcpp::CallbackGroup::SharedPtr> callback_groups_;
 
+  // Keeps every client and service alive until TearDown() has joined the spin thread. A client's
+  // internal response callback holds the response until it returns, after the future is ready, and
+  // releasing it once the client's subscription is gone makes the process exit. Services are kept
+  // for uniformity.
+  std::vector<std::shared_ptr<void>> entities_;
+
+  template <typename T>
+  std::shared_ptr<T> keep(std::shared_ptr<T> entity)
+  {
+    entities_.push_back(entity);
+    return entity;
+  }
+
   rclcpp::CallbackGroup::SharedPtr new_group()
   {
     auto group = node_->create_callback_group(rclcpp::CallbackGroupType::MutuallyExclusive);
@@ -84,6 +97,7 @@ protected:
     if (spin_thread_.joinable()) {
       spin_thread_.join();
     }
+    entities_.clear();
     callback_groups_.clear();
     if (rclcpp::ok()) {
       rclcpp::shutdown();
@@ -92,20 +106,20 @@ protected:
 
   agnocast::Client<SetBool>::SharedPtr create_client()
   {
-    return agnocast::create_client<SetBool>(
-      node_.get(), kServiceName, rclcpp::ServicesQoS(), new_group());
+    return keep(agnocast::create_client<SetBool>(
+      node_.get(), kServiceName, rclcpp::ServicesQoS(), new_group()));
   }
 
   agnocast::GenericClient::SharedPtr create_generic_client()
   {
-    return std::make_shared<agnocast::GenericClient>(
-      node_.get(), kServiceName, "std_srvs/srv/SetBool", rclcpp::ServicesQoS(), new_group());
+    return keep(std::make_shared<agnocast::GenericClient>(
+      node_.get(), kServiceName, "std_srvs/srv/SetBool", rclcpp::ServicesQoS(), new_group()));
   }
 
   agnocast::Service<SetBool>::SharedPtr create_service(bool deferred = false)
   {
     if (deferred) {
-      return agnocast::create_service<SetBool>(
+      return keep(agnocast::create_service<SetBool>(
         node_.get(), kServiceName,
         [](
           agnocast::Service<SetBool>::SharedPtr service,
@@ -115,10 +129,10 @@ protected:
           response->message = "ok";
           service->send_response(std::move(request), std::move(response));
         },
-        rclcpp::ServicesQoS(), new_group());
+        rclcpp::ServicesQoS(), new_group()));
     }
 
-    return agnocast::create_service<SetBool>(
+    return keep(agnocast::create_service<SetBool>(
       node_.get(), kServiceName,
       [](
         agnocast::ipc_shared_ptr<Request> && request,
@@ -126,13 +140,13 @@ protected:
         response->success = request->data;
         response->message = "ok";
       },
-      rclcpp::ServicesQoS(), new_group());
+      rclcpp::ServicesQoS(), new_group()));
   }
 
   agnocast::GenericService::SharedPtr create_generic_service(bool deferred = false)
   {
     if (deferred) {
-      return agnocast::create_generic_service(
+      return keep(agnocast::create_generic_service(
         node_.get(), kServiceName, "std_srvs/srv/SetBool",
         [](agnocast::GenericService::SharedPtr service, agnocast::ipc_shared_ptr<void> && request) {
           auto response = service->borrow_loaned_response(request);
@@ -142,10 +156,10 @@ protected:
           response_ptr->message = "ok";
           service->send_response(std::move(request), std::move(response));
         },
-        rclcpp::ServicesQoS(), new_group());
+        rclcpp::ServicesQoS(), new_group()));
     }
 
-    return agnocast::create_generic_service(
+    return keep(agnocast::create_generic_service(
       node_.get(), kServiceName, "std_srvs/srv/SetBool",
       [](agnocast::ipc_shared_ptr<void> && request, agnocast::ipc_shared_ptr<void> && response) {
         const auto * request_ptr = static_cast<const Request *>(request.get());
@@ -153,7 +167,7 @@ protected:
         response_ptr->success = request_ptr->data;
         response_ptr->message = "ok";
       },
-      rclcpp::ServicesQoS(), new_group());
+      rclcpp::ServicesQoS(), new_group()));
   }
 
   template <typename T>
