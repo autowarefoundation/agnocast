@@ -34,8 +34,11 @@ void set_bridge_direction(const rclcpp::CallbackGroup::SharedPtr & group, bool i
 /// @brief Name a callback group, so that its callback group ID is "<node>@Name(<name>)".
 /// The ID then stays the same when the topics, services, clients or timers of the group change.
 /// Call it right after create_callback_group(), before the executor spins, because the executor
-/// computes the ID when it first sees the group. If another callback group of `node` already has
-/// `name`, a warning is logged, and both groups get the same ID.
+/// computes the ID when it first sees the group. A call after that logs a warning and does not
+/// change the ID of the running thread, so a group created while the executor spins cannot be
+/// named reliably. A second call replaces the name. If another callback group already has the
+/// same ID, a warning is logged, and both groups get that ID. Do not call it from the function
+/// passed to `node->for_each_callback_group()`, because both lock the same node mutex.
 /// @param node The node that owns `group`.
 /// @param group The callback group to name.
 /// @param name One or more of the characters [A-Za-z0-9_].

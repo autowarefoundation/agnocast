@@ -256,8 +256,9 @@ namespace
 {
 
 std::atomic_int duplicate_name_warnings{0};
+std::atomic_int late_name_warnings{0};
 
-void count_duplicate_name_warnings(
+void count_name_warnings(
   const rcutils_log_location_t * /*location*/, int /*severity*/, const char * /*name*/,
   rcutils_time_point_value_t /*timestamp*/, const char * format, va_list * args)
 {
@@ -268,6 +269,9 @@ void count_duplicate_name_warnings(
   va_end(args_copy);
   if (std::strstr(buf, "is already used by another callback group") != nullptr) {
     ++duplicate_name_warnings;
+  }
+  if (std::strstr(buf, "was called after an executor took the group") != nullptr) {
+    ++late_name_warnings;
   }
 }
 
@@ -280,8 +284,9 @@ protected:
   {
     CreateCallbackGroupIdTest::SetUp();
     duplicate_name_warnings = 0;
+    late_name_warnings = 0;
     previous_handler_ = rcutils_logging_get_output_handler();
-    rcutils_logging_set_output_handler(count_duplicate_name_warnings);
+    rcutils_logging_set_output_handler(count_name_warnings);
   }
 
   void TearDown() override
@@ -383,6 +388,34 @@ TEST_F(SetCallbackGroupNameTest, NameReusedWithoutDuplicateDoesNotWarn)
   agnocast::set_callback_group_name(node_.get(), group_c, "sub");
 
   EXPECT_EQ(duplicate_name_warnings, 0);
+}
+
+TEST_F(SetCallbackGroupNameTest, SecondCallReplacesName)
+{
+  // Arrange
+  auto group = node_->create_callback_group(rclcpp::CallbackGroupType::MutuallyExclusive);
+  agnocast::set_callback_group_name(node_.get(), group, "first");
+
+  // Act
+  agnocast::set_callback_group_name(node_.get(), group, "second");
+
+  // Assert
+  EXPECT_EQ(agnocast::create_callback_group_id(group, node_, {}), "/test_node@Name(second)");
+  EXPECT_EQ(duplicate_name_warnings, 0);
+}
+
+TEST_F(SetCallbackGroupNameTest, NameAfterExecutorTookGroupWarns)
+{
+  // Arrange
+  auto group = node_->create_callback_group(rclcpp::CallbackGroupType::MutuallyExclusive);
+  rclcpp::executors::SingleThreadedExecutor executor;
+  executor.add_callback_group(group, node_->get_node_base_interface());
+
+  // Act
+  agnocast::set_callback_group_name(node_.get(), group, "late");
+
+  // Assert
+  EXPECT_EQ(late_name_warnings, 1);
 }
 
 TEST_F(SetCallbackGroupNameTest, GroupOfAnotherNodeThrows)

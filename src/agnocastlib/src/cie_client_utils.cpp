@@ -33,6 +33,7 @@ std::mutex bridge_directions_mtx;
 // never inherits its entry.
 std::map<std::weak_ptr<rclcpp::CallbackGroup>, bool, std::owner_less<>> bridge_directions;
 std::mutex group_names_mtx;
+// The value is the whole callback group ID, "<node>@Name(<name>)".
 std::map<std::weak_ptr<rclcpp::CallbackGroup>, std::string, std::owner_less<>> group_names;
 }  // namespace
 
@@ -72,36 +73,38 @@ void set_callback_group_name(
       std::string(node->get_fully_qualified_name()) + "'");
   }
 
-  // Collected before group_names_mtx is taken, because for_each_callback_group holds the node's
-  // own mutex while it calls the function.
-  std::vector<rclcpp::CallbackGroup::SharedPtr> node_groups;
-  node->for_each_callback_group(
-    [&node_groups](const rclcpp::CallbackGroup::SharedPtr & g) { node_groups.push_back(g); });
-
+  const std::string id = std::string(node->get_fully_qualified_name()) + "@Name(" + name + ")";
   bool duplicate = false;
   {
     std::lock_guard<std::mutex> lock(group_names_mtx);
     for (auto it = group_names.begin(); it != group_names.end();) {
-      it = it->first.expired() ? group_names.erase(it) : std::next(it);
-    }
-    duplicate = std::any_of(node_groups.begin(), node_groups.end(), [&](const auto & g) {
-      if (g == group) {
-        return false;
+      if (it->first.expired()) {
+        it = group_names.erase(it);
+        continue;
       }
-      const auto it = group_names.find(g);
-      return it != group_names.end() && it->second == name;
-    });
-    group_names[group] = name;
+      duplicate = duplicate || (it->second == id && it->first.lock() != group);
+      ++it;
+    }
+    group_names[group] = id;
+  }
+
+  // Every executor sets this flag right after it computes the callback group ID.
+  if (group->get_associated_with_executor_atomic().load()) {
+    RCLCPP_WARN(
+      logger,
+      "set_callback_group_name() for '%s' was called after an executor took the group, so the "
+      "group keeps the callback group ID that the executor computed. Call it right after "
+      "create_callback_group(), before the executor spins.",
+      id.c_str());
   }
 
   if (duplicate) {
-    const std::string fqn = node->get_fully_qualified_name();
     RCLCPP_WARN(
       logger,
-      "Callback group name '%s' is already used by another callback group of node '%s'. Both "
-      "groups get the callback group ID '%s@Name(%s)', so one thread configuration entry applies "
-      "to the threads of both. Give each callback group of a node its own name.",
-      name.c_str(), fqn.c_str(), fqn.c_str(), name.c_str());
+      "Callback group ID '%s' is already used by another callback group. The threads of the two "
+      "groups cannot be configured separately, and a reapply of the thread configuration reaches "
+      "only the thread announced last. Give each callback group of a node its own name.",
+      id.c_str());
   }
 }
 
@@ -119,7 +122,7 @@ std::string create_callback_group_id(
     std::lock_guard<std::mutex> lock(group_names_mtx);
     const auto it = group_names.find(group);
     if (it != group_names.end()) {
-      return ns + node->get_name() + "@Name(" + it->second + ")";
+      return it->second;
     }
   }
 
