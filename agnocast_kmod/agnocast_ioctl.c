@@ -1683,6 +1683,9 @@ static int get_publisher_num(
     if (pub_info->is_bridge) {
       continue;
     }
+    // A publisher kept only for the entries a subscriber still references is gone: one removed by
+    // its owner, or one whose process exited, which the exit worker keeps until they are released.
+    if (pub_info->removed || !owner_is_alive(ns, pub_info->pid)) continue;
     publisher_num++;
   }
   ioctl_ret->ret_publisher_num = publisher_num;
@@ -2113,7 +2116,8 @@ static uint32_t fill_subscriber_info(
 
 // The publisher counterpart of fill_subscriber_info().
 static uint32_t fill_publisher_info(
-  const struct topic_wrapper * wrapper, struct topic_info_ret * buf, const uint32_t capacity)
+  const struct agnocast_ns * ns, const struct topic_wrapper * wrapper, struct topic_info_ret * buf,
+  const uint32_t capacity)
 {
   uint32_t num = 0;
   struct publisher_info * pub_info;
@@ -2121,6 +2125,9 @@ static uint32_t fill_publisher_info(
   hash_for_each(wrapper->topic->pub_info_htable, bkt_pub_info, pub_info, node)
   {
     if (pub_info->domain_id != wrapper->domain_id) continue;
+    // A publisher kept only for the entries a subscriber still references is gone: one removed by
+    // its owner, or one whose process exited, which the exit worker keeps until they are released.
+    if (pub_info->removed || !owner_is_alive(ns, pub_info->pid)) continue;
 
     if (num < capacity) {
       struct topic_info_ret * temp_info = &buf[num];
@@ -2208,7 +2215,7 @@ int agnocast_ioctl_get_topic_publisher_info(
     struct agnocast_ns * ns = agnocast_ns_read_lock(ipc_ns);
     const struct topic_wrapper * wrapper =
       ns ? find_topic(ns, topic_name, topic_info_args->domain_id) : NULL;
-    num = wrapper ? fill_publisher_info(wrapper, topic_info_mem, capacity) : 0;
+    num = wrapper ? fill_publisher_info(ns, wrapper, topic_info_mem, capacity) : 0;
     agnocast_ns_read_unlock(ns);
 
     if (num <= capacity || num > topic_info_args->topic_info_ret_buffer_size) break;
