@@ -1121,7 +1121,6 @@ void BridgeManager::sync_a2r_services()
     return;
   }
 
-  const auto ros2_services = collect_external_ros2_service_names(container_node_.get());
   for (auto it = a2r_services_.begin(); it != a2r_services_.end();) {
     const std::string & service_name = it->first;
     auto & part = it->second;
@@ -1138,7 +1137,10 @@ void BridgeManager::sync_a2r_services()
       continue;
     }
 
-    const bool ros2_service = ros2_services.count(service_name) > 0;
+    // Asked through the bridge's own ROS 2 client, which is matched only with a ROS 2 service of
+    // the same type.
+    const bool ros2_service =
+      std::static_pointer_cast<vendor_rclcpp::GenericClient>(part.client)->service_is_ready();
     if (ros2_service && !part.server && retry_due(part.server_retry)) {
       rclcpp::CallbackGroup::SharedPtr group;
       std::string error;

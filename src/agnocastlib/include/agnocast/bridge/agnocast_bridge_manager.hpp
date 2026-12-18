@@ -154,7 +154,7 @@ private:
   // exist: a name not bridged because of an Agnocast service is bridged once that service goes.
   std::map<std::string, std::string> a2r_client_types_;
   // The A2R services are synced on a service request, and otherwise at most every
-  // A2R_SERVICE_SYNC_INTERVAL, as listing the ROS 2 services walks the whole graph.
+  // A2R_SERVICE_SYNC_INTERVAL, as each sync asks the kernel module about every A2R service name.
   bool a2r_service_sync_due_ = false;
   std::chrono::steady_clock::time_point last_a2r_service_sync_{};
 
