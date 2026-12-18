@@ -19,6 +19,7 @@
 #include <sstream>
 #include <stdexcept>
 #include <string>
+#include <utility>
 #include <vector>
 
 namespace agnocast
@@ -31,13 +32,16 @@ namespace
 std::mutex bridge_directions_mtx;
 // owner_less keys a destroyed group by its control block, so a new group at the same address
 // never inherits its entry.
-std::map<std::weak_ptr<rclcpp::CallbackGroup>, bool, std::owner_less<>> bridge_directions;
+// The direction (true for R2A) and the QoS label of each bridge group.
+std::map<std::weak_ptr<rclcpp::CallbackGroup>, std::pair<bool, std::string>, std::owner_less<>>
+  bridge_directions;
 std::mutex group_names_mtx;
 // The value is the whole callback group ID, "<node>@Name(<name>)".
 std::map<std::weak_ptr<rclcpp::CallbackGroup>, std::string, std::owner_less<>> group_names;
 }  // namespace
 
-void set_bridge_direction(const rclcpp::CallbackGroup::SharedPtr & group, bool is_r2a)
+void set_bridge_direction(
+  const rclcpp::CallbackGroup::SharedPtr & group, bool is_r2a, const std::string & qos_label)
 {
   if (!group) {
     return;
@@ -47,7 +51,7 @@ void set_bridge_direction(const rclcpp::CallbackGroup::SharedPtr & group, bool i
   for (auto it = bridge_directions.begin(); it != bridge_directions.end();) {
     it = it->first.expired() ? bridge_directions.erase(it) : std::next(it);
   }
-  bridge_directions[group] = is_r2a;
+  bridge_directions[group] = {is_r2a, qos_label};
 }
 
 void set_callback_group_name(
@@ -185,7 +189,7 @@ std::string create_callback_group_id(
     std::lock_guard<std::mutex> lock(bridge_directions_mtx);
     auto it = bridge_directions.find(group);
     if (it != bridge_directions.end()) {
-      ss << (it->second ? "@BridgeR2A" : "@BridgeA2R");
+      ss << (it->second.first ? "@BridgeR2A" : "@BridgeA2R") << it->second.second;
     }
   }
 

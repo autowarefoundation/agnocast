@@ -10,11 +10,13 @@
 
 #include <chrono>
 #include <cstring>
+#include <map>
 #include <memory>
 #include <optional>
 #include <set>
 #include <stdexcept>
 #include <string>
+#include <tuple>
 #include <utility>
 #include <vector>
 
@@ -45,16 +47,22 @@ inline bool is_daemon_force_active(
   return now < deadline;
 }
 
-struct SubscriberCountResult
+// The QoS of a group of a topic's Agnocast endpoints that one bridge part serves: the subscribers
+// of one QoS for R2A, or the publishers of one QoS for A2R.
+struct BridgeGroup
 {
-  int count;          // -1 on error
-  bool bridge_exist;  // true if A2R bridge exists
-};
+  bool is_r2a;
+  uint32_t qos_depth;
+  bool qos_is_transient_local;
+  // Always false for A2R: an Agnocast publisher has no reliability.
+  bool qos_is_reliable;
 
-struct PublisherCountResult
-{
-  int count;          // -1 on error
-  bool bridge_exist;  // true if R2A bridge exists
+  bool operator<(const BridgeGroup & other) const
+  {
+    return std::tie(is_r2a, qos_depth, qos_is_transient_local, qos_is_reliable) <
+           std::tie(
+             other.is_r2a, other.qos_depth, other.qos_is_transient_local, other.qos_is_reliable);
+  }
 };
 
 BridgeMode get_bridge_mode();
@@ -65,20 +73,32 @@ std::string get_bridge_node_name(uint64_t self_ipc_ns_inode);
 // once, as when two bridges in one domain share an AGNOCAST_BRIDGE_NODE_NAME_SUFFIX.
 bool is_node_name_shared(
   const std::vector<std::string> & node_names, const std::string & full_name);
-// The endpoint whose QoS and type a bridge is made with: an Agnocast subscriber of the application
-// for R2A, an Agnocast publisher for A2R. Skipped are the bridges' own endpoints and the ones
-// without a type name (none was given, or it was too long for the kernel module). nullptr if none
-// is left.
-const topic_endpoint_ret * find_bridge_source_endpoint(
-  const std::vector<topic_endpoint_ret> & endpoints, bool is_r2a);
+// The groups a topic's endpoints fall into, each with the type of its first endpoint. Skipped are
+// the bridges' own endpoints and the ones without a type name (none was given, or it was too long
+// for the kernel module).
+std::map<BridgeGroup, std::string> group_bridge_endpoints(
+  const std::vector<topic_endpoint_ret> & endpoints);
+// The group's QoS as it is put in the CIE callback group IDs of its part, such as
+// "@Depth10@TransientLocal@Reliable", so that the parts of one topic and direction get different
+// IDs. An A2R group has no reliability.
+std::string bridge_group_label(const BridgeGroup & group);
+// Whether a ROS 2 publisher and subscriber of these QoS may be matched, as ROS 2 decides it. When
+// it cannot tell (a policy is unknown or the system default), they are taken to match. An unset
+// deadline or liveliness lease is taken as infinite, as DDS does.
+bool ros2_qos_may_match(const rclcpp::QoS & publisher_qos, const rclcpp::QoS & subscription_qos);
+// Bridge manager only: the next bridge-internal subscription made on this thread is added to the
+// kernel module paused, so that nothing reaches it before the manager routes it to its group.
+void set_next_bridge_subscription_paused(bool paused);
+bool take_next_bridge_subscription_paused();
 rclcpp::QoS get_subscriber_qos(const std::string & topic_name, topic_local_id_t subscriber_id);
 rclcpp::QoS get_publisher_qos(const std::string & topic_name, topic_local_id_t publisher_id);
 // Rebuild a QoS profile from the fields a daemon cross-NS request carries. The
 // daemon has no local endpoint to query, so reliability / durability / depth are
 // reconstructed from the request rather than from the kernel.
 rclcpp::QoS daemon_request_qos(const BridgeMsgDaemonPubSubPayload & req);
-PublisherCountResult get_agnocast_publisher_count(const std::string & topic_name);
-SubscriberCountResult get_agnocast_subscriber_count(const std::string & topic_name);
+// The Agnocast publishers and subscribers of a topic, the bridges' own left out; -1 on error.
+int get_agnocast_publisher_count(const std::string & topic_name);
+int get_agnocast_subscriber_count(const std::string & topic_name);
 #if RCLCPP_VERSION_MAJOR < 28
 std::set<std::string> collect_external_ros2_client_service_names(rclcpp::Node * node);
 #endif

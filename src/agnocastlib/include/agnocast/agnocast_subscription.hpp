@@ -80,6 +80,9 @@ enum class SubscriptionRole : uint8_t {
 // These are cut out of the class for information hiding.
 void close_notify_eventfd(int notify_eventfd);
 uint32_t get_publisher_count_core(const std::string & topic_name);
+// Counts only the ROS 2 publishers the bridge reaches this subscriber from.
+uint32_t get_publisher_count_core(
+  const std::string & topic_name, const topic_local_id_t subscriber_id);
 
 template <typename NodeT>
 rclcpp::CallbackGroup::SharedPtr get_valid_callback_group(
@@ -102,6 +105,9 @@ rclcpp::CallbackGroup::SharedPtr get_valid_callback_group(
 
 class SubscriptionBase
 {
+public:
+  topic_local_id_t get_id() const { return id_; }
+
 protected:
   topic_local_id_t id_{-1};
   const std::string topic_name_;
@@ -128,7 +134,9 @@ public:
   AGNOCAST_PUBLIC
   const char * get_topic_name() const { return topic_name_.c_str(); }
 
-  uint32_t get_publisher_count() const { return get_publisher_count_core(topic_name_); }
+  // As in ROS 2, a ROS 2 publisher is counted only if its QoS matches the bridge's ROS 2
+  // subscriber that passes its messages on to this subscriber.
+  uint32_t get_publisher_count() const { return get_publisher_count_core(topic_name_, id_); }
 
   /**
    * @brief Return the QoS passed at construction with any `qos_overriding_options` applied.

@@ -238,6 +238,23 @@ TEST_F(CreateCallbackGroupIdTest, BridgeGroupsOfOneTopicShowDirection)
   EXPECT_EQ(id_a2r, "/test_node@Subscription(/topic_a)@BridgeA2R");
 }
 
+TEST_F(CreateCallbackGroupIdTest, BridgeGroupsOfOneTopicAndDirectionShowTheirQos)
+{
+  // Arrange: two R2A bridge groups of one topic, made for subscribers of different QoS.
+  auto group_depth1 = node_->create_callback_group(rclcpp::CallbackGroupType::MutuallyExclusive);
+  auto group_depth10 = node_->create_callback_group(rclcpp::CallbackGroupType::MutuallyExclusive);
+  agnocast::set_bridge_direction(group_depth1, true, "@Depth1@Volatile@Reliable");
+  agnocast::set_bridge_direction(group_depth10, true, "@Depth10@Volatile@Reliable");
+
+  // Act
+  auto id_depth1 = agnocast::create_callback_group_id(group_depth1, node_, {"/topic_a"});
+  auto id_depth10 = agnocast::create_callback_group_id(group_depth10, node_, {"/topic_a"});
+
+  // Assert
+  EXPECT_EQ(id_depth1, "/test_node@Subscription(/topic_a)@BridgeR2A@Depth1@Volatile@Reliable");
+  EXPECT_EQ(id_depth10, "/test_node@Subscription(/topic_a)@BridgeR2A@Depth10@Volatile@Reliable");
+}
+
 TEST_F(CreateCallbackGroupIdTest, NodeBaseInterfaceOverload)
 {
   // Arrange
