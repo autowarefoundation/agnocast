@@ -10,9 +10,11 @@
 #include <unistd.h>
 
 #include <chrono>
+#include <iterator>
+#include <map>
+#include <memory>
 #include <string>
 #include <system_error>
-#include <unordered_map>
 
 namespace agnocast
 {
@@ -98,12 +100,16 @@ void AgnocastOnlyCallbackIsolatedExecutor::spin()
   // each group at most every 10 s, with the failures of that group counted so far, so that every
   // group without a thread is named. A group's entry goes once its thread is made.
   // spawn_child_executor runs only on this thread.
+  // Keyed by the group itself, as the bridge directions are: the group's id string can be shared
+  // by groups of one node and changes as a group gains entities, and owner_less never lets a new
+  // group at a dropped group's address inherit its entry. The entries of groups gone are dropped at
+  // the next failure.
   struct SpawnFailures
   {
     std::chrono::steady_clock::time_point last_report;
     size_t count = 0;
   };
-  std::unordered_map<std::string, SpawnFailures> spawn_failures;
+  std::map<std::weak_ptr<rclcpp::CallbackGroup>, SpawnFailures, std::owner_less<>> spawn_failures;
 
   // Note: spawn_child_executor must be called while holding child_resources_mutex_.
   auto spawn_child_executor =
@@ -136,8 +142,11 @@ void AgnocastOnlyCallbackIsolatedExecutor::spin()
         });
       } catch (const std::system_error & e) {
         weak_child_executors_.pop_back();
+        for (auto stale = spawn_failures.begin(); stale != spawn_failures.end();) {
+          stale = stale->first.expired() ? spawn_failures.erase(stale) : std::next(stale);
+        }
         const auto now = std::chrono::steady_clock::now();
-        auto [entry, first] = spawn_failures.try_emplace(callback_group_id);
+        auto [entry, first] = spawn_failures.try_emplace(group);
         auto & failures = entry->second;
         ++failures.count;
         if (first || now - failures.last_report >= SPAWN_REPORT_INTERVAL) {
@@ -149,7 +158,7 @@ void AgnocastOnlyCallbackIsolatedExecutor::spin()
         }
         return;
       }
-      spawn_failures.erase(callback_group_id);
+      spawn_failures.erase(group);
     };
 
   {
