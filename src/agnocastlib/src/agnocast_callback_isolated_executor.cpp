@@ -15,13 +15,18 @@
 #include <cstring>
 #include <future>
 #include <memory>
+#include <string>
 #include <system_error>
 #include <thread>
+#include <unordered_map>
 
 namespace agnocast
 {
 namespace
 {
+
+// How often the error of a callback group whose child thread cannot be made is reported.
+constexpr auto SPAWN_REPORT_INTERVAL = std::chrono::seconds(10);
 
 // The executor whose child the current thread runs, set as the child thread starts.
 thread_local const void * child_thread_owner = nullptr;
@@ -177,15 +182,20 @@ void CallbackIsolatedAgnocastExecutor::spin()
   auto client_publisher = agnocast::create_rclcpp_client_publisher();
 
   // A child thread that cannot be made is retried every monitoring round, for availability: one
-  // group waits for a thread instead of spin() ending for every group. Its error is reported at
-  // most every 10 s, with the failures counted so far. spawn_child_executor runs only on this
-  // thread.
-  rclcpp::Clock report_clock{RCL_STEADY_TIME};
-  size_t spawn_failures = 0;
+  // group waits for a thread instead of spin() ending for every group. The error is reported for
+  // each group at most every 10 s, with the failures of that group counted so far, so that every
+  // group without a thread is named. A group's entry goes once its thread is made.
+  // spawn_child_executor runs only on this thread.
+  struct SpawnFailures
+  {
+    std::chrono::steady_clock::time_point last_report;
+    size_t count = 0;
+  };
+  std::unordered_map<std::string, SpawnFailures> spawn_failures;
 
   // Note: spawn_child_executor must be called while holding child_resources_mutex_.
   auto spawn_child_executor =
-    [this, &client_publisher, &client_publisher_mutex, &report_clock, &spawn_failures](
+    [this, &client_publisher, &client_publisher_mutex, &spawn_failures](
       const rclcpp::CallbackGroup::SharedPtr & group,
       const rclcpp::node_interfaces::NodeBaseInterface::SharedPtr & node) {
       std::shared_ptr<rclcpp::Executor> executor;
@@ -244,17 +254,24 @@ void CallbackIsolatedAgnocastExecutor::spin()
           executor->spin();
         });
       } catch (const std::system_error & e) {
-        ++spawn_failures;
-        RCLCPP_ERROR_THROTTLE(
-          logger, report_clock, 10000,
-          "Could not start a child thread for callback group %s: %s (%zu failures so far)",
-          callback_group_id.c_str(), e.what(), spawn_failures);
+        const auto now = std::chrono::steady_clock::now();
+        auto [entry, first] = spawn_failures.try_emplace(callback_group_id);
+        auto & failures = entry->second;
+        ++failures.count;
+        if (first || now - failures.last_report >= SPAWN_REPORT_INTERVAL) {
+          failures.last_report = now;
+          RCLCPP_ERROR(
+            logger,
+            "Could not start a child thread for callback group %s: %s (%zu failures so far)",
+            callback_group_id.c_str(), e.what(), failures.count);
+        }
         return;
       }
 
       child_callback_groups_.push_back(group);
       weak_child_executors_.push_back(executor);
       child_finished_.push_back(std::move(finished));
+      spawn_failures.erase(callback_group_id);
     };
 
   // The groups are collected and spawned under child_resources_mutex_, which stop_callback_group()
