@@ -862,11 +862,13 @@ void BridgeManager::sync_ros2_side(const std::string & topic_name)
         static_cast<uint64_t>(key.second.qos_depth) * std::max<size_t>(part.publisher_num, 1));
     }
     const uint32_t depth = bridge_depth(wanted_depth);
-    if (external_subscribers == 0) {
+    // A transient-local receiver, once started, keeps running without ROS 2 subscribers, so that
+    // its writers' history stays current: a ROS 2 subscriber that comes later gets the latest
+    // messages, as from a ROS 2 publisher, and not the ones from before a pause followed by the
+    // newer ones at the resume.
+    if (external_subscribers == 0 && (!key.second.qos_is_transient_local || !part.receiver)) {
       // Paused rather than dropped: a new receiver would take a new topic-local id, which the
-      // kernel module does not reuse, and would take the latest messages of a transient-local
-      // publisher again, which the writer's history already holds. A transient-local receiver,
-      // resumed, takes what came while it was paused and nothing it took already.
+      // kernel module does not reuse.
       if (part.receiver && !part.receiver_paused) {
         try {
           route_to_group(topic_name, part.receiver->get_id(), false, key.second, true);
