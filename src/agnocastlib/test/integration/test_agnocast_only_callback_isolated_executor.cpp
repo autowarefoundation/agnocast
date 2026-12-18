@@ -18,6 +18,8 @@
 #include <future>
 #include <memory>
 #include <mutex>
+#include <set>
+#include <string>
 #include <thread>
 #include <vector>
 
@@ -171,9 +173,17 @@ TEST_F(AgnocastOnlyCallbackIsolatedExecutorTest, cancel_via_base_class_pointer_u
 namespace
 {
 
-// Set by spawn_failure_log_handler once AgnocastOnlyCallbackIsolatedExecutor reports a child thread
-// it could not make.
-std::atomic_bool spawn_failure_logged{false};
+// The callback groups that AgnocastOnlyCallbackIsolatedExecutor reported it could not make a child
+// thread for, by the id in the log. Each group is reported on its first failure, so every group
+// without a thread is named; a single report for the whole process would name only one.
+std::mutex spawn_failure_mutex;
+std::set<std::string> spawn_failure_groups;
+
+size_t spawn_failure_group_num()
+{
+  std::lock_guard<std::mutex> lock(spawn_failure_mutex);
+  return spawn_failure_groups.size();
+}
 
 void spawn_failure_log_handler(
   const rcutils_log_location_t * /*location*/, int /*severity*/, const char * /*name*/,
@@ -184,9 +194,14 @@ void spawn_failure_log_handler(
   va_copy(args_copy, *args);
   vsnprintf(buf, sizeof(buf), format, args_copy);
   va_end(args_copy);
-  if (std::strstr(buf, "Could not start a child thread") != nullptr) {
-    spawn_failure_logged = true;
+  constexpr const char * prefix = "Could not start a child thread for callback group ";
+  const char * found = std::strstr(buf, prefix);
+  if (found == nullptr) {
+    return;
   }
+  const std::string rest{found + std::strlen(prefix)};
+  std::lock_guard<std::mutex> lock(spawn_failure_mutex);
+  spawn_failure_groups.insert(rest.substr(0, rest.find(": ")));
 }
 
 }  // namespace
@@ -207,8 +222,12 @@ TEST_F(
     node->create_wall_timer(std::chrono::milliseconds(10), [&]() { fired = true; }, group);
   cie->add_node(node);
 
-  // The log of the failed spawn shows that a spawn was tried while threads were limited.
-  spawn_failure_logged = false;
+  // The logs of the failed spawns show that a spawn was tried while threads were limited, and
+  // that each group without a thread is named: the node's default group and `group`.
+  {
+    std::lock_guard<std::mutex> lock(spawn_failure_mutex);
+    spawn_failure_groups.clear();
+  }
   const auto previous_handler = rcutils_logging_get_output_handler();
   rcutils_logging_set_output_handler(spawn_failure_log_handler);
 
@@ -232,10 +251,11 @@ TEST_F(
   }
   start.set_value();
   const auto log_deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
-  while (limited && !spawn_failure_logged && std::chrono::steady_clock::now() < log_deadline) {
+  while (limited && spawn_failure_group_num() < 2 &&
+         std::chrono::steady_clock::now() < log_deadline) {
     std::this_thread::sleep_for(std::chrono::milliseconds(5));
   }
-  const bool logged = spawn_failure_logged;
+  const size_t logged_groups = spawn_failure_group_num();
   const bool fired_while_limited = fired;
   const bool restored = !limited || setrlimit(RLIMIT_NPROC, &original) == 0;
 
@@ -253,7 +273,9 @@ TEST_F(
   ASSERT_TRUE(got_limit);
   ASSERT_TRUE(limited);
   ASSERT_TRUE(restored) << "RLIMIT_NPROC could not be restored";
-  EXPECT_TRUE(logged) << "No child thread failed to be made while threads were limited";
+  EXPECT_GE(logged_groups, 2U) << "Each group without a child thread must be reported; "
+                                  "reported: "
+                               << logged_groups;
   EXPECT_FALSE(fired_while_limited) << "The child thread must not have been made";
   EXPECT_TRUE(fired_after_restore) << "The group must be spawned again once threads can be made";
 }
