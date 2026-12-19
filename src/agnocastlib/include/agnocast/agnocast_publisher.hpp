@@ -44,8 +44,6 @@ extern "C" uint32_t agnocast_get_borrowed_publisher_num();
 AGNOCAST_PUBLIC
 struct PublisherOptions
 {
-  /// @deprecated Use the `AGNOCAST_BRIDGE_MODE` environment variable instead.
-  bool do_always_ros2_publish = false;
   /// QoS parameter override options (same semantics as rclcpp).
   rclcpp::QosOverridingOptions qos_overriding_options{};
 };

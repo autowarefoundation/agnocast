@@ -151,13 +151,6 @@ void PublisherBase::init_base(
   NodeT * node, const std::string & topic_name, const std::string & type_name,
   const rclcpp::QoS & qos, const PublisherOptions & options, const PublisherRole role)
 {
-  if (options.do_always_ros2_publish) {
-    RCLCPP_ERROR(
-      logger,
-      "The 'do_always_ros2_publish' option is deprecated. "
-      "Use the AGNOCAST_BRIDGE_MODE environment variable instead.");
-  }
-
   topic_name_ = node->get_node_topics_interface()->resolve_topic_name(topic_name);
 
   auto node_parameters = node->get_node_parameters_interface();
