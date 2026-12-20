@@ -69,6 +69,8 @@ BridgeMode get_bridge_mode();
 // The type name an endpoint registers with the kmod: empty when it does not fit the kmod's buffer.
 std::string type_name_for_kmod(const std::string & topic_name, const std::string & type_name);
 std::string get_bridge_node_name(uint64_t self_ipc_ns_inode);
+// The group an Agnocast endpoint of the application falls into.
+BridgeGroup bridge_group_of(const topic_endpoint_ret & endpoint);
 // Whether node_names, as rclcpp::Node::get_node_names() returns them, holds full_name more than
 // once, as when two bridges in one domain share an AGNOCAST_BRIDGE_NODE_NAME_SUFFIX.
 bool is_node_name_shared(
