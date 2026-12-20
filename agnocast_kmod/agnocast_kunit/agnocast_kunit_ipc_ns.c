@@ -102,7 +102,7 @@ static topic_local_id_t setup_publisher_in(
   KUNIT_ASSERT_EQ(
     test,
     agnocast_ioctl_add_publisher(
-      TOPIC_NAME, ipc_ns, NODE_NAME, pid, 1, false, false, &add_publisher_args),
+      TOPIC_NAME, ipc_ns, NODE_NAME, "", pid, 1, false, false, &add_publisher_args),
     0);
   return add_publisher_args.ret_id;
 }
@@ -674,7 +674,8 @@ void test_case_ipc_ns_add_subscriber_without_memory(struct kunit * test)
   // Act
   union ioctl_add_subscriber_args args;
   const int ret = agnocast_ioctl_add_subscriber(
-    TOPIC_NAME, &other_ipc_ns, NODE_NAME, OTHER_PID, 1, false, true, false, false, false, 0, &args);
+    TOPIC_NAME, &other_ipc_ns, NODE_NAME, "", OTHER_PID, 1, false, true, false, false, false, false,
+    0, &args);
 
   // Assert
   KUNIT_EXPECT_EQ(test, ret, -ENOMEM);
@@ -692,7 +693,7 @@ void test_case_ipc_ns_add_publisher_without_memory(struct kunit * test)
   // Act
   union ioctl_add_publisher_args args;
   const int ret = agnocast_ioctl_add_publisher(
-    TOPIC_NAME, &other_ipc_ns, NODE_NAME, OTHER_PID, 1, false, false, &args);
+    TOPIC_NAME, &other_ipc_ns, NODE_NAME, "", OTHER_PID, 1, false, false, &args);
 
   // Assert
   KUNIT_EXPECT_EQ(test, ret, -ENOMEM);
@@ -839,7 +840,7 @@ void test_case_ipc_ns_colliding_topic_names_are_separate(struct kunit * test)
   KUNIT_ASSERT_EQ(
     test,
     agnocast_ioctl_add_publisher(
-      colliding_name, current->nsproxy->ipc_ns, NODE_NAME, PID, 1, false, false,
+      colliding_name, current->nsproxy->ipc_ns, NODE_NAME, "", PID, 1, false, false,
       &add_publisher_args),
     0);
 

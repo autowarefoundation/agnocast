@@ -112,6 +112,7 @@ uint32_t register_callback(
   };
 
   uint32_t callback_info_id = allocate_callback_info_id();
+  const rclcpp::CallbackGroup * const group = callback_group.get();
 
   {
     std::lock_guard<std::mutex> lock(id2_callback_info_mtx);
@@ -125,10 +126,15 @@ uint32_t register_callback(
       std::move(message_creator)};
   }
 
-  EpollUpdateDispatcher::get_instance().request_update_all();
+  EpollUpdateDispatcher::get_instance().request_update_all(group);
 
   return callback_info_id;
 }
+
+// The publisher of the message whose callback is running on this thread, or -1 outside one. The
+// bridge's receivers use it to pass each publisher's messages on through a ROS 2 publisher of its
+// own.
+topic_local_id_t get_receiving_publisher_id();
 
 void receive_and_execute_message(
   uint32_t callback_info_id, pid_t my_pid, const CallbackInfo & callback_info,

@@ -14,6 +14,7 @@
 #include <cstdarg>
 #include <cstdio>
 #include <cstdlib>
+#include <map>
 #include <memory>
 #include <set>
 #include <stdexcept>
@@ -51,6 +52,101 @@ BridgeMode get_bridge_mode()
   return BridgeMode::On;
 }
 
+std::string type_name_for_kmod(const std::string & topic_name, const std::string & type_name)
+{
+  if (type_name.size() < TYPE_NAME_BUFFER_SIZE) {
+    return type_name;
+  }
+  if (get_bridge_mode() == BridgeMode::On) {
+    RCLCPP_WARN(
+      logger,
+      "The type name of '%s' is %zu characters, more than the bridge handles (%d): the topic is "
+      "not bridged to ROS 2.",
+      topic_name.c_str(), type_name.size(), TYPE_NAME_BUFFER_SIZE - 1);
+  }
+  return {};
+}
+
+BridgeGroup bridge_group_of(const topic_endpoint_ret & endpoint)
+{
+  return BridgeGroup{
+    !endpoint.is_publisher, endpoint.qos_depth, endpoint.qos_is_transient_local,
+    !endpoint.is_publisher && endpoint.qos_is_reliable};
+}
+
+std::map<BridgeGroup, std::string> group_bridge_endpoints(
+  const std::vector<topic_endpoint_ret> & endpoints)
+{
+  std::map<BridgeGroup, std::string> groups;
+  for (const auto & ep : endpoints) {
+    if (ep.is_bridge || ep.type_name[0] == '\0') {
+      continue;
+    }
+    const auto * type_name = static_cast<const char *>(ep.type_name);
+    groups.emplace(
+      bridge_group_of(ep), std::string(type_name, strnlen(type_name, sizeof(ep.type_name))));
+  }
+  return groups;
+}
+
+std::string bridge_group_label(const BridgeGroup & group)
+{
+  std::string label = "@Depth" + std::to_string(group.qos_depth);
+  label += group.qos_is_transient_local ? "@TransientLocal" : "@Volatile";
+  if (group.is_r2a) {
+    label += group.qos_is_reliable ? "@Reliable" : "@BestEffort";
+  }
+  return label;
+}
+
+namespace
+{
+// An unset deadline or liveliness lease means none, as an infinite one does. rmw reports either
+// for the same endpoint depending on where it is read (an endpoint made with them unset, its actual
+// QoS, the graph), and the check takes an unset one not to offer what an infinite one asks for.
+rclcpp::QoS with_unset_durations_infinite(rclcpp::QoS qos)
+{
+  rmw_qos_profile_t & profile = qos.get_rmw_qos_profile();
+  const rmw_time_t unset = RMW_DURATION_UNSPECIFIED;
+  if (rmw_time_equal(profile.deadline, unset)) {
+    profile.deadline = RMW_DURATION_INFINITE;
+  }
+  if (rmw_time_equal(profile.liveliness_lease_duration, unset)) {
+    profile.liveliness_lease_duration = RMW_DURATION_INFINITE;
+  }
+  return qos;
+}
+}  // namespace
+
+bool ros2_qos_may_match(const rclcpp::QoS & publisher_qos, const rclcpp::QoS & subscription_qos)
+{
+  try {
+    return rclcpp::qos_check_compatible(
+             with_unset_durations_infinite(publisher_qos),
+             with_unset_durations_infinite(subscription_qos))
+             .compatibility != rclcpp::QoSCompatibility::Error;
+  } catch (const rclcpp::exceptions::QoSCheckCompatibleException &) {
+    return true;
+  }
+}
+
+namespace
+{
+thread_local bool next_bridge_subscription_paused = false;
+}  // namespace
+
+void set_next_bridge_subscription_paused(bool paused)
+{
+  next_bridge_subscription_paused = paused;
+}
+
+bool take_next_bridge_subscription_paused()
+{
+  const bool paused = next_bridge_subscription_paused;
+  next_bridge_subscription_paused = false;
+  return paused;
+}
+
 std::string get_bridge_node_name(const uint64_t self_ipc_ns_inode)
 {
   std::string default_name =
@@ -83,6 +179,11 @@ std::string get_bridge_node_name(const uint64_t self_ipc_ns_inode)
   }
 
   return node_name;
+}
+
+bool is_node_name_shared(const std::vector<std::string> & node_names, const std::string & full_name)
+{
+  return std::count(node_names.begin(), node_names.end(), full_name) > 1;
 }
 
 rclcpp::QoS get_subscriber_qos(const std::string & topic_name, topic_local_id_t subscriber_id)
@@ -132,109 +233,27 @@ rclcpp::QoS daemon_request_qos(const BridgeMsgDaemonPubSubPayload & req)
                           : rclcpp::ReliabilityPolicy::BestEffort);
 }
 
-SubscriberCountResult get_agnocast_subscriber_count(const std::string & topic_name)
+int get_agnocast_subscriber_count(const std::string & topic_name)
 {
   union ioctl_get_subscriber_num_args args = {};
   args.topic_name = {topic_name.c_str(), topic_name.size()};
   if (ioctl(agnocast_fd, AGNOCAST_GET_SUBSCRIBER_NUM_CMD, &args) < 0) {
     RCLCPP_ERROR(logger, "AGNOCAST_GET_SUBSCRIBER_NUM_CMD failed: %s", strerror(errno));
-    return {-1, false};
+    return -1;
   }
-
-  int total_subs =
-    static_cast<int>(args.ret_other_process_subscriber_num + args.ret_same_process_subscriber_num);
-  if (args.ret_a2r_bridge_exist && total_subs > 0) {
-    total_subs--;
-  }
-
-  return {total_subs, args.ret_a2r_bridge_exist};
+  return static_cast<int>(
+    args.ret_other_process_subscriber_num + args.ret_same_process_subscriber_num);
 }
 
-PublisherCountResult get_agnocast_publisher_count(const std::string & topic_name)
+int get_agnocast_publisher_count(const std::string & topic_name)
 {
   union ioctl_get_publisher_num_args args = {};
   args.topic_name = {topic_name.c_str(), topic_name.size()};
   if (ioctl(agnocast_fd, AGNOCAST_GET_PUBLISHER_NUM_CMD, &args) < 0) {
     RCLCPP_ERROR(logger, "AGNOCAST_GET_PUBLISHER_NUM_CMD failed: %s", strerror(errno));
-    return {-1, false};
+    return -1;
   }
-
-  int total_pubs = static_cast<int>(args.ret_publisher_num);
-  if (args.ret_r2a_bridge_exist && total_pubs > 0) {
-    total_pubs--;
-  }
-
-  return {total_pubs, args.ret_r2a_bridge_exist};
-}
-
-bool update_ros2_subscriber_num(const rclcpp::Node * node, const std::string & topic_name)
-{
-  if (node == nullptr) {
-    return false;
-  }
-
-  size_t ros2_count = node->count_subscribers(topic_name);
-
-  struct ioctl_set_ros2_subscriber_num_args args = {};
-  args.topic_name = {topic_name.c_str(), topic_name.size()};
-  args.ros2_subscriber_num = static_cast<uint32_t>(ros2_count);
-
-  if (ioctl(agnocast_fd, AGNOCAST_SET_ROS2_SUBSCRIBER_NUM_CMD, &args) < 0) {
-    RCLCPP_ERROR(logger, "AGNOCAST_SET_ROS2_SUBSCRIBER_NUM_CMD failed: %s", strerror(errno));
-    return false;
-  }
-  return true;
-}
-
-bool update_ros2_publisher_num(const rclcpp::Node * node, const std::string & topic_name)
-{
-  if (node == nullptr) {
-    return false;
-  }
-
-  size_t ros2_count = node->count_publishers(topic_name);
-
-  struct ioctl_set_ros2_publisher_num_args args = {};
-  args.topic_name = {topic_name.c_str(), topic_name.size()};
-  args.ros2_publisher_num = static_cast<uint32_t>(ros2_count);
-
-  if (ioctl(agnocast_fd, AGNOCAST_SET_ROS2_PUBLISHER_NUM_CMD, &args) < 0) {
-    RCLCPP_ERROR(logger, "AGNOCAST_SET_ROS2_PUBLISHER_NUM_CMD failed: %s", strerror(errno));
-    return false;
-  }
-  return true;
-}
-
-bool has_external_ros2_publisher(const rclcpp::Node * node, const std::string & topic_name)
-{
-  if (node == nullptr) {
-    return false;
-  }
-
-  const std::string self_name = node->get_name();
-  const std::string self_ns = node->get_namespace();
-  const auto publishers = node->get_publishers_info_by_topic(topic_name);
-
-  return std::any_of(
-    publishers.begin(), publishers.end(), [&self_name, &self_ns](const auto & info) {
-      return info.node_name() != self_name || info.node_namespace() != self_ns;
-    });
-}
-
-bool has_external_ros2_subscriber(const rclcpp::Node * node, const std::string & topic_name)
-{
-  if (node == nullptr) {
-    return false;
-  }
-
-  const std::string self_name = node->get_name();
-  const std::string self_ns = node->get_namespace();
-  const auto subscribers = node->get_subscriptions_info_by_topic(topic_name);
-
-  return std::any_of(
-    subscribers.begin(), subscribers.end(), [&self_name, &self_ns](const auto & info) {
-      return info.node_name() != self_name || info.node_namespace() != self_ns;
-    });
+  return static_cast<int>(args.ret_publisher_num);
 }
 
 #if RCLCPP_VERSION_MAJOR < 28
@@ -392,36 +411,6 @@ BridgeRegistrationMsgBuilder & BridgeRegistrationMsgBuilder::set_direction(
   return *this;
 }
 
-BridgeRegistrationMsgBuilder & BridgeRegistrationMsgBuilder::set_is_service(bool is_service)
-{
-  is_service_ = is_service;
-  return *this;
-}
-
-BridgeRegistrationMsgBuilder & BridgeRegistrationMsgBuilder::set_message_type(
-  const char * message_type)
-{
-  checked_snprintf(
-    "message_type", static_cast<char *>(pubsub_.message_type), MESSAGE_TYPE_BUFFER_SIZE, "%s",
-    message_type);
-  return *this;
-}
-
-BridgeRegistrationMsgBuilder & BridgeRegistrationMsgBuilder::set_topic_name(const char * topic_name)
-{
-  checked_snprintf(
-    "topic_name", static_cast<char *>(pubsub_.topic_name), TOPIC_NAME_BUFFER_SIZE, "%s",
-    topic_name);
-  return *this;
-}
-
-BridgeRegistrationMsgBuilder & BridgeRegistrationMsgBuilder::set_pubsub_target_id(
-  topic_local_id_t target_id)
-{
-  pubsub_.target_id = target_id;
-  return *this;
-}
-
 BridgeRegistrationMsgBuilder & BridgeRegistrationMsgBuilder::set_service_type(
   const char * service_type)
 {
@@ -463,15 +452,9 @@ BridgeRegistrationMsgBuilder & BridgeRegistrationMsgBuilder::set_shadow_node_ide
 std::pair<BridgeMsg, std::string> BridgeRegistrationMsgBuilder::build_message()
 {
   BridgeMsg msg{};
-  if (is_service_) {
-    msg.type = BridgeMsgType::Service;
-    service_.direction = direction_;
-    msg.payload.service = service_;
-  } else {
-    msg.type = BridgeMsgType::PubSub;
-    pubsub_.direction = direction_;
-    msg.payload.pubsub = pubsub_;
-  }
+  msg.type = BridgeMsgType::Service;
+  service_.direction = direction_;
+  msg.payload.service = service_;
   return {msg, failed_ ? std::move(reason_) : std::string{}};
 }
 

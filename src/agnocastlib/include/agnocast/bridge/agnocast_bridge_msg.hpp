@@ -15,18 +15,10 @@ inline constexpr size_t SERVICE_TYPE_BUFFER_SIZE = 256;
 enum class BridgeDirection : uint32_t { ROS2_TO_AGNOCAST = 0, AGNOCAST_TO_ROS2 = 1 };
 
 enum class BridgeMsgType : uint32_t {
-  PubSub = 0,
+  Wake = 0,
   Service = 1,
   DaemonPubSub = 2,
   DaemonService = 3,
-};
-
-struct BridgeMsgPubSubPayload
-{
-  char message_type[MESSAGE_TYPE_BUFFER_SIZE];
-  char topic_name[TOPIC_NAME_BUFFER_SIZE];
-  topic_local_id_t target_id;
-  BridgeDirection direction;
 };
 
 struct BridgeMsgServicePayload
@@ -62,7 +54,6 @@ struct BridgeMsg
 {
   BridgeMsgType type;
   union Payload {
-    BridgeMsgPubSubPayload pubsub;
     BridgeMsgServicePayload service;
     BridgeMsgDaemonPubSubPayload daemon_pubsub;
     BridgeMsgDaemonServicePayload daemon_service;
@@ -79,5 +70,8 @@ constexpr size_t bridge_msg_wire_size()
 {
   return offsetof(BridgeMsg, payload) + sizeof(PayloadT);
 }
+
+// A Wake message is the tag alone.
+constexpr size_t BRIDGE_WAKE_MSG_SIZE = offsetof(BridgeMsg, payload);
 
 }  // namespace agnocast

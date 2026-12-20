@@ -34,7 +34,7 @@ const char * ServiceBridgeItem::get_error_string()
 
 // Returns nullptr if an error occurs while creating the shadow node (the error string will be set).
 std::shared_ptr<rcl_node_t> ServiceBridgeItem::find_or_create_shadow_node(
-  const std::pair<std::string, std::string> & identity)
+  const std::pair<std::string, std::string> & identity, std::string & error)
 {
   auto checked_rcl_node_options_fini = [](rcl_node_options_t * options) {
     if (rcl_node_options_fini(options) != RCL_RET_OK) {
@@ -59,7 +59,7 @@ std::shared_ptr<rcl_node_t> ServiceBridgeItem::find_or_create_shadow_node(
   options.use_global_arguments = false;
   if (rcl_parse_arguments(0, nullptr, options.allocator, &(options.arguments)) != RCL_RET_OK) {
     rcl_reset_error();
-    set_error_string("Failed to parse arguments while creating shadow node");
+    error = "Failed to parse arguments while creating shadow node";
     checked_rcl_node_options_fini(&options);
     return nullptr;
   }
@@ -80,7 +80,7 @@ std::shared_ptr<rcl_node_t> ServiceBridgeItem::find_or_create_shadow_node(
     rcl_node_init(node.get(), identity.second.c_str(), identity.first.c_str(), rcl_ctx, &options) !=
     RCL_RET_OK) {
     rcl_reset_error();
-    set_error_string("Failed to initialize shadow node");
+    error = "Failed to initialize shadow node";
     checked_rcl_node_options_fini(&options);
     return nullptr;
   }
@@ -107,8 +107,13 @@ bool ServiceBridgeItem::acquire_shadow_node()
     return true;
   }
 
-  shadow_node_ = find_or_create_shadow_node(*shadow_node_identity_);
-  return shadow_node_ != nullptr;
+  std::string error;
+  shadow_node_ = find_or_create_shadow_node(*shadow_node_identity_, error);
+  if (shadow_node_ == nullptr) {
+    set_error_string(error.c_str());
+    return false;
+  }
+  return true;
 }
 
 void ServiceBridgeItem::release_shadow_node()
@@ -199,12 +204,12 @@ bool ServiceBridgeItem::ros2_service_exists(const ServiceBridgeDeps & deps)
 // Returns false if no external ROS 2 client for the target service exists or if an exception occurs
 // while checking it (the reason will be set in the error string).
 //
-// This is the ROS 2 side demand signal for an R2A service bridge, symmetric with
-// has_external_ros2_subscriber() for pub/sub. An R2A bridge costs a callback group, which
-// CallbackIsolatedAgnocastExecutor backs with a thread and an epoll of its own. Gating on this
-// signal keeps that cost proportional to actual use. Ungated, every service pays it
+// This is the ROS 2 side demand signal for an R2A service bridge, as an external ROS 2
+// subscriber is for the A2R receiver of a pub/sub bridge. An R2A bridge costs a callback group,
+// which CallbackIsolatedAgnocastExecutor backs with a thread and an epoll of its own. Gating on
+// this signal keeps that cost proportional to actual use. Ungated, every service pays it
 // unconditionally, and at scale (every agnocast::Node auto-creates six parameter services) that
-// exhausts the manager's file descriptors.
+// adds up to many idle threads, each with an epoll of its own.
 bool ServiceBridgeItem::ros2_client_exists(const ServiceBridgeDeps & deps)
 {
   try {
@@ -251,13 +256,13 @@ bool ServiceBridgeItem::agno_client_exists()
 {
   const std::string request_topic_name = create_service_request_topic_name(service_name_);
 
-  PublisherCountResult result = get_agnocast_publisher_count(request_topic_name);
+  const int count = get_agnocast_publisher_count(request_topic_name);
 
-  if (result.count == -1) {
+  if (count == -1) {
     set_error_string("Failed to fetch publisher count from agnocast kernel module");
     return false;
   }
-  if (result.count == 0) {
+  if (count == 0) {
     set_error_string("No target Agnocast client found");
     return false;
   }

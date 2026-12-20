@@ -66,6 +66,8 @@ topic_local_id_t initialize_publisher(
   union ioctl_add_publisher_args pub_args = {};
   pub_args.topic_name = {topic_name.c_str(), topic_name.size()};
   pub_args.node_name = {node_name.c_str(), node_name.size()};
+  const std::string kmod_type_name = type_name_for_kmod(topic_name, type_name);
+  pub_args.type_name = {kmod_type_name.c_str(), kmod_type_name.size()};
   pub_args.qos_depth = qos.depth();
   pub_args.qos_is_transient_local = qos.durability() == rclcpp::DurabilityPolicy::TransientLocal;
   pub_args.is_bridge = is_bridge;
@@ -98,30 +100,37 @@ union ioctl_publish_msg_args publish_core(
   return publish_msg_args;
 }
 
-uint32_t get_subscription_count_core(const std::string & topic_name)
+namespace
+{
+uint32_t query_subscription_count(
+  const std::string & topic_name, const bool for_publisher, const topic_local_id_t publisher_id)
 {
   union ioctl_get_subscriber_num_args args = {};
   args.topic_name = {topic_name.c_str(), topic_name.size()};
+  args.for_publisher = for_publisher;
+  args.publisher_id = publisher_id;
   if (ioctl(agnocast_fd, AGNOCAST_GET_SUBSCRIBER_NUM_CMD, &args) < 0) {
     RCLCPP_ERROR(logger, "AGNOCAST_GET_SUBSCRIBER_NUM_CMD failed: %s", strerror(errno));
     close(agnocast_fd);
     exit(EXIT_FAILURE);
   }
 
-  uint32_t inter_count = args.ret_other_process_subscriber_num;
-  // If an A2R bridge exists, exclude the agnocast subscriber created by the bridge. The bridge
-  // runs in a forked process, so it is never part of the same-process count.
-  if (args.ret_a2r_bridge_exist && inter_count > 0) {
-    inter_count--;
-  }
+  // The kmod leaves the bridge's subscribers out, and the bridge manager writes only the ROS 2
+  // subscribers outside the bridge.
+  return args.ret_other_process_subscriber_num + args.ret_same_process_subscriber_num +
+         args.ret_ros2_subscriber_num;
+}
+}  // namespace
 
-  uint32_t ros2_count = args.ret_ros2_subscriber_num;
-  // If an R2A bridge exists, exclude the ROS 2 subscriber created by the bridge
-  if (args.ret_r2a_bridge_exist && ros2_count > 0) {
-    ros2_count--;
-  }
+uint32_t get_subscription_count_core(const std::string & topic_name)
+{
+  return query_subscription_count(topic_name, false, 0);
+}
 
-  return inter_count + args.ret_same_process_subscriber_num + ros2_count;
+uint32_t get_subscription_count_core(
+  const std::string & topic_name, const topic_local_id_t publisher_id)
+{
+  return query_subscription_count(topic_name, true, publisher_id);
 }
 
 uint32_t get_same_process_subscription_count_core(const std::string & topic_name)
@@ -142,13 +151,6 @@ void PublisherBase::init_base(
   NodeT * node, const std::string & topic_name, const std::string & type_name,
   const rclcpp::QoS & qos, const PublisherOptions & options, const PublisherRole role)
 {
-  if (options.do_always_ros2_publish) {
-    RCLCPP_ERROR(
-      logger,
-      "The 'do_always_ros2_publish' option is deprecated. "
-      "Use the AGNOCAST_BRIDGE_MODE environment variable instead.");
-  }
-
   topic_name_ = node->get_node_topics_interface()->resolve_topic_name(topic_name);
 
   auto node_parameters = node->get_node_parameters_interface();
@@ -167,12 +169,11 @@ void PublisherBase::init_base(
 
   if (role == PublisherRole::Default) {
     if (!type_name.empty()) {
-      register_pubsub_bridge_by_type_name(
-        topic_name_, id_, type_name, BridgeDirection::AGNOCAST_TO_ROS2);
+      notify_bridge_of_pubsub();
     } else {
       RCLCPP_ERROR(
         logger,
-        "A2R bridge registration is skipped because the type_name is empty (topic: '%s'). "
+        "The A2R bridge does not use this publisher, as its type name is empty (topic: '%s'). "
         "Please make sure to specify the valid message type in normal use case.",
         topic_name_.c_str());
     }
@@ -260,8 +261,17 @@ TypeErasedPublisher::TypeErasedPublisher(
 ipc_shared_ptr<void> TypeErasedPublisher::borrow_loaned_message(size_t size)
 {
   increment_borrowed_publisher_num();
-  void * ptr = ::operator new(size);
-  return ipc_shared_ptr<void>(ptr, topic_name_, id_);
+  // A failed allocation must not leave the calling thread in shared-memory mode.
+  // The loan's control block can also throw after storage has been allocated.
+  void * ptr = nullptr;
+  try {
+    ptr = ::operator new(size);
+    return ipc_shared_ptr<void>(ptr, topic_name_, id_);
+  } catch (...) {
+    decrement_borrowed_publisher_num();
+    ::operator delete(ptr);
+    throw;
+  }
 }
 
 void GenericPublisher::load_type_support(const std::string & topic_type)
@@ -270,9 +280,9 @@ void GenericPublisher::load_type_support(const std::string & topic_type)
   // fail to load or an invalid message type name is provided. These
   // exceptions are not handled here, causing the constructor to exit
   // immediately.
-  ts_lib_ = rclcpp::get_typesupport_library(topic_type, "rosidl_typesupport_cpp");
+  ts_lib_ = get_typesupport_library_cached(topic_type, "rosidl_typesupport_cpp");
   ts_lib_introspection_ =
-    rclcpp::get_typesupport_library(topic_type, "rosidl_typesupport_introspection_cpp");
+    get_typesupport_library_cached(topic_type, "rosidl_typesupport_introspection_cpp");
 #if RCLCPP_VERSION_MAJOR >= 28
   type_support_handle_ =
     rclcpp::get_message_typesupport_handle(topic_type, "rosidl_typesupport_cpp", *ts_lib_);
