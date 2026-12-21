@@ -511,7 +511,9 @@ static void mark_process_exited(struct agnocast_ns * ns, struct process_info * p
 // The first exited entry of this namespace, or -1. Exited entries outlive the namespace's state, so
 // this does not need it. Without the state, the walk can race an exit cleanup in a state recreated
 // meanwhile, hence READ_ONCE(); an entry missed that way is found on the daemon's next poll.
-// An entry of a dead PID namespace is returned without *ret_local_pid, only to be removed.
+// An entry of another PID namespace is returned without *ret_local_pid, only to be removed: as PID
+// and IPC namespaces are shared together, it is a dead container's whose ipc_namespace address was
+// reused.
 pid_t agnocast_find_exited_process(
   const struct ipc_namespace * ipc_ns, const struct pid_namespace * pid_ns, pid_t * ret_local_pid)
 {
@@ -527,8 +529,6 @@ pid_t agnocast_find_exited_process(
 
     if (proc_info->pid_ns == pid_ns) {
       *ret_local_pid = proc_info->local_pid;
-    } else if (!pid_ns_is_dead(proc_info->pid_ns)) {
-      continue;
     }
     global_pid = proc_info->global_pid;
     break;

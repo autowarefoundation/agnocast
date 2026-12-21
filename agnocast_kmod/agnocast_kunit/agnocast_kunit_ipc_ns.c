@@ -60,8 +60,6 @@ void agnocast_kunit_ns_alloc_reset(void)
 // Other containers' PID namespaces. Only the init's liveness (PIDNS_ADDING) is read from them.
 static struct pid_namespace dead_pid_ns;
 static struct pid_namespace live_pid_ns = {.pid_allocated = PIDNS_ADDING};
-// Its init exits only after the process's exit cleanup.
-static struct pid_namespace dying_pid_ns = {.pid_allocated = PIDNS_ADDING};
 static struct pid_namespace * caller_pid_ns;
 
 // The KUnit build's agnocast_current_pid_ns().
@@ -73,7 +71,6 @@ struct pid_namespace * agnocast_current_pid_ns(void)
 void agnocast_kunit_pid_ns_reset(void)
 {
   caller_pid_ns = NULL;
-  dying_pid_ns.pid_allocated = PIDNS_ADDING;
 }
 
 // NULL runs in the test's own PID namespace again.
@@ -927,13 +924,12 @@ void test_case_ipc_ns_daemon_drain_of_unknown_pid_is_noop(struct kunit * test)
 }
 
 // A killed container's exited process must not hand its local pid to a later container.
-void test_case_ipc_ns_exited_entry_of_dead_pid_ns_is_removed_without_pid(struct kunit * test)
+void test_case_ipc_ns_exited_entry_of_other_pid_ns_is_removed_without_pid(struct kunit * test)
 {
-  // Arrange
-  run_in_pid_ns(&dying_pid_ns);
+  // Arrange: its init has not exited yet when the namespace's state is retired.
+  run_in_pid_ns(&live_pid_ns);
   setup_publisher_in(test, &other_ipc_ns, OTHER_PID);
   agnocast_process_exit_cleanup(OTHER_PID);
-  dying_pid_ns.pid_allocated = 0;
   run_in_pid_ns(NULL);
 
   // Act
@@ -946,25 +942,6 @@ void test_case_ipc_ns_exited_entry_of_dead_pid_ns_is_removed_without_pid(struct 
   KUNIT_EXPECT_EQ(test, global_pid, OTHER_PID);
   KUNIT_EXPECT_EQ(test, get_exit_process_args.ret_pid, -1);
   KUNIT_EXPECT_FALSE(test, is_agnocast_pid(OTHER_PID));
-}
-
-// Left for that PID namespace's own unlink daemon.
-void test_case_ipc_ns_exited_entry_of_live_other_pid_ns_is_left(struct kunit * test)
-{
-  // Arrange
-  run_in_pid_ns(&live_pid_ns);
-  setup_publisher_in(test, &other_ipc_ns, OTHER_PID);
-  agnocast_process_exit_cleanup(OTHER_PID);
-  run_in_pid_ns(NULL);
-
-  // Act
-  struct ioctl_get_exit_process_args get_exit_process_args = {};
-  const pid_t global_pid = agnocast_ioctl_get_exit_process(&other_ipc_ns, &get_exit_process_args);
-
-  // Assert
-  KUNIT_EXPECT_EQ(test, global_pid, -1);
-  KUNIT_EXPECT_EQ(test, get_exit_process_args.ret_pid, -1);
-  KUNIT_EXPECT_TRUE(test, agnocast_is_proc_exited(OTHER_PID));
 }
 
 // Entries of the caller's own PID namespace are drained with their local pids.
