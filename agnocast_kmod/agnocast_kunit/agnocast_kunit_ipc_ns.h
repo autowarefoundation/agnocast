@@ -43,6 +43,7 @@
     KUNIT_CASE(test_case_ipc_ns_colliding_bridge_names_are_separate),                 \
     KUNIT_CASE(test_case_ipc_ns_daemon_drain_of_unknown_pid_is_noop),                 \
     KUNIT_CASE(test_case_ipc_ns_exited_entry_of_other_pid_ns_is_removed_without_pid), \
+    KUNIT_CASE(test_case_ipc_ns_exited_entry_of_other_pid_ns_does_not_hide_own),      \
     KUNIT_CASE(test_case_ipc_ns_exited_entry_of_own_pid_ns_gets_pid),                 \
     KUNIT_CASE(test_case_ipc_ns_exited_entry_of_dead_pid_ns_removed_at_retirement)
 
@@ -89,5 +90,6 @@ void test_case_ipc_ns_colliding_topic_names_are_separate(struct kunit * test);
 void test_case_ipc_ns_colliding_bridge_names_are_separate(struct kunit * test);
 void test_case_ipc_ns_daemon_drain_of_unknown_pid_is_noop(struct kunit * test);
 void test_case_ipc_ns_exited_entry_of_other_pid_ns_is_removed_without_pid(struct kunit * test);
+void test_case_ipc_ns_exited_entry_of_other_pid_ns_does_not_hide_own(struct kunit * test);
 void test_case_ipc_ns_exited_entry_of_own_pid_ns_gets_pid(struct kunit * test);
 void test_case_ipc_ns_exited_entry_of_dead_pid_ns_removed_at_retirement(struct kunit * test);

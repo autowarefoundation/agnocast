@@ -935,12 +935,36 @@ void test_case_ipc_ns_exited_entry_of_other_pid_ns_is_removed_without_pid(struct
   // Act
   struct ioctl_get_exit_process_args get_exit_process_args = {};
   const pid_t global_pid = agnocast_ioctl_get_exit_process(&other_ipc_ns, &get_exit_process_args);
-  bool daemon_should_exit = false;
-  agnocast_commit_exit_process(&other_ipc_ns, global_pid, -1, &daemon_should_exit);
 
   // Assert
-  KUNIT_EXPECT_EQ(test, global_pid, OTHER_PID);
+  KUNIT_EXPECT_EQ(test, global_pid, -1);
   KUNIT_EXPECT_EQ(test, get_exit_process_args.ret_pid, -1);
+  KUNIT_EXPECT_FALSE(test, is_agnocast_pid(OTHER_PID));
+}
+
+// The daemon's drain loop stops at the first poll without a pid.
+void test_case_ipc_ns_exited_entry_of_other_pid_ns_does_not_hide_own(struct kunit * test)
+{
+  // Arrange
+  run_in_pid_ns(&live_pid_ns);
+  setup_publisher_in(test, &other_ipc_ns, OTHER_PID);
+  agnocast_process_exit_cleanup(OTHER_PID);
+  run_in_pid_ns(NULL);
+  setup_publisher_in(test, &other_ipc_ns, PID);
+  agnocast_process_exit_cleanup(PID);
+
+  // Act
+  struct ioctl_get_exit_process_args first_args = {};
+  const pid_t first = agnocast_ioctl_get_exit_process(&other_ipc_ns, &first_args);
+  bool daemon_should_exit = false;
+  agnocast_commit_exit_process(&other_ipc_ns, first, -1, &daemon_should_exit);
+  struct ioctl_get_exit_process_args second_args = {};
+  const pid_t second = agnocast_ioctl_get_exit_process(&other_ipc_ns, &second_args);
+
+  // Assert
+  KUNIT_EXPECT_EQ(test, first, PID);
+  KUNIT_EXPECT_EQ(test, first_args.ret_pid, PID);
+  KUNIT_EXPECT_EQ(test, second, -1);
   KUNIT_EXPECT_FALSE(test, is_agnocast_pid(OTHER_PID));
 }
 
