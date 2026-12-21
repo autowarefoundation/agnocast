@@ -14,6 +14,13 @@
     KUNIT_CASE(test_case_bridge_route_resume_wakes_a_transient_local_subscriber),    \
     KUNIT_CASE(test_case_bridge_route_resume_takes_what_came_while_paused),          \
     KUNIT_CASE(test_case_bridge_route_resume_skips_a_held_entry),                    \
+    KUNIT_CASE(test_case_bridge_qos_only_from_the_endpoint_owner),                   \
+    KUNIT_CASE(test_case_bridge_qos_rejects_a_non_bridge_endpoint),                  \
+    KUNIT_CASE(test_case_bridge_qos_rejects_a_depth_over_the_cap),                   \
+    KUNIT_CASE(test_case_bridge_qos_rejects_zero_depth),                             \
+    KUNIT_CASE(test_case_bridge_qos_keeps_a_subscriber_durability),                  \
+    KUNIT_CASE(test_case_bridge_qos_deeper_subscriber_takes_more_of_the_latest),     \
+    KUNIT_CASE(test_case_bridge_subscriber_skips_a_removed_publisher),               \
     KUNIT_CASE(test_case_bridge_route_publisher_counts_its_groups_ros2_subscribers), \
     KUNIT_CASE(test_case_bridge_route_subscriber_counts_its_groups_ros2_publishers), \
     KUNIT_CASE(test_case_bridge_route_subscriber_leaves_out_an_exited_bridges_ros2_publishers)
@@ -29,6 +36,13 @@ void test_case_bridge_route_resume_transient_local_hands_the_latest(struct kunit
 void test_case_bridge_route_resume_wakes_a_transient_local_subscriber(struct kunit * test);
 void test_case_bridge_route_resume_takes_what_came_while_paused(struct kunit * test);
 void test_case_bridge_route_resume_skips_a_held_entry(struct kunit * test);
+void test_case_bridge_qos_only_from_the_endpoint_owner(struct kunit * test);
+void test_case_bridge_qos_rejects_a_non_bridge_endpoint(struct kunit * test);
+void test_case_bridge_qos_rejects_a_depth_over_the_cap(struct kunit * test);
+void test_case_bridge_qos_rejects_zero_depth(struct kunit * test);
+void test_case_bridge_qos_keeps_a_subscriber_durability(struct kunit * test);
+void test_case_bridge_qos_deeper_subscriber_takes_more_of_the_latest(struct kunit * test);
+void test_case_bridge_subscriber_skips_a_removed_publisher(struct kunit * test);
 void test_case_bridge_route_publisher_counts_its_groups_ros2_subscribers(struct kunit * test);
 void test_case_bridge_route_subscriber_counts_its_groups_ros2_publishers(struct kunit * test);
 void test_case_bridge_route_subscriber_leaves_out_an_exited_bridges_ros2_publishers(

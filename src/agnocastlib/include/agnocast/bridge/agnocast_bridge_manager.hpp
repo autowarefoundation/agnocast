@@ -79,18 +79,50 @@ private:
     uint32_t ros2_peer_num = 0;
   };
 
+  // A transient-local group's ROS 2 writers, one for each of its Agnocast publishers, by publisher.
+  // A ROS 2 subscriber that comes later gets the history of each publisher, as it would in ROS 2,
+  // and not only the group's depth of messages of them all.
+  struct PublisherWriterTable
+  {
+    struct Entry
+    {
+      std::shared_ptr<rclcpp::GenericPublisher> writer;
+      // So that the sync does not drop a writer the receiver made after the endpoint list it
+      // compares with.
+      std::chrono::steady_clock::time_point made_at;
+    };
+    // Taken by the receiver's thread as well.
+    std::mutex mtx;
+    std::map<topic_local_id_t, Entry> entries;
+    // The failures of the receiver to make a writer for a publisher not synced yet, so that it
+    // waits between tries as the sync does.
+    RetryState relay_retry;
+  };
+
   // The A2R parts of a group, made once the topic has Agnocast publishers of the application of the
   // group's QoS. The ROS 2 writer, of the group's QoS, is made at once, so that ROS 2 subscribers
-  // find the topic; the receiver, which takes the messages of the group's publishers only, while
-  // a ROS 2 subscriber outside the bridge matches the writer's QoS.
+  // find the topic (for a transient-local group, one writer per Agnocast publisher). The receiver,
+  // which takes the messages of the group's publishers only, is made when a ROS 2 subscriber
+  // outside the bridge first matches the writer's QoS, and is paused in the kernel module while
+  // none does (a transient-local receiver, once made, keeps running).
   struct A2RPart
   {
     std::string message_type;
     uint64_t topic_generation = 0;
     std::shared_ptr<rclcpp::GenericPublisher> writer;
+    std::shared_ptr<PublisherWriterTable> pub_writers;
+    RetryState pub_writer_retry;
     std::shared_ptr<agnocast::GenericSubscription> receiver;
     rclcpp::CallbackGroup::SharedPtr receiver_group;
     RetryState receiver_retry;
+    bool receiver_paused = false;
+    // The number of the group's Agnocast publishers, counted by sync_pubsub_bridges(); only for a
+    // transient-local group.
+    size_t publisher_num = 0;
+    // The receiver's depth in the kernel module: the group's, raised to the deepest ROS 2
+    // subscriber's that matches the writer's QoS, and for a transient-local group to the group's
+    // times its publisher count.
+    uint32_t receiver_depth = 0;
     // The ROS 2 subscribers outside the bridge that match the writer's QoS, as last given to the
     // kernel module with the receiver's route: the group's publishers count them.
     uint32_t ros2_peer_num = 0;
@@ -202,10 +234,17 @@ private:
   // Returns whether the parts were made.
   bool create_pubsub_parts(
     const PartKey & key, const std::string & message_type, uint64_t topic_generation);
-  // Makes or drops the A2R receivers of the topic, and writes the topic's ROS 2 publishers and
-  // subscribers outside the bridge to the kernel module. Throws if they cannot be written.
+  // Makes or drops the A2R receivers of the topic, raises the depths of its bridge endpoints to
+  // follow the ROS 2 endpoints outside the bridge, and writes their numbers to the kernel module.
+  // Throws if a depth cannot be raised or the numbers cannot be written.
   void sync_ros2_side(const std::string & topic_name);
-  void start_a2r_receiver(const PartKey & key, A2RPart & part, uint32_t ros2_peer_num);
+  // Makes a writer for each of the group's publishers that has none, and drops those of the
+  // publishers that are gone. `listed_at` is when the endpoints were listed.
+  void sync_pub_writers(
+    const PartKey & key, A2RPart & part, const std::set<topic_local_id_t> & publisher_ids,
+    std::chrono::steady_clock::time_point listed_at);
+  void start_a2r_receiver(
+    const PartKey & key, A2RPart & part, uint32_t depth, uint32_t ros2_peer_num);
   void stop_group(const rclcpp::CallbackGroup::SharedPtr & group);
   void check_and_update_service_bridges();
   void check_and_request_shutdown();

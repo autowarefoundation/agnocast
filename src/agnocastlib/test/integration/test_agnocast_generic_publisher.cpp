@@ -117,6 +117,10 @@ TEST_F(GenericPublisherTest, round_trip_to_typed_subscription)
   });
 
   ASSERT_TRUE(delivered) << "Timed out waiting for typed subscription callback";
+  // The executor holds the message until the callback returns, so stop the spin thread before
+  // `sub` is destroyed.
+  executor_->cancel();
+  spin_thread_.join();
   {
     std::lock_guard<std::mutex> lock(mtx);
     EXPECT_EQ(received->data, expected_data);
@@ -162,6 +166,10 @@ TEST_F(GenericPublisherTest, round_trip_to_generic_subscription)
   });
 
   ASSERT_TRUE(delivered) << "Timed out waiting for GenericSubscription callback";
+  // The executor holds the message until the callback returns, so stop the spin thread before
+  // `sub` is destroyed.
+  executor_->cancel();
+  spin_thread_.join();
 
   rclcpp::Serialization<StringMsg> deser;
   StringMsg decoded;
@@ -275,6 +283,10 @@ TEST_F(AgnocastNodeGenericPublisherTest, round_trip_serialization)
   });
 
   ASSERT_TRUE(delivered) << "Timed out waiting for GenericSubscription callback";
+  // The executor holds the message until the callback returns, so stop the spin thread before
+  // `sub` is destroyed.
+  executor_->cancel();
+  spin_thread_.join();
 
   rclcpp::Serialization<StringMsg> deser;
   StringMsg decoded;

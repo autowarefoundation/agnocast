@@ -277,7 +277,9 @@ private:
       auto it = seqno2_response_call_info_.find(response->ResponseMeta::seqno);
       if (it == seqno2_response_call_info_.end()) {
         lock.unlock();
-        RCLCPP_ERROR(get_logger(), "Agnocast internal implementation error: bad entry id");
+        // Another server of the name answered first: as rclcpp does, the extra response is dropped
+        // quietly.
+        RCLCPP_DEBUG(get_logger(), "Received a response with no waiting request; ignoring it");
         // No RESPONSE_RECEIVED either: the event follows the pairing, not the arrival.
         return;
       }
@@ -525,7 +527,9 @@ private:
       auto it = seqno2_response_call_info_.find(response_seqno);
       if (it == seqno2_response_call_info_.end()) {
         lock.unlock();
-        RCLCPP_ERROR(get_logger(), "Agnocast internal implementation error: bad entry id");
+        // Another server of the name answered first: as rclcpp does, the extra response is dropped
+        // quietly.
+        RCLCPP_DEBUG(get_logger(), "Received a response with no waiting request; ignoring it");
         return;
       }
       ResponseCallInfo info = std::move(it->second);
