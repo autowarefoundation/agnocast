@@ -184,6 +184,8 @@ private:
     rclcpp::CallbackGroup::SharedPtr client_group;
     // The group of a deeper client not taken yet.
     rclcpp::CallbackGroup::SharedPtr next_client_group;
+    // The groups of the clients in `client_slot->retiring`, in the same order.
+    std::vector<rclcpp::CallbackGroup::SharedPtr> retiring_client_groups;
     uint32_t client_depth = 0;
     RetryState client_retry;
     std::shared_ptr<void> server;  // Holds `client_slot`.
@@ -319,6 +321,8 @@ private:
   void sync_a2r_client_depth(
     const std::string & service_name, A2RService & part, const RequestTopicView & view);
   void drop_a2r_server(A2RService & part);
+  void take_next_client_group(A2RService & part);
+  void release_answered_retiring_clients(A2RService & part);
   std::map<std::string, A2RService>::iterator drop_a2r_service(
     std::map<std::string, A2RService>::iterator it);
 

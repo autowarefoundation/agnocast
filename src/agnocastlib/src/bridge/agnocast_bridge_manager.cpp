@@ -1771,6 +1771,15 @@ void BridgeManager::sync_a2r_services()
       if (part.server_drop_requests) {
         part.server_drop_requests->store(true);
       }
+      {
+        // The retiring clients do not send any more, so their requests are dropped here; they are
+        // released at the next sync.
+        std::lock_guard<std::mutex> lock(part.client_slot->mtx);
+        for (const auto & retiring_client : part.client_slot->retiring) {
+          std::static_pointer_cast<vendor_rclcpp::GenericClient>(retiring_client)
+            ->prune_pending_requests();
+        }
+      }
       if (part.server_request_id < 0) {
         part.server_request_id = view.bridge_server_id;  // Not found when it was made.
       }
@@ -1827,6 +1836,10 @@ void BridgeManager::drop_a2r_server(A2RService & part)
           std::static_pointer_cast<vendor_rclcpp::GenericClient>(client)->prune_pending_requests();
       }
     }
+    for (const auto & client : part.client_slot->retiring) {
+      pruned +=
+        std::static_pointer_cast<vendor_rclcpp::GenericClient>(client)->prune_pending_requests();
+    }
     if (pruned > 0) {
       RCLCPP_INFO(logger_, "Dropped %zu requests waiting for a response", pruned);
     }
@@ -1840,11 +1853,10 @@ void BridgeManager::drop_a2r_server(A2RService & part)
   }
   // The group of the deeper client, taken just now or by the service before, is the one in use.
   if (part.next_client_group && next_taken) {
-    stop_group(part.client_group);
-    part.client_group = std::move(part.next_client_group);
-    part.next_client_group.reset();
+    take_next_client_group(part);
   }
   retired.reset();
+  release_answered_retiring_clients(part);  // All of them, pruned above.
   part.server.reset();
   part.server_drop_requests.reset();
   part.server_request_id = -1;
@@ -1858,6 +1870,53 @@ std::map<std::string, BridgeManager::A2RService>::iterator BridgeManager::drop_a
   stop_group(it->second.client_group);
   stop_group(it->second.next_client_group);
   return a2r_services_.erase(it);
+}
+
+// The deeper client was taken. The one it replaced was released, or kept as retiring while requests
+// sent through it waited for a response (see A2RClientSlot): its group then runs on, for their
+// responses, until release_answered_retiring_clients().
+void BridgeManager::take_next_client_group(A2RService & part)
+{
+  bool kept = false;
+  {
+    std::lock_guard<std::mutex> lock(part.client_slot->mtx);
+    kept = part.client_slot->retiring.size() > part.retiring_client_groups.size();
+  }
+  if (kept) {
+    part.retiring_client_groups.push_back(std::move(part.client_group));
+  } else {
+    stop_group(part.client_group);
+  }
+  part.client_group = std::move(part.next_client_group);
+  part.next_client_group.reset();
+}
+
+// Releases the retiring clients with no request waiting for a response any more, and stops their
+// groups. Only those whose groups are known: one taken over since the last sync is at the end, and
+// its group is known once take_next_client_group() has been called.
+void BridgeManager::release_answered_retiring_clients(A2RService & part)
+{
+  std::vector<std::shared_ptr<void>> released;  // Released after their groups are stopped.
+  std::vector<rclcpp::CallbackGroup::SharedPtr> groups;
+  {
+    std::lock_guard<std::mutex> lock(part.client_slot->mtx);
+    auto & retiring = part.client_slot->retiring;
+    for (size_t i = part.retiring_client_groups.size(); i-- > 0;) {
+      const auto index = static_cast<std::ptrdiff_t>(i);
+      if (
+        std::static_pointer_cast<vendor_rclcpp::GenericClient>(retiring[i])
+          ->pending_request_count() == 0) {
+        released.push_back(std::move(retiring[i]));
+        retiring.erase(retiring.begin() + index);
+        groups.push_back(std::move(part.retiring_client_groups[i]));
+        part.retiring_client_groups.erase(part.retiring_client_groups.begin() + index);
+      }
+    }
+  }
+  for (const auto & group : groups) {
+    stop_group(group);
+  }
+  released.clear();
 }
 
 // The ROS 2 client carries the requests of all the Agnocast clients, so it is made again deeper
@@ -1879,12 +1938,11 @@ void BridgeManager::sync_a2r_client_depth(
       taken = !part.client_slot->next;
     }
     if (taken) {
-      stop_group(part.client_group);
-      part.client_group = std::move(part.next_client_group);
-      part.next_client_group.reset();
+      take_next_client_group(part);
     }
     retired.reset();
   }
+  release_answered_retiring_clients(part);
   if (view.client_depth_sum <= part.client_depth || !retry_due(part.client_retry)) {
     return;
   }
@@ -1912,8 +1970,7 @@ void BridgeManager::sync_a2r_client_depth(
       part.client_slot->next = std::move(deeper);
     }
     if (next_taken) {
-      stop_group(part.client_group);  // The client it replaced.
-      part.client_group = std::move(part.next_client_group);
+      take_next_client_group(part);
     } else {
       stop_group(part.next_client_group);  // A deeper one not taken yet, if any.
     }

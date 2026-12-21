@@ -354,21 +354,21 @@ std::shared_ptr<void> BridgeLoader::create_a2r_service_agnocast_server(
   const std::shared_ptr<std::atomic<bool>> & drop_requests)
 {
   // Called on the service's thread before each use: takes a deeper client the manager put in, once
-  // it is matched with the ROS 2 service and the current one has no request waiting for a response.
-  // Requests are sent only from this thread, so none is added between the check and the swap.
+  // it is matched with the ROS 2 service. The current one is kept as retiring while requests sent
+  // through it wait for a response; the manager releases it once they are answered or dropped.
   auto client_of = [client_slot]() {
     std::shared_ptr<void> retired;  // Released after the lock.
     std::lock_guard<std::mutex> lock(client_slot->mtx);
-    if (client_slot->next) {
+    if (client_slot->next && a2r_client_is_ready(client_slot->next)) {
       auto current =
         std::static_pointer_cast<agnocast::vendor_rclcpp::GenericClient>(client_slot->current);
-      if (
-        (!current || current->pending_request_count() == 0) &&
-        a2r_client_is_ready(client_slot->next)) {
+      if (current && current->pending_request_count() > 0) {
+        client_slot->retiring.push_back(std::move(client_slot->current));
+      } else {
         retired = std::move(client_slot->current);
-        client_slot->current = std::move(client_slot->next);
-        client_slot->next.reset();
       }
+      client_slot->current = std::move(client_slot->next);
+      client_slot->next.reset();
     }
     return std::static_pointer_cast<agnocast::vendor_rclcpp::GenericClient>(client_slot->current);
   };
