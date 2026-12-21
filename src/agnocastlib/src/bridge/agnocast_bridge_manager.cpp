@@ -793,6 +793,10 @@ void BridgeManager::sync_pubsub_bridges()
         const auto it = a2r_parts_.find(key);
         if (it != a2r_parts_.end()) {
           if (it->second.topic_generation == generation) {
+            if (
+              it->second.qos.ros2 && deepen_static_a2r_group(it->second, static_peers.at(false))) {
+              new_topics.insert(topic.name);
+            }
             continue;
           }
           stop_group(it->second.receiver_group);
@@ -1551,6 +1555,23 @@ void BridgeManager::deepen_static_r2a_sender(
   }
   part.qos.agnocast.qos_depth = depth;
   part.sender_depth_retry = RetryState{};
+}
+
+// A static-QoS A2R group takes all the topic's Agnocast publishers with one receiver, never
+// shallower than the deepest of them then (see static_part_qos()). Without the config, a deeper
+// publisher that comes later gets a new group of its own depth; here the group is deepened instead,
+// and the ROS 2 sync of the topic raises the receiver to it (see sync_ros2_side()), so that the
+// receiver takes as many messages between two wake-ups as that publisher keeps. A receiver not
+// started yet is made at that depth. It is never made shallower: the publishers it was made for
+// may still be there. The ROS 2 writer keeps the depth it was made with, as DDS cannot change it.
+bool BridgeManager::deepen_static_a2r_group(A2RPart & part, const StaticGroupPeers & peers)
+{
+  const uint32_t depth = bridge_depth(peers.depth_max);
+  if (depth <= part.qos.agnocast.qos_depth) {
+    return false;
+  }
+  part.qos.agnocast.qos_depth = depth;
+  return true;
 }
 
 void BridgeManager::deepen_r2a_client(

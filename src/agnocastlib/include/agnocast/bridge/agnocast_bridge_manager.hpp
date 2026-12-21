@@ -316,6 +316,9 @@ private:
   // Raises a static-QoS R2A group's sender to the deepest of the group's Agnocast subscribers.
   void deepen_static_r2a_sender(
     const PartKey & key, R2APart & part, const StaticGroupPeers & peers);
+  // Raises a static-QoS A2R group's depth to the deepest of the group's Agnocast publishers.
+  // Returns whether it was raised: the ROS 2 sync of the topic then raises the receiver.
+  static bool deepen_static_a2r_group(A2RPart & part, const StaticGroupPeers & peers);
   void deepen_r2a_client(
     const std::string & service_name, R2AService & part, const RequestTopicView & view);
   void show_service(const BridgeMsgServicePayload & payload);
