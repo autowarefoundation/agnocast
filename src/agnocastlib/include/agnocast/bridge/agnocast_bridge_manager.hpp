@@ -156,8 +156,9 @@ private:
     // The node that shows the agnocast::Node's name in the ROS 2 graph, if the service is one's.
     std::shared_ptr<rcl_node_t> shadow_node;
     std::pair<std::string, std::string> shadow_node_identity;
-    // The depth of the bridge's Agnocast client in the kernel module: the strongest Agnocast
-    // service's when made, raised when a deeper one comes.
+    // The depth of the bridge's Agnocast client in the kernel module, of both its request publisher
+    // and its response subscriber: the strongest Agnocast service's when made, raised when a deeper
+    // one comes.
     uint32_t client_depth = 0;
     RetryState client_depth_retry;
   };
@@ -177,11 +178,11 @@ private:
   {
     std::string type;
     // The ROS 2 client (vendor_rclcpp::GenericClient), deep enough for all the Agnocast clients'
-    // requests: made again deeper when their depths add up to more, and taken by the Agnocast
-    // service once the old one has no request waiting (see A2RClientSlot).
+    // requests: made again deeper when their depths add up to more, and taken once matched with
+    // the ROS 2 service (see A2RClientSlot).
     std::shared_ptr<A2RClientSlot> client_slot;
     rclcpp::CallbackGroup::SharedPtr client_group;
-    // The group of a deeper client not taken by the Agnocast service yet.
+    // The group of a deeper client not taken yet.
     rclcpp::CallbackGroup::SharedPtr next_client_group;
     uint32_t client_depth = 0;
     RetryState client_retry;
