@@ -4,12 +4,6 @@
 #include "agnocast/bridge/agnocast_bridge_utils.hpp"
 #include "rclcpp/rclcpp.hpp"
 
-struct PubsubBridgeResult
-{
-  std::shared_ptr<void> entity_handle;
-  rclcpp::CallbackGroup::SharedPtr callback_group;
-};
-
 struct ServiceBridgeEntity
 {
   std::shared_ptr<void> entity_handle;
