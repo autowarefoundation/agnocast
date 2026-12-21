@@ -59,10 +59,17 @@ struct CallbackInfo
   TypeErasedCallback callback;
   MessageCreator message_creator;
   bool need_epoll_update = true;
+  // Set by rearm_callback_group(): receive once when registered with an epoll again.
+  bool need_initial_receive = false;
 };
 
 std::vector<std::string> get_agnocast_topics_by_group(
   const rclcpp::CallbackGroup::SharedPtr & group);
+
+// For a group whose executor was stopped and that is about to be added again: the next executor
+// registers the group's subscriptions with its epoll and tries one receive for each, since a wakeup
+// the stopped executor consumed is not delivered again.
+void rearm_callback_group(const rclcpp::CallbackGroup::SharedPtr & group);
 
 // Lock ordering: when acquiring both id2_callback_info_mtx and id2_timer_info_mtx,
 // always lock id2_callback_info_mtx first to avoid deadlocks.
