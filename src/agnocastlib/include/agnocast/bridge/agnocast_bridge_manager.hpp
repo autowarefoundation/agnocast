@@ -315,6 +315,7 @@ private:
   // Adds the Agnocast service of each A2R service once a ROS 2 service of the name exists and
   // pauses it while none does, and drops the whole bridge once the Agnocast clients are gone or an
   // Agnocast service took the name.
+  void learn_services_from_kmod();
   void sync_a2r_services();
   void sync_a2r_client_depth(
     const std::string & service_name, A2RService & part, const RequestTopicView & view);

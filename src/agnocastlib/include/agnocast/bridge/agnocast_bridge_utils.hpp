@@ -112,6 +112,19 @@ void register_service_bridge(
   const std::string & service_type, const std::string & service_name, BridgeDirection direction,
   const std::optional<std::pair<std::string, std::string>> & shadow_node_identity);
 
+// The registration of an Agnocast service or client with the bridge, as kept in the kernel module
+// for the type of its request topic: the service type, then for a service with a shadow node its
+// namespace and name, each after a space (no type or ROS name holds one). Empty when it does not
+// fit a type name. Set only where the registration is sent: by a Default role, with the bridge
+// mode On.
+std::string encode_service_registration(
+  const std::string & service_type,
+  const std::optional<std::pair<std::string, std::string>> & shadow_node_identity);
+// The reverse of encode_service_registration(); false if `text` is not one.
+bool decode_service_registration(
+  const std::string & text, std::string & service_type,
+  std::optional<std::pair<std::string, std::string>> & shadow_node_identity);
+
 /// @brief A builder class for creating bridge registration messages.
 ///
 /// It detects errors such as string truncation when copying string fields, and

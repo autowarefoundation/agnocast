@@ -263,6 +263,10 @@ private:
     const rclcpp::QoS qos = rclcpp::QoS(qos_arg).durability_volatile();
 
     agnocast::PublisherOptions pub_options;
+    if (role == ClientRole::Default && get_bridge_mode() == BridgeMode::On) {
+      pub_options.service_registration =
+        encode_service_registration(rosidl_generator_traits::name<ServiceT>(), std::nullopt);
+    }
     publisher_ = std::make_shared<ServiceRequestPublisher>(
       node, create_service_request_topic_name(service_name_), qos, pub_options,
       to_publisher_role(role));
@@ -509,6 +513,9 @@ private:
     const rclcpp::QoS qos = rclcpp::QoS(qos_arg).durability_volatile();
 
     agnocast::PublisherOptions pub_options;
+    if (role == ClientRole::Default && get_bridge_mode() == BridgeMode::On) {
+      pub_options.service_registration = encode_service_registration(service_type, std::nullopt);
+    }
     std::string req_topic_name = create_service_request_topic_name(service_name_);
     publisher_ = std::make_shared<TypeErasedPublisher>(
       node, req_topic_name, "", qos, pub_options, to_publisher_role(role));
