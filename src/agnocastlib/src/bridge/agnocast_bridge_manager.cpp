@@ -1765,20 +1765,12 @@ void BridgeManager::sync_a2r_services()
     // While the ROS 2 service is gone the Agnocast service is paused, not dropped: a new one would
     // take new topic-local ids, which the kernel module never reuses. A paused bridge subscriber is
     // not counted, so the Agnocast clients see no service meanwhile. The requests waiting for the
-    // gone service, held by the Agnocast service or in the ROS 2 client, get no response, as when
-    // the service was dropped: the Agnocast service drops them on its own thread, where it sends.
+    // gone service, held by the Agnocast service or in the ROS 2 clients (the current one and the
+    // retiring ones), get no response, as when the service was dropped: the Agnocast service drops
+    // them on its own thread, where it sends and takes a deeper client.
     if (!ros2_service && part.server && !part.server_paused) {
       if (part.server_drop_requests) {
         part.server_drop_requests->store(true);
-      }
-      {
-        // The retiring clients do not send any more, so their requests are dropped here; they are
-        // released at the next sync.
-        std::lock_guard<std::mutex> lock(part.client_slot->mtx);
-        for (const auto & retiring_client : part.client_slot->retiring) {
-          std::static_pointer_cast<vendor_rclcpp::GenericClient>(retiring_client)
-            ->prune_pending_requests();
-        }
       }
       if (part.server_request_id < 0) {
         part.server_request_id = view.bridge_server_id;  // Not found when it was made.
@@ -1826,6 +1818,7 @@ void BridgeManager::drop_a2r_server(A2RService & part)
   part.server_group.reset();
   std::shared_ptr<void> retired;  // Released after its group is stopped.
   bool next_taken = true;
+  bool replaced_kept = false;
   if (part.client_slot) {
     // Both: a deeper client not taken yet has none waiting, but it costs nothing to be sure.
     std::lock_guard<std::mutex> lock(part.client_slot->mtx);
@@ -1850,10 +1843,11 @@ void BridgeManager::drop_a2r_server(A2RService & part)
       part.client_slot->current = std::move(part.client_slot->next);
     }
     next_taken = !part.client_slot->next;
+    replaced_kept = replaced_client_kept(part);
   }
   // The group of the deeper client, taken just now or by the service before, is the one in use.
   if (part.next_client_group && next_taken) {
-    take_next_client_group(part);
+    take_next_client_group(part, replaced_kept);
   }
   retired.reset();
   release_answered_retiring_clients(part);  // All of them, pruned above.
@@ -1872,16 +1866,20 @@ std::map<std::string, BridgeManager::A2RService>::iterator BridgeManager::drop_a
   return a2r_services_.erase(it);
 }
 
-// The deeper client was taken. The one it replaced was released, or kept as retiring while requests
-// sent through it waited for a response (see A2RClientSlot): its group then runs on, for their
-// responses, until release_answered_retiring_clients().
-void BridgeManager::take_next_client_group(A2RService & part)
+// Whether the client the deeper one replaced was kept as retiring while requests sent through it
+// waited for a response (see A2RClientSlot): it is then at the end of `retiring`, with no group
+// yet. Called with the slot's lock held, in the same locked section that saw the deeper client
+// taken: once the lock is released, the Agnocast service may take another and keep another.
+bool BridgeManager::replaced_client_kept(const A2RService & part)
 {
-  bool kept = false;
-  {
-    std::lock_guard<std::mutex> lock(part.client_slot->mtx);
-    kept = part.client_slot->retiring.size() > part.retiring_client_groups.size();
-  }
+  return part.client_slot->retiring.size() > part.retiring_client_groups.size();
+}
+
+// The deeper client was taken. The one it replaced was released, or kept as retiring (`kept`, from
+// replaced_client_kept()): its group then runs on, for their responses, until
+// release_answered_retiring_clients().
+void BridgeManager::take_next_client_group(A2RService & part, bool kept)
+{
   if (kept) {
     part.retiring_client_groups.push_back(std::move(part.client_group));
   } else {
@@ -1928,6 +1926,7 @@ void BridgeManager::sync_a2r_client_depth(
 {
   if (part.next_client_group) {
     bool taken = false;
+    bool replaced_kept = false;
     std::shared_ptr<void> retired;  // Released after its group is stopped.
     {
       std::lock_guard<std::mutex> lock(part.client_slot->mtx);
@@ -1936,9 +1935,10 @@ void BridgeManager::sync_a2r_client_depth(
         part.client_slot->current = std::move(part.client_slot->next);
       }
       taken = !part.client_slot->next;
+      replaced_kept = replaced_client_kept(part);
     }
     if (taken) {
-      take_next_client_group(part);
+      take_next_client_group(part, replaced_kept);
     }
     retired.reset();
   }
@@ -1963,14 +1963,16 @@ void BridgeManager::sync_a2r_client_depth(
     // The Agnocast service may have taken the deeper client made before since the check above;
     // its group is then the one in use, not one to stop.
     bool next_taken = false;
+    bool replaced_kept = false;
     {
       std::lock_guard<std::mutex> lock(part.client_slot->mtx);
       next_taken = part.next_client_group && !part.client_slot->next;
+      replaced_kept = replaced_client_kept(part);
       retired = std::move(part.client_slot->next);  // A deeper one not taken yet, if any.
       part.client_slot->next = std::move(deeper);
     }
     if (next_taken) {
-      take_next_client_group(part);
+      take_next_client_group(part, replaced_kept);
     } else {
       stop_group(part.next_client_group);  // A deeper one not taken yet, if any.
     }

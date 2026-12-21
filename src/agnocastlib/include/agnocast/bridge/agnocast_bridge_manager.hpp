@@ -321,7 +321,8 @@ private:
   void sync_a2r_client_depth(
     const std::string & service_name, A2RService & part, const RequestTopicView & view);
   void drop_a2r_server(A2RService & part);
-  void take_next_client_group(A2RService & part);
+  static bool replaced_client_kept(const A2RService & part);
+  void take_next_client_group(A2RService & part, bool kept);
   void release_answered_retiring_clients(A2RService & part);
   std::map<std::string, A2RService>::iterator drop_a2r_service(
     std::map<std::string, A2RService>::iterator it);

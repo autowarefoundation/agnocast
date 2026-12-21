@@ -392,16 +392,29 @@ std::shared_ptr<void> BridgeLoader::create_a2r_service_agnocast_server(
       service_handle->get_service_name());
   };
 
-  // The ROS 2 service went away: the requests held for it, here and in the ROS 2 client, get no
-  // response. Done on the service's thread, before it takes or sends another request, so that none
-  // is sent after the drop and none that came after it is dropped.
-  auto drop_if_asked = [drop_requests, service_name](
-                         const std::shared_ptr<agnocast::vendor_rclcpp::GenericClient> & ros_client,
+  // The ROS 2 service went away: the requests held for it, here and in the ROS 2 clients (the
+  // current one and the retiring ones), get no response. Done on the service's thread, before it
+  // takes a deeper client or sends another request, so that none is sent after the drop, none that
+  // came after it is dropped, and none is left in a client taken over after it.
+  auto drop_if_asked = [drop_requests, service_name, client_slot](
                          const std::shared_ptr<std::deque<ipc_shared_ptr<void>>> & requests) {
     if (drop_requests && drop_requests->exchange(false)) {
       const size_t held = requests->size();
       requests->clear();
-      const size_t waiting = ros_client->prune_pending_requests();
+      size_t waiting = 0;
+      {
+        std::lock_guard<std::mutex> lock(client_slot->mtx);
+        if (client_slot->current) {
+          waiting +=
+            std::static_pointer_cast<agnocast::vendor_rclcpp::GenericClient>(client_slot->current)
+              ->prune_pending_requests();
+        }
+        for (const auto & retiring_client : client_slot->retiring) {
+          waiting +=
+            std::static_pointer_cast<agnocast::vendor_rclcpp::GenericClient>(retiring_client)
+              ->prune_pending_requests();
+        }
+      }
       if (held + waiting > 0) {
         RCLCPP_INFO(
           logger,
@@ -413,13 +426,12 @@ std::shared_ptr<void> BridgeLoader::create_a2r_service_agnocast_server(
   };
 
   auto send_requests =
-    [drop_if_asked](
+    [](
       const std::shared_ptr<agnocast::GenericService> & service_handle,
       const std::shared_ptr<agnocast::vendor_rclcpp::GenericClient> & ros_client,
       const std::function<bool(const ipc_shared_ptr<void> &, const std::shared_ptr<void> &)> &
         res_copier,
       const std::shared_ptr<std::deque<ipc_shared_ptr<void>>> & requests) {
-      drop_if_asked(ros_client, requests);
       if (requests->empty()) {
         return;
       }
@@ -487,8 +499,8 @@ std::shared_ptr<void> BridgeLoader::create_a2r_service_agnocast_server(
     [drop_if_asked, add_request, send_requests, response_copier, client_of, pending_requests](
       const std::shared_ptr<agnocast::GenericService> & service_handle,
       ipc_shared_ptr<void> && agno_req) {
+      drop_if_asked(pending_requests);
       const auto ros_client = client_of();
-      drop_if_asked(ros_client, pending_requests);
       add_request(service_handle, pending_requests, std::move(agno_req));
       send_requests(service_handle, ros_client, response_copier, pending_requests);
     },
@@ -496,7 +508,8 @@ std::shared_ptr<void> BridgeLoader::create_a2r_service_agnocast_server(
 
   auto drain_requests_timer = agnocast::create_timer(
     node, std::make_shared<rclcpp::Clock>(RCL_STEADY_TIME), rclcpp::Duration(kDrainInterval),
-    [send_requests, response_copier, agno_srv, client_of, pending_requests]() {
+    [drop_if_asked, send_requests, response_copier, agno_srv, client_of, pending_requests]() {
+      drop_if_asked(pending_requests);
       send_requests(agno_srv, client_of(), response_copier, pending_requests);
     },
     srv_cb_group);
