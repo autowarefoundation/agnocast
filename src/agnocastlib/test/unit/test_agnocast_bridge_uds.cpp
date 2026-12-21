@@ -18,6 +18,7 @@
 #include <stdexcept>
 #include <string>
 #include <system_error>
+#include <thread>
 
 namespace
 {
@@ -134,6 +135,26 @@ TEST(BridgeUdsListenerTest, DuplicateBindFailsWithAddrInUse)
     EXPECT_EQ(e.code().value(), EADDRINUSE)
       << "expected EADDRINUSE, got " << e.code().value() << " (" << e.what() << ")";
   }
+}
+
+TEST(BridgeUdsListenerTest, BindWaitsForTheAddressToBeFreed)
+{
+  // A manager that is ending frees its address shortly after the next one starts.
+  const std::string addr = make_unique_abstract_addr("handover");
+  const int first = agnocast::create_bridge_uds_listener(addr);
+  ASSERT_NE(first, -1);
+  std::thread closer([first] {
+    std::this_thread::sleep_for(std::chrono::milliseconds(100));
+    close(first);
+  });
+
+  try {
+    ScopedFd second(agnocast::create_bridge_uds_listener(addr));
+    EXPECT_NE(second.get(), -1);
+  } catch (const std::system_error & e) {
+    ADD_FAILURE() << "the listener did not wait for the address to be freed: " << e.what();
+  }
+  closer.join();
 }
 
 // ---- send_bridge_uds_message ----------------------------------------------
