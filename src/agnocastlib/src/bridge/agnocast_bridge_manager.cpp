@@ -1291,8 +1291,8 @@ void BridgeManager::learn_services_from_kmod()
       continue;  // Did not fit the message, as it would not have when registered.
     }
     RCLCPP_INFO(
-      logger_, "Learned of the Agnocast %s of service '%s' (%s) from the kernel module",
-      *from_server ? "service" : "clients", service_name.c_str(), service_type.c_str());
+      logger_, "Learned of the Agnocast %s '%s' (%s) from the kernel module",
+      *from_server ? "service" : "clients of service", service_name.c_str(), service_type.c_str());
     dispatch_bridge_message(msg);
   }
 }
