@@ -113,6 +113,10 @@ protected:
     });
 
     ASSERT_TRUE(delivered) << "Timed out waiting for GenericSubscription callback";
+    // The executor holds the message until the callback returns, so stop the spin thread before
+    // `sub` is destroyed.
+    executor_->cancel();
+    spin_thread_.join();
     std::lock_guard<std::mutex> lock(mtx_);
     EXPECT_EQ(received_data_, expected);
   }
@@ -357,6 +361,10 @@ TEST_F(AgnocastNodeGenericSubscriptionTest, round_trip_serialization)
   });
 
   ASSERT_TRUE(delivered) << "Timed out waiting for GenericSubscription callback";
+  // The executor holds the message until the callback returns, so stop the spin thread before
+  // `sub` is destroyed.
+  executor_->cancel();
+  spin_thread_.join();
   std::lock_guard<std::mutex> lock(mtx);
   EXPECT_EQ(received_data, expected);
 }

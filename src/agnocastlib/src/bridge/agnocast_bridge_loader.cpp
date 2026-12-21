@@ -283,6 +283,19 @@ ServiceBridgeEntity BridgeLoader::create_r2a_service_bridge_generic(
   // NOLINTNEXTLINE(clang-analyzer-cplusplus.NewDeleteLeaks)
 }
 
+bool a2r_client_is_ready(const std::shared_ptr<void> & client) noexcept
+{
+  if (!client) {
+    return false;
+  }
+  try {
+    return std::static_pointer_cast<agnocast::vendor_rclcpp::GenericClient>(client)
+      ->service_is_ready();
+  } catch (...) {
+    return false;
+  }
+}
+
 std::shared_ptr<void> BridgeLoader::create_a2r_service_ros2_client(
   const rclcpp::Node::SharedPtr & node, const std::string & service_name,
   const std::string & service_type, const rclcpp::QoS & qos,
@@ -300,15 +313,17 @@ std::shared_ptr<void> BridgeLoader::create_a2r_service_agnocast_server(
   const std::shared_ptr<std::atomic<bool>> & drop_requests)
 {
   // Called on the service's thread before each use: takes a deeper client the manager put in, once
-  // the current one has no request waiting for a response. Requests are sent only from this thread,
-  // so none is added between the check and the swap.
+  // it is matched with the ROS 2 service and the current one has no request waiting for a response.
+  // Requests are sent only from this thread, so none is added between the check and the swap.
   auto client_of = [client_slot]() {
     std::shared_ptr<void> retired;  // Released after the lock.
     std::lock_guard<std::mutex> lock(client_slot->mtx);
     if (client_slot->next) {
       auto current =
         std::static_pointer_cast<agnocast::vendor_rclcpp::GenericClient>(client_slot->current);
-      if (!current || current->pending_request_count() == 0) {
+      if (
+        (!current || current->pending_request_count() == 0) &&
+        a2r_client_is_ready(client_slot->next)) {
         retired = std::move(client_slot->current);
         client_slot->current = std::move(client_slot->next);
         client_slot->next.reset();

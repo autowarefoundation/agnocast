@@ -9,7 +9,10 @@
 
 #include <chrono>
 #include <iostream>
+#include <iterator>
 #include <list>
+#include <map>
+#include <memory>
 #include <string>
 #include <system_error>
 #include <thread>
@@ -106,13 +109,17 @@ private:
   // group at most every 10 s, with the failures of that group counted so far, so that every group
   // without a thread is named. A group's entry goes once its thread is made. Guarded by
   // executor_wrappers_mutex_.
+  // Keyed by the group itself, as the bridge directions are: the group's id string can be shared
+  // by groups of one node and changes as a group gains entities, and owner_less never lets a new
+  // group at a dropped group's address inherit its entry. The entries of groups gone are dropped at
+  // the next failure.
   struct SpawnFailures
   {
     std::chrono::steady_clock::time_point last_report;
     size_t count = 0;
   };
   static constexpr auto SPAWN_REPORT_INTERVAL = std::chrono::seconds(10);
-  std::unordered_map<std::string, SpawnFailures> spawn_failures_;
+  std::map<std::weak_ptr<rclcpp::CallbackGroup>, SpawnFailures, std::owner_less<>> spawn_failures_;
   rclcpp::CallbackGroup::SharedPtr monitor_callback_group_;
   rclcpp::TimerBase::SharedPtr monitor_timer_;
 };
@@ -216,8 +223,11 @@ void ComponentManagerCallbackIsolated::start_executor_for_callback_group(
       executor_wrapper.executor_->spin();
     });
   } catch (const std::system_error & e) {
+    for (auto stale = spawn_failures_.begin(); stale != spawn_failures_.end();) {
+      stale = stale->first.expired() ? spawn_failures_.erase(stale) : std::next(stale);
+    }
     const auto now = std::chrono::steady_clock::now();
-    auto [entry, first] = spawn_failures_.try_emplace(group_id);
+    auto [entry, first] = spawn_failures_.try_emplace(callback_group);
     auto & failures = entry->second;
     ++failures.count;
     if (first || now - failures.last_report >= SPAWN_REPORT_INTERVAL) {
@@ -230,7 +240,7 @@ void ComponentManagerCallbackIsolated::start_executor_for_callback_group(
     executor_wrappers.erase(it);
     return;
   }
-  spawn_failures_.erase(group_id);
+  spawn_failures_.erase(callback_group);
 }
 
 void ComponentManagerCallbackIsolated::add_node_to_executor(uint64_t node_id)
