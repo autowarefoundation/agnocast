@@ -37,20 +37,7 @@ it never overrides an earlier one. Two files that bridge the same topic and doma
 to different places are a configuration error, which the kernel module rejects.
 
 `AGNOCAST_DOMAIN_BRIDGE_CONFIG` replaces the default location rather than adding to
-it, so setting it means the drop-in directory is **not** read. The agent warns when
-the variable is set and the directory still holds a `*.yaml`.
-
-The discovery agent reads the same files, to force the A2R bridge that a topic
-split across both an IPC namespace and a ROS domain needs (without it,
-`domain_bridge` waits for a DDS publisher while the A2R bridge waits for a DDS
-subscriber, and the topic never flows). The agent is `execv`'d from an
-application process, so it only ever sees the default path or an environment
-variable exported to that process — **not** a `--config` argument passed here.
-
-Keep the config at `/etc/agnocast/domain_bridge.yaml`, or export
-`AGNOCAST_DOMAIN_BRIDGE_CONFIG` to the applications as well. Registering with
-`--config` alone leaves the rules in the kmod but the forcing off, which the
-agent reports only in its own log.
+it, so setting it means the drop-in directory is **not** read.
 
 Run it once, ordered so that it:
 
