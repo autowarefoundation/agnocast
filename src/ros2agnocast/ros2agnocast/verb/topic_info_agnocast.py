@@ -6,6 +6,7 @@ from ros2topic.api import TopicNameCompleter
 from ros2agnocast.discovery import (
     add_gossip_timeout_arg,
     collect_announcements_with_fallback,
+    is_internal_node_name,
     topic_endpoints,
     warn_if_gossip_timeout_overridden,
     warn_if_using_fallback,
@@ -208,12 +209,15 @@ class TopicInfoAgnocastVerb(VerbExtension):
                 ros2_pub_infos = ros2_pub_infos_all
                 ros2_sub_infos = ros2_sub_infos_all
             else:
-                ros2_pub_infos = [
-                    i for i in ros2_pub_infos_all if i.node_name not in bridge_node_names
-                ]
-                ros2_sub_infos = [
-                    i for i in ros2_sub_infos_all if i.node_name not in bridge_node_names
-                ]
+                # The bridges are also told by their node names, as by the bridge manager: a
+                # bridge's ROS 2 endpoint can be seen where none of its Agnocast endpoints is.
+                def is_application(info):
+                    return info.node_name not in bridge_node_names and not is_internal_node_name(
+                        info.node_name
+                    )
+
+                ros2_pub_infos = [i for i in ros2_pub_infos_all if is_application(i)]
+                ros2_sub_infos = [i for i in ros2_sub_infos_all if is_application(i)]
 
             # check if topic exists
             if not topic_types:
