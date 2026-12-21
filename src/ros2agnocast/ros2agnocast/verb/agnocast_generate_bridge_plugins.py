@@ -17,9 +17,10 @@ def camel_to_snake(name):
 
 
 class GenerateBridgePluginsVerb(VerbExtension):
-    """Generate service bridge plugins for Bridge mode.
+    """Generate R2A service bridge plugins for Bridge mode.
 
-    Topics need no plugin: the bridge carries them through generic parts.
+    Topics and A2R services need no plugin: the bridge carries them through generic parts. Only
+    the R2A service bridge takes a plugin when one exists.
     """
 
     def add_arguments(self, parser, cli_name):

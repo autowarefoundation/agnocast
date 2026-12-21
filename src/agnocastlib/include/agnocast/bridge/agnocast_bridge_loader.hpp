@@ -40,11 +40,6 @@ public:
   explicit BridgeLoader(const rclcpp::Logger & logger);
   ~BridgeLoader();
 
-  // A topic's bridge takes no plugin: its parts are generic, whatever the message type.
-  static PubsubBridgeResult create_r2a_pubsub_bridge(
-    const rclcpp::Node::SharedPtr & node, const std::string & topic_name,
-    const std::string & message_type, const rclcpp::QoS & qos);
-
   ServiceBridgeEntity create_r2a_service_bridge(
     rclcpp::Node::SharedPtr node, const std::string & service_name,
     const std::string & service_type, const rclcpp::QoS & qos);

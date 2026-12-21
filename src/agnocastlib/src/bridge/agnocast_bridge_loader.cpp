@@ -212,47 +212,6 @@ void * BridgeLoader::get_bridge_factory_symbol(
   return symbol;
 }
 
-PubsubBridgeResult BridgeLoader::create_r2a_pubsub_bridge(
-  const rclcpp::Node::SharedPtr & node, const std::string & topic_name,
-  const std::string & message_type, const rclcpp::QoS & qos)
-{
-  auto agno_pub = std::make_shared<agnocast::GenericPublisher>(
-    node.get(), topic_name, message_type,
-    rclcpp::QoS(agnocast::DEFAULT_QOS_DEPTH).transient_local(), agnocast::PublisherOptions{},
-    agnocast::PublisherRole::BridgeInternal);
-
-  // auto_add=false: the bridge manager adds this group to the executor explicitly, after the
-  // subscription is created, so it is never classified before its subscription exists. Do not drop
-  // the false here; with the default (true) the manager's explicit add_callback_group would abort.
-  auto cb_group = node->create_callback_group(rclcpp::CallbackGroupType::MutuallyExclusive, false);
-  rclcpp::SubscriptionOptions opts;
-  opts.ignore_local_publications = true;
-  opts.callback_group = cb_group;
-
-  // Compatibility note:
-  // - Humble expects the callback taking std::shared_ptr<SerializedMessage>.
-  // - Jazzy treats the callback as AnySubscriptionCallback, but if we receive the message as
-  //   std::shared_ptr<SerializedMessage>, rclcpp deep-copies the message.
-  // Keep the Humble/Jazzy split here for performance optimization.
-  auto sub = create_generic_subscription_cached(
-    node, topic_name, message_type, qos,
-#if RCLCPP_VERSION_MAJOR >= 28
-    [agno_pub](const rclcpp::SerializedMessage & serialized_msg) {
-      agno_pub->publish(serialized_msg);
-    },
-#else
-    [agno_pub](const std::shared_ptr<rclcpp::SerializedMessage> & serialized_msg) {
-      agno_pub->publish(*serialized_msg);
-    },
-#endif
-    opts);
-
-  PubsubBridgeResult result;
-  result.entity_handle = sub;
-  result.callback_group = cb_group;
-  return result;
-}
-
 ServiceBridgeEntity BridgeLoader::create_r2a_service_bridge_in_groups(
   const rclcpp::Node::SharedPtr & node, const std::string & service_name,
   const std::string & service_type, const rclcpp::QoS & qos,
