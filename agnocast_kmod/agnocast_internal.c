@@ -147,10 +147,33 @@ void agnocast_ns_retire_and_unlock(struct agnocast_ns * ns)
   ns_put(ns);  // the caller's
 }
 
+// PIDNS_ADDING is cleared once the namespace's init exits.
+static bool pid_ns_is_dead(const struct pid_namespace * pid_ns)
+{
+  return !(READ_ONCE(pid_ns->pid_allocated) & PIDNS_ADDING);
+}
+
+// A killed container's exited entries, which no unlink daemon is left to drain. Those of a live PID
+// namespace stay: a daemon started later in that container drains them.
+static void remove_exited_process_info_of_dead_pid_ns(struct agnocast_ns * ns)
+{
+  struct process_info * proc_info;
+  int bkt;
+  rcu_read_lock();
+  hash_for_each_rcu(proc_info_htable, bkt, proc_info, node)
+  {
+    if (proc_info->ipc_ns == ns->ipc_ns && proc_info->exited && pid_ns_is_dead(proc_info->pid_ns)) {
+      agnocast_remove_process_info(ns, proc_info);
+    }
+  }
+  rcu_read_unlock();
+}
+
 void agnocast_ns_write_unlock(struct agnocast_ns * ns)
 {
   if (!ns) return;
   if (ns_is_empty(ns)) {
+    remove_exited_process_info_of_dead_pid_ns(ns);
     agnocast_ns_retire_and_unlock(ns);
     return;
   }
@@ -469,6 +492,8 @@ void agnocast_remove_process_info(struct agnocast_ns * ns, struct process_info *
   spin_lock(&agnocast_pid_index_lock);
   hash_del_rcu(&proc_info->node);
   spin_unlock(&agnocast_pid_index_lock);
+  // The PID namespace is freed after an RCU grace period, so RCU readers may still use it.
+  agnocast_put_pid_ns(proc_info->pid_ns);
   kfree_rcu(proc_info, rcu_head);
 }
 
@@ -486,7 +511,10 @@ static void mark_process_exited(struct agnocast_ns * ns, struct process_info * p
 // The first exited entry of this namespace, or -1. Exited entries outlive the namespace's state, so
 // this does not need it. Without the state, the walk can race an exit cleanup in a state recreated
 // meanwhile, hence READ_ONCE(); an entry missed that way is found on the daemon's next poll.
-pid_t agnocast_find_exited_process(const struct ipc_namespace * ipc_ns, pid_t * ret_local_pid)
+// An entry of another PID namespace is returned without *ret_local_pid: as PID and IPC namespaces
+// are shared together, it is a dead container's whose ipc_namespace address was reused.
+pid_t agnocast_find_exited_process(
+  const struct ipc_namespace * ipc_ns, const struct pid_namespace * pid_ns, pid_t * ret_local_pid)
 {
   pid_t global_pid = -1;
   struct process_info * proc_info;
@@ -498,7 +526,9 @@ pid_t agnocast_find_exited_process(const struct ipc_namespace * ipc_ns, pid_t * 
       continue;
     }
 
-    *ret_local_pid = proc_info->local_pid;
+    if (proc_info->pid_ns == pid_ns) {
+      *ret_local_pid = proc_info->local_pid;
+    }
     global_pid = proc_info->global_pid;
     break;
   }
@@ -655,6 +685,7 @@ void agnocast_remove_all_process_info(void)
   hash_for_each_safe(proc_info_htable, bkt, tmp, proc_info, node)
   {
     hash_del_rcu(&proc_info->node);
+    agnocast_put_pid_ns(proc_info->pid_ns);
     kfree_rcu(proc_info, rcu_head);
   }
   spin_unlock(&agnocast_pid_index_lock);
