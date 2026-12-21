@@ -375,7 +375,19 @@ std::shared_ptr<void> BridgeLoader::create_a2r_service_agnocast_server(
   constexpr size_t kMaxPendingRequests = 10;
   constexpr auto kDrainInterval = std::chrono::milliseconds(200);
 
-  auto add_request = [](
+  // A ROS 2 service that goes away drops its requests as well, silently. Until the bridge manager
+  // stops the bridge on its next sync, the requests over the limit are dropped here, and one
+  // warning a second at most tells how many, for this bridge.
+  constexpr auto kDropWarnInterval = std::chrono::seconds(1);
+  struct DropWarnState
+  {
+    std::chrono::steady_clock::time_point last_warn{};
+    size_t dropped = 0;
+  };
+  // Used only on the service's thread.
+  auto drop_warn = std::make_shared<DropWarnState>();
+
+  auto add_request = [drop_warn, kDropWarnInterval](
                        const std::shared_ptr<agnocast::GenericService> & service_handle,
                        const std::shared_ptr<std::deque<ipc_shared_ptr<void>>> & requests,
                        ipc_shared_ptr<void> && agno_req) {
@@ -385,11 +397,20 @@ std::shared_ptr<void> BridgeLoader::create_a2r_service_agnocast_server(
     }
     requests->pop_front();
     requests->push_back(std::move(agno_req));
-    RCLCPP_ERROR(
+    drop_warn->dropped++;
+    const auto now = std::chrono::steady_clock::now();
+    if (
+      drop_warn->last_warn != std::chrono::steady_clock::time_point{} &&
+      now - drop_warn->last_warn < kDropWarnInterval) {
+      return;
+    }
+    RCLCPP_WARN(
       logger,
-      "Failed to forward request in A2R service bridge for '%s' probably because the ROS 2 service "
-      "is not ready yet; dropping request (caller's future will not be resolved)",
-      service_handle->get_service_name());
+      "A2R service bridge for '%s' dropped %zu requests, the oldest of more than %zu held while "
+      "the ROS 2 service is not ready (their callers get no response)",
+      service_handle->get_service_name(), drop_warn->dropped, kMaxPendingRequests);
+    drop_warn->last_warn = now;
+    drop_warn->dropped = 0;
   };
 
   // The ROS 2 service went away: the requests held for it, here and in the ROS 2 client, get no
