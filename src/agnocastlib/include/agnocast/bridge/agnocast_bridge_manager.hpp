@@ -101,6 +101,8 @@ private:
     // The ROS 2 publishers outside the bridge that match the reader's QoS, as last given to the
     // kernel module with the sender's route: the group's subscribers count them.
     uint32_t ros2_peer_num = 0;
+    // The retries of raising a static-QoS group's sender to a deeper subscriber that came later.
+    RetryState sender_depth_retry;
   };
 
   // A transient-local group's ROS 2 writers, one for each of its Agnocast publishers, by publisher.
@@ -310,6 +312,9 @@ private:
   void stop_group(const rclcpp::CallbackGroup::SharedPtr & group);
   void check_and_request_shutdown();
 
+  // Raises a static-QoS R2A group's sender to the deepest of the group's Agnocast subscribers.
+  void deepen_static_r2a_sender(
+    const PartKey & key, R2APart & part, const StaticGroupPeers & peers);
   void deepen_r2a_client(
     const std::string & service_name, R2AService & part, const RequestTopicView & view);
   void show_service(const BridgeMsgServicePayload & payload);

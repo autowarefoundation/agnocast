@@ -777,6 +777,9 @@ void BridgeManager::sync_pubsub_bridges()
         const auto it = r2a_parts_.find(key);
         if (it != r2a_parts_.end()) {
           if (it->second.topic_generation == generation) {
+            if (it->second.qos.ros2) {
+              deepen_static_r2a_sender(key, it->second, static_peers.at(true));
+            }
             continue;
           }
           stop_group(it->second.reader_group);
@@ -1513,6 +1516,32 @@ void BridgeManager::sync_r2a_services()
   for (const auto & payload : due) {
     show_service(payload);
   }
+}
+
+// A static-QoS R2A group serves all the topic's Agnocast subscribers with one sender, made as deep
+// as the deepest of them then (see static_part_qos()). Without the config, a deeper subscriber that
+// comes later gets a new group of its own depth; here the one sender is deepened instead, so that
+// it keeps as many messages as that subscriber takes when it falls behind. It is never made
+// shallower: the subscribers it was made for may still be there.
+void BridgeManager::deepen_static_r2a_sender(
+  const PartKey & key, R2APart & part, const StaticGroupPeers & peers)
+{
+  const uint32_t depth = bridge_depth(peers.depth_max);
+  if (depth <= part.qos.agnocast.qos_depth || !retry_due(part.sender_depth_retry)) {
+    return;
+  }
+  const std::string error = set_bridge_depth(
+    key.first, part.sender->get_id(), true, depth, part.qos.agnocast.qos_is_transient_local);
+  if (!error.empty()) {
+    if (note_failure(part.sender_depth_retry, error)) {
+      RCLCPP_WARN(
+        logger_, "Could not deepen the sender of the static R2A bridge of '%s' to %u: %s",
+        key.first.c_str(), depth, error.c_str());
+    }
+    return;
+  }
+  part.qos.agnocast.qos_depth = depth;
+  part.sender_depth_retry = RetryState{};
 }
 
 void BridgeManager::deepen_r2a_client(
