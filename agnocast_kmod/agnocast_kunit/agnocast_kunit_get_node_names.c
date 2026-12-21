@@ -274,3 +274,44 @@ void test_case_get_node_names_excludes_an_exited_process(struct kunit * test)
   KUNIT_EXPECT_EQ(test, node_num, 1);
   KUNIT_EXPECT_STREQ(test, buf[0], NODE_NAME2);
 }
+
+// A publisher its owner removed is kept while a subscriber still references its entries, and its
+// node is not reported for it.
+void test_case_get_node_names_excludes_a_removed_publisher(struct kunit * test)
+{
+  char buf[2][NODE_NAME_BUFFER_SIZE];
+  uint32_t node_num = 0;
+
+  // Arrange
+  // The publisher runs as the calling thread, because publish_msg resolves the topic in the
+  // caller's domain rather than the publisher's.
+  const uint64_t msg_addr = agnocast_kunit_setup_process(test, current->tgid, DOMAIN_ID);
+  const topic_local_id_t publisher_id =
+    add_publisher(test, TOPIC_NAME, NODE_NAME, current->tgid, false);
+  union ioctl_publish_msg_args publish_msg_args;
+  KUNIT_ASSERT_EQ(
+    test,
+    agnocast_ioctl_publish_msg(
+      TOPIC_NAME, current->nsproxy->ipc_ns, publisher_id, msg_addr, &publish_msg_args),
+    0);
+  agnocast_kunit_setup_process(test, PID2, DOMAIN_ID);
+  const topic_local_id_t subscriber_id = add_subscriber(test, TOPIC_NAME, NODE_NAME2, PID2, false);
+  KUNIT_ASSERT_EQ(
+    test,
+    agnocast_increment_message_entry_rc(
+      TOPIC_NAME, current->nsproxy->ipc_ns, subscriber_id, publish_msg_args.ret_entry_id),
+    0);
+  KUNIT_ASSERT_EQ(
+    test, agnocast_ioctl_remove_publisher(TOPIC_NAME, current->nsproxy->ipc_ns, publisher_id), 0);
+  KUNIT_ASSERT_TRUE(
+    test, agnocast_is_in_publisher_htable(TOPIC_NAME, current->nsproxy->ipc_ns, publisher_id));
+
+  // Act
+  int ret = agnocast_ioctl_get_node_names(
+    current->nsproxy->ipc_ns, PID2, (char *)buf, ARRAY_SIZE(buf), &node_num);
+
+  // Assert
+  KUNIT_EXPECT_EQ(test, ret, 0);
+  KUNIT_EXPECT_EQ(test, node_num, 1);
+  KUNIT_EXPECT_STREQ(test, buf[0], NODE_NAME2);
+}
