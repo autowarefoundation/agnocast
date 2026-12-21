@@ -163,6 +163,20 @@ std::vector<std::string> get_agnocast_topics_by_group(
   return topic_names;
 }
 
+void rearm_callback_group(const rclcpp::CallbackGroup::SharedPtr & group)
+{
+  {
+    std::lock_guard<std::mutex> lock(id2_callback_info_mtx);
+    for (auto & [id, callback_info] : id2_callback_info) {
+      if (callback_info.callback_group == group) {
+        callback_info.need_epoll_update = true;
+        callback_info.need_initial_receive = true;
+      }
+    }
+  }
+  EpollUpdateDispatcher::get_instance().request_update_all();
+}
+
 void SubscriptionEventHandler::prepare_epoll(
   int epoll_fd, const CallbackGroupValidator & validate_callback_group)
 {
@@ -189,13 +203,14 @@ void SubscriptionEventHandler::prepare_epoll(
       exit(EXIT_FAILURE);
     }
 
-    if (callback_info.is_transient_local) {
+    if (callback_info.is_transient_local || callback_info.need_initial_receive) {
       agnocast::enqueue_receive_and_execute(
         callback_info_id, my_pid_, callback_info, *ready_agnocast_executables_mutex_,
         *ready_agnocast_executables_);
     }
 
     callback_info.need_epoll_update = false;
+    callback_info.need_initial_receive = false;
   }
 }
 
