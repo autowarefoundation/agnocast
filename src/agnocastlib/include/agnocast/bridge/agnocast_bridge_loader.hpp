@@ -17,14 +17,22 @@ namespace agnocast
 
 // The ROS 2 client an A2R service bridge sends through. A deeper one is put in `next` by the
 // manager and taken by the bridge's Agnocast service on its own thread, where it sends, once
-// `current` has no request waiting for a response: a DDS client's depth cannot change, and making
-// the Agnocast service again would take new topic-local ids, which the kernel module never reuses.
+// `current` has no request waiting for a response, or by the manager while there is no Agnocast
+// service: a DDS client's depth cannot change, and making the Agnocast service again would take
+// new topic-local ids, which the kernel module never reuses. `next` is taken only once it is
+// matched with the ROS 2 service (a2r_client_is_ready()).
 struct A2RClientSlot
 {
   std::mutex mtx;
   std::shared_ptr<void> current;
   std::shared_ptr<void> next;
 };
+
+// Whether a client of an A2R client slot is matched with a ROS 2 service, so that it can be taken.
+// One made just now may not be matched yet: taken, it would send requests no ROS 2 service gets,
+// and the manager would take the ROS 2 service for gone. One that cannot be asked counts as not
+// matched.
+bool a2r_client_is_ready(const std::shared_ptr<void> & client) noexcept;
 
 class BridgeLoader
 {
