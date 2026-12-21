@@ -1069,20 +1069,25 @@ void BridgeManager::sync_ros2_side(const std::string & topic_name)
   // R2A: the sender keeps the group's depth, never more. The kernel module hands it only to the
   // group's Agnocast subscribers, each of the group's depth, and hands a subscriber at most its own
   // depth of messages: what a deeper sender kept could reach no one.
+  // A failure is reported at the end, as for A2R, so that it does not keep the A2R parts and the
+  // ROS 2 numbers of the topic from being synced.
+  std::string error;
   for (auto & [key, part] : r2a_parts_) {
     if (key.first != topic_name) {
       continue;
     }
     const uint32_t ros2_peer_num = matching_publishers(part.reader->get_actual_qos());
     if (ros2_peer_num != part.ros2_peer_num) {
-      route_part(
-        topic_name, part.sender->get_id(), true, key.second, part.qos.ros2.has_value(),
-        ros2_peer_num);
-      part.ros2_peer_num = ros2_peer_num;
+      try {
+        route_part(
+          topic_name, part.sender->get_id(), true, key.second, part.qos.ros2.has_value(),
+          ros2_peer_num);
+        part.ros2_peer_num = ros2_peer_num;
+      } catch (const std::exception & e) {
+        error = std::string("could not route the R2A sender: ") + e.what();
+      }
     }
   }
-
-  std::string error;
 
   for (auto & [key, part] : a2r_parts_) {
     if (key.first != topic_name) {
@@ -1902,7 +1907,8 @@ void BridgeManager::sync_a2r_services()
           RCLCPP_WARN(
             logger_,
             "Gave up adding the Agnocast service of the A2R bridge of service '%s' after %u "
-            "failures; it is tried again when the bridge is made again.",
+            "failures; it is tried again once the ROS 2 service goes away and comes back, or when "
+            "the bridge is made again.",
             service_name.c_str(), part.server_retry.failures);
         }
       }
