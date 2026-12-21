@@ -1498,7 +1498,21 @@ static uint32_t ros2_subscriber_num_of(
   return num;
 }
 
-static bool owner_is_alive(const struct agnocast_ns * ns, const pid_t pid);
+// A publisher_info outlives its process while a subscriber still references its entries.
+// Caller holds the namespace lock.
+static bool owner_is_alive(const struct agnocast_ns * ns, const pid_t pid)
+{
+  const struct process_info * proc_info = agnocast_find_process_info(ns, pid);
+  return proc_info && !proc_info->exited;
+}
+
+// A publisher kept only for the entries a subscriber still references is gone: one removed by its
+// owner, or one whose process exited, which the exit worker keeps until they are released. Every
+// walk that reports or counts publishers skips it. Caller holds the namespace lock.
+static bool publisher_is_gone(const struct agnocast_ns * ns, const struct publisher_info * pub_info)
+{
+  return pub_info->removed || !owner_is_alive(ns, pub_info->pid);
+}
 
 // Caller holds the namespace lock. The ROS 2 publishers a subscriber is reached from through the
 // bridge: those that the R2A bridge publishers reaching it pass on. A bridge publisher kept only
@@ -1517,7 +1531,7 @@ static uint32_t ros2_publisher_num_of(
   hash_for_each(wrapper->topic->pub_info_htable, bkt_pub, pub_info, node)
   {
     if (
-      pub_info->is_bridge && !pub_info->removed && owner_is_alive(ns, pub_info->pid) &&
+      pub_info->is_bridge && !publisher_is_gone(ns, pub_info) &&
       pub_info->domain_id == wrapper->domain_id && bridge_route_allows(pub_info, sub_info))
       num += pub_info->route_ros2_peer_num;
   }
@@ -1683,9 +1697,7 @@ static int get_publisher_num(
     if (pub_info->is_bridge) {
       continue;
     }
-    // A publisher kept only for the entries a subscriber still references is gone: one removed by
-    // its owner, or one whose process exited, which the exit worker keeps until they are released.
-    if (pub_info->removed || !owner_is_alive(ns, pub_info->pid)) continue;
+    if (publisher_is_gone(ns, pub_info)) continue;
     publisher_num++;
   }
   ioctl_ret->ret_publisher_num = publisher_num;
@@ -1907,14 +1919,6 @@ static int add_unique_node(struct node_name_collector * col, const char * name, 
   return 0;
 }
 
-// A publisher_info outlives its process while a subscriber still references its entries.
-// Caller holds the namespace lock.
-static bool owner_is_alive(const struct agnocast_ns * ns, const pid_t pid)
-{
-  const struct process_info * proc_info = agnocast_find_process_info(ns, pid);
-  return proc_info && !proc_info->exited;
-}
-
 // Collects the nodes owning an endpoint of one topic. Caller holds the namespace lock.
 static int collect_node_names_of_topic(
   const struct agnocast_ns * ns, const struct topic_wrapper * wrapper, const uint32_t domain_id,
@@ -1925,7 +1929,7 @@ static int collect_node_names_of_topic(
   hash_for_each(wrapper->topic->pub_info_htable, bkt_pub_info, pub_info, node)
   {
     if (pub_info->domain_id != domain_id || pub_info->is_bridge) continue;
-    if (!owner_is_alive(ns, pub_info->pid)) continue;
+    if (publisher_is_gone(ns, pub_info)) continue;
 
     const int ret = add_unique_node(col, pub_info->node_name, pub_info->pid);
     if (ret) return ret;
@@ -2061,6 +2065,7 @@ int agnocast_ioctl_get_node_publisher_topics(
     bool found = false;
     hash_for_each(wrapper->topic->pub_info_htable, bkt_pub_info, pub_info, node)
     {
+      if (publisher_is_gone(ns, pub_info)) continue;
       if (strcmp(pub_info->node_name, node_name) == 0) {
         found = true;
         break;
@@ -2125,9 +2130,7 @@ static uint32_t fill_publisher_info(
   hash_for_each(wrapper->topic->pub_info_htable, bkt_pub_info, pub_info, node)
   {
     if (pub_info->domain_id != wrapper->domain_id) continue;
-    // A publisher kept only for the entries a subscriber still references is gone: one removed by
-    // its owner, or one whose process exited, which the exit worker keeps until they are released.
-    if (pub_info->removed || !owner_is_alive(ns, pub_info->pid)) continue;
+    if (publisher_is_gone(ns, pub_info)) continue;
 
     if (num < capacity) {
       struct topic_info_ret * temp_info = &buf[num];
@@ -2310,9 +2313,7 @@ static uint32_t fill_topic_endpoints(
   hash_for_each(wrapper->topic->pub_info_htable, bkt_pub_info, pub_info, node)
   {
     if (pub_info->domain_id != wrapper->domain_id) continue;
-    // A publisher kept only for the entries a subscriber still references is gone: one removed by
-    // its owner, or one whose process exited, which the exit worker keeps until they are released.
-    if (pub_info->removed || !owner_is_alive(ns, pub_info->pid)) continue;
+    if (publisher_is_gone(ns, pub_info)) continue;
 
     if (num < capacity) {
       struct topic_endpoint_ret * ep = &buf[num];
