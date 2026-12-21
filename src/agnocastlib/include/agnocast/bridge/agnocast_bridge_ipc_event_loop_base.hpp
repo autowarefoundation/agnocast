@@ -50,6 +50,10 @@ public:
   // Wake up the event loop from another thread.
   void wakeup();
 
+  // Closes the request listener and the status socket, freeing their addresses for the next
+  // manager. Called on the event loop's thread once it stops spinning.
+  void close_sockets();
+
   void set_message_handler(MessageCallback cb);
   void set_signal_handler(SignalCallback cb);
   void set_socket_handler(SocketCallback cb);
@@ -314,7 +318,7 @@ inline void IpcEventLoopBase::setup_socket()
     return;
   }
 
-  if (bind(fd, reinterpret_cast<struct sockaddr *>(&sa), addrlen) == -1) {
+  if (detail::bind_bridge_address(fd, reinterpret_cast<struct sockaddr *>(&sa), addrlen) == -1) {
     RCLCPP_WARN(logger_, "setup_socket: bind() failed: %s (socket disabled)", strerror(errno));
     close(fd);
     return;
@@ -392,6 +396,23 @@ inline sigset_t IpcEventLoopBase::block_signals_impl(const std::vector<int> & si
   }
 
   return mask;
+}
+
+inline void IpcEventLoopBase::close_sockets()
+{
+  if (socket_fd_ != -1) {
+    if (close(socket_fd_) == -1) {
+      RCLCPP_WARN(logger_, "Failed to close debug socket_fd: %s", strerror(errno));
+    }
+    socket_fd_ = -1;
+  }
+
+  if (listener_fd_ != -1) {
+    if (close(listener_fd_) == -1) {
+      RCLCPP_WARN(logger_, "Failed to close bridge UDS listener_fd: %s", strerror(errno));
+    }
+    listener_fd_ = -1;
+  }
 }
 
 inline void IpcEventLoopBase::cleanup_resources()
