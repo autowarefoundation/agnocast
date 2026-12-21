@@ -541,7 +541,8 @@ void test_case_do_exit_with_multi_references_publisher_exit_first(struct kunit *
   KUNIT_EXPECT_EQ(test, ret4, 0);
   KUNIT_EXPECT_EQ(test, agnocast_get_alive_proc_num(), 1);
   KUNIT_EXPECT_EQ(test, agnocast_get_topic_num(current->nsproxy->ipc_ns), 1);
-  KUNIT_EXPECT_EQ(test, get_publisher_num_args.ret_publisher_num, 1);
+  // A publisher kept only for the entries a subscriber still references is not counted.
+  KUNIT_EXPECT_EQ(test, get_publisher_num_args.ret_publisher_num, 0);
   KUNIT_EXPECT_TRUE(
     test, agnocast_is_in_publisher_htable(TOPIC_NAME, current->nsproxy->ipc_ns, publisher_id));
   KUNIT_EXPECT_EQ(test, get_subscriber_num_args.ret_other_process_subscriber_num, 1);
