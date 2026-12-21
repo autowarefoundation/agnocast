@@ -56,6 +56,7 @@ void agnocast_exit_free_data(void)
     agnocast_ns_retire_and_unlock(ns);
   }
   // Every namespace is retired, so an exit cleanup still running finds none to lock.
+  agnocast_drop_queued_pid_ns();
   agnocast_remove_all_process_info();
   agnocast_remove_all_discovery_agents();
 }

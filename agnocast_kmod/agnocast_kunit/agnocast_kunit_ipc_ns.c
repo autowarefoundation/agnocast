@@ -15,6 +15,7 @@ static const pid_t OTHER_PID = 4194304 + 1001;
 static const pid_t DAEMON_PID = 4194304 + 1002;
 static const pid_t AGENT_PID = 4194304 + 1003;
 static const pid_t RACER_PID = 4194304 + 1004;
+static const pid_t SIBLING_PID = 4194304 + 1005;
 static const char * TOPIC_NAME = "/kunit_test_topic";
 static const char * NODE_NAME = "/kunit_test_node";
 
@@ -66,6 +67,12 @@ static struct pid_namespace * caller_pid_ns;
 struct pid_namespace * agnocast_current_pid_ns(void)
 {
   return caller_pid_ns ? caller_pid_ns : task_active_pid_ns(current);
+}
+
+// The KUnit build's agnocast_pid_ns_init_exited().
+bool agnocast_pid_ns_init_exited(struct pid_namespace * ns)
+{
+  return !(READ_ONCE(ns->pid_allocated) & PIDNS_ADDING);
 }
 
 void agnocast_kunit_pid_ns_reset(void)
@@ -996,7 +1003,7 @@ void test_case_ipc_ns_exited_entry_of_own_pid_ns_gets_pid(struct kunit * test)
   KUNIT_EXPECT_FALSE(test, is_agnocast_pid(OTHER_PID));
 }
 
-void test_case_ipc_ns_exited_entry_of_dead_pid_ns_removed_at_retirement(struct kunit * test)
+void test_case_ipc_ns_process_whose_pid_ns_init_exited_is_removed_at_exit(struct kunit * test)
 {
   // Arrange
   run_in_pid_ns(&dead_pid_ns);
@@ -1009,4 +1016,25 @@ void test_case_ipc_ns_exited_entry_of_dead_pid_ns_removed_at_retirement(struct k
   // Assert
   KUNIT_EXPECT_NULL(test, agnocast_ns_peek(&other_ipc_ns));
   KUNIT_EXPECT_FALSE(test, is_agnocast_pid(OTHER_PID));
+}
+
+void test_case_ipc_ns_exited_entries_removed_when_pid_ns_init_exits(struct kunit * test)
+{
+  // Arrange
+  run_in_pid_ns(&live_pid_ns);
+  setup_publisher_in(test, &other_ipc_ns, OTHER_PID);
+  agnocast_process_exit_cleanup(OTHER_PID);
+  setup_process_in(test, &other_ipc_ns, SIBLING_PID, PROCESS_ROLE_APPLICATION);
+  run_in_pid_ns(NULL);
+  setup_publisher_in(test, current->nsproxy->ipc_ns, PID);
+  agnocast_process_exit_cleanup(PID);
+
+  // Act
+  agnocast_pid_ns_exit_cleanup(&live_pid_ns);
+
+  // Assert: a process still alive is left to its own exit cleanup.
+  KUNIT_EXPECT_FALSE(test, is_agnocast_pid(OTHER_PID));
+  KUNIT_EXPECT_TRUE(test, is_agnocast_pid(SIBLING_PID));
+  KUNIT_EXPECT_FALSE(test, agnocast_is_proc_exited(SIBLING_PID));
+  KUNIT_EXPECT_TRUE(test, agnocast_is_proc_exited(PID));
 }

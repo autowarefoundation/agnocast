@@ -97,6 +97,7 @@ static inline void agnocast_eventfd_put(struct eventfd_ctx * ctx)
 // The KUnit build fakes other containers' PID namespaces, without references.
 #ifdef KUNIT_BUILD
 struct pid_namespace * agnocast_current_pid_ns(void);
+bool agnocast_pid_ns_init_exited(struct pid_namespace * ns);
 static inline struct pid_namespace * agnocast_get_pid_ns(struct pid_namespace * ns)
 {
   return ns;
@@ -116,6 +117,16 @@ static inline struct pid_namespace * agnocast_get_pid_ns(struct pid_namespace * 
 static inline void agnocast_put_pid_ns(struct pid_namespace * ns)
 {
   put_pid_ns(ns);
+}
+// Its init has started exiting, after which the kernel kills its other processes.
+static inline bool agnocast_pid_ns_init_exited(struct pid_namespace * ns)
+{
+  bool exited = true;
+  rcu_read_lock();
+  struct task_struct * init = pid_task(find_pid_ns(1, ns), PIDTYPE_PID);
+  if (init) exited = atomic_read(&init->signal->live) == 0;
+  rcu_read_unlock();
+  return exited;
 }
 #endif
 
@@ -478,6 +489,13 @@ extern pid_t exit_pid_queue[EXIT_QUEUE_SIZE];
 extern uint32_t queue_head;
 extern uint32_t queue_tail;
 
+// PID namespaces whose init exited, each with a reference, also drained by the worker. Only those
+// with a process_info are enqueued, each once.
+#define EXIT_PID_NS_QUEUE_SIZE 256
+extern struct pid_namespace * exit_pid_ns_queue[EXIT_PID_NS_QUEUE_SIZE];
+extern uint32_t pid_ns_queue_head;
+extern uint32_t pid_ns_queue_tail;
+
 extern struct task_struct * worker_task;
 extern struct swait_queue_head worker_wait;
 extern int has_new_pid;
@@ -485,3 +503,6 @@ extern int has_new_pid;
 extern struct tracepoint * tp_sched_process_exit;
 
 void agnocast_process_exit(void * data, struct task_struct * task);
+void agnocast_pid_ns_exit_cleanup(const struct pid_namespace * pid_ns);
+// Module unload only, once the worker is stopped.
+void agnocast_drop_queued_pid_ns(void);

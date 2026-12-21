@@ -36,6 +36,7 @@ static int exit_worker_thread(void * data)
     while (true) {
       pid_t pid;
       bool got_pid = false;
+      struct pid_namespace * pid_ns = NULL;
 
       raw_spin_lock(&pid_queue_lock);
 
@@ -43,17 +44,27 @@ static int exit_worker_thread(void * data)
         pid = exit_pid_queue[queue_head];
         queue_head = (queue_head + 1) & EXIT_QUEUE_MASK;
         got_pid = true;
+      } else if (pid_ns_queue_head != pid_ns_queue_tail) {
+        pid_ns = exit_pid_ns_queue[pid_ns_queue_head];
+        pid_ns_queue_head = (pid_ns_queue_head + 1) % EXIT_PID_NS_QUEUE_SIZE;
       }
 
       // Release ensures the queue-drain reads complete before has_new_pid is cleared,
       // preventing the enqueuer from seeing a stale 0 after re-checking the queue.
-      if (queue_head == queue_tail) smp_store_release(&has_new_pid, 0);
+      if (queue_head == queue_tail && pid_ns_queue_head == pid_ns_queue_tail) {
+        smp_store_release(&has_new_pid, 0);
+      }
 
       raw_spin_unlock(&pid_queue_lock);
 
-      if (!got_pid) break;
-
-      agnocast_process_exit_cleanup(pid);
+      if (got_pid) {
+        agnocast_process_exit_cleanup(pid);
+      } else if (pid_ns) {
+        agnocast_pid_ns_exit_cleanup(pid_ns);
+        agnocast_put_pid_ns(pid_ns);
+      } else {
+        break;
+      }
     }
   }
 
@@ -109,6 +120,7 @@ err_unregister_chrdev:
 int agnocast_init_kthread(void)
 {
   queue_head = queue_tail = 0;
+  pid_ns_queue_head = pid_ns_queue_tail = 0;
 
   worker_task = kthread_run(exit_worker_thread, NULL, "agnocast_exit_worker");
   if (IS_ERR(worker_task)) {
