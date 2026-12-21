@@ -92,6 +92,10 @@ void BridgeManager::run()
       break;
     }
   }
+  // The addresses are given up before the threads are joined, which can take a while: the kernel
+  // module may already have started the next manager for this IPC namespace and domain, which
+  // binds them (see bind_bridge_address()).
+  event_loop_.close_sockets();
 }
 
 void BridgeManager::worker_loop()
