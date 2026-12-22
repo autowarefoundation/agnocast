@@ -147,6 +147,7 @@ void BridgeManager::worker_loop()
     if (a2r_service_sync_due_ || now - last_a2r_service_sync_ >= A2R_SERVICE_SYNC_INTERVAL) {
       a2r_service_sync_due_ = false;
       last_a2r_service_sync_ = now;
+      learn_services_from_kmod();
       sync_a2r_services();
     }
 
@@ -1466,6 +1467,73 @@ void BridgeManager::stop_group(const rclcpp::CallbackGroup::SharedPtr & group)
   // group mid-teardown.
   executor_->remove_callback_group(group);
   executor_->stop_callback_group(group);
+}
+
+// The bridge manager learns of the Agnocast services and clients from the registrations they send
+// when they are made, so one started after them, as after the previous one ended abnormally, gets
+// none. Their request topics carry the same registration in the kernel module as their type (see
+// encode_service_registration()), so the services and clients it does not know of are learned from
+// there, as if their registrations came.
+void BridgeManager::learn_services_from_kmod()
+{
+  bool listed = false;
+  const auto topics = list_agnocast_topics(listed);
+  if (!listed) {
+    return;  // Warned by sync_pubsub_bridges().
+  }
+  const uint32_t own_domain = get_ros_domain_id();
+  const std::string request_prefix = create_service_request_topic_name("");
+  for (const auto & topic : topics) {
+    if (topic.domain_id != own_domain || topic.name.rfind(request_prefix, 0) != 0) {
+      continue;
+    }
+    const std::string service_name = topic.name.substr(request_prefix.size());
+    // A name known from a client is still read: a client's registration is kept even while a
+    // service of the name is there, which then has to be learned.
+    if (r2a_services_.count(service_name) > 0 || failed_services_.count(service_name) > 0) {
+      continue;
+    }
+    bool ok = false;
+    uint64_t generation = 0;
+    const auto endpoints = get_topic_endpoints(topic.name, own_domain, ok, generation);
+    if (!ok) {
+      continue;  // Tried again at the next sync.
+    }
+    // The first registration of a service if there is one, else that of a client. Endpoints of an
+    // older Agnocast, or of a service or client that sends none, have an empty type.
+    std::optional<bool> from_server;
+    std::string service_type;
+    std::optional<std::pair<std::string, std::string>> shadow_node_identity;
+    for (const auto & ep : endpoints) {
+      if (ep.is_bridge || (from_server.has_value() && (*from_server || ep.is_publisher))) {
+        continue;
+      }
+      const auto * type_name = static_cast<const char *>(ep.type_name);
+      if (decode_service_registration(
+            std::string(type_name, strnlen(type_name, TYPE_NAME_BUFFER_SIZE)), service_type,
+            shadow_node_identity)) {
+        from_server = !ep.is_publisher;
+      }
+    }
+    if (!from_server.has_value() || (!*from_server && a2r_client_types_.count(service_name) > 0)) {
+      continue;
+    }
+
+    BridgeRegistrationMsgBuilder builder;
+    builder.set_service_name(service_name.c_str())
+      .set_direction(
+        *from_server ? BridgeDirection::ROS2_TO_AGNOCAST : BridgeDirection::AGNOCAST_TO_ROS2)
+      .set_service_type(service_type.c_str())
+      .set_shadow_node_identity(*from_server ? shadow_node_identity : std::nullopt);
+    auto [msg, error] = builder.build_message();
+    if (!error.empty()) {
+      continue;  // Did not fit the message, as it would not have when registered.
+    }
+    RCLCPP_INFO(
+      logger_, "Learned of the Agnocast %s '%s' (%s) from the kernel module",
+      *from_server ? "service" : "clients of service", service_name.c_str(), service_type.c_str());
+    dispatch_bridge_message(msg);
+  }
 }
 
 void BridgeManager::show_service(const BridgeMsgServicePayload & payload)

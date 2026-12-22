@@ -19,7 +19,6 @@ endif()
 # find dependencies
 find_package(ament_cmake REQUIRED)
 find_package(rclcpp REQUIRED)
-find_package(rclcpp_components REQUIRED)
 find_package(rcl_yaml_param_parser REQUIRED)
 find_package(yaml_cpp_vendor REQUIRED)
 find_package(rcpputils REQUIRED)
@@ -43,7 +42,6 @@ find_package(tf2_msgs REQUIRED)
 find_package(geometry_msgs REQUIRED)
 find_package(diagnostic_msgs REQUIRED)
 find_package(diagnostic_updater REQUIRED)
-find_package(glog REQUIRED)
 find_package(rosidl_typesupport_introspection_cpp REQUIRED)
 
 add_library(agnocast SHARED
@@ -97,48 +95,6 @@ target_include_directories(agnocast PUBLIC
   ${rcl_yaml_param_parser_INCLUDE_DIRS}
   ${tracetools_INCLUDE_DIRS}
   ${LTTNGUST_INCLUDE_DIRS}
-)
-
-add_executable(agnocast_component_container src/agnocast_component_container.cpp)
-
-target_link_libraries(agnocast_component_container
-  agnocast
-  glog::glog
-)
-
-target_link_libraries(agnocast_component_container
-  ${rclcpp_TARGETS}
-  ${rclcpp_components_TARGETS}
-)
-
-add_executable(agnocast_component_container_mt src/agnocast_component_container_mt.cpp)
-
-target_link_libraries(agnocast_component_container_mt
-  agnocast
-  glog::glog
-)
-
-target_link_libraries(agnocast_component_container_mt
-  ${rclcpp_TARGETS}
-  ${rclcpp_components_TARGETS}
-)
-
-add_executable(agnocast_component_container_cie src/agnocast_component_container_cie.cpp)
-
-target_link_libraries(agnocast_component_container_cie
-  agnocast
-  glog::glog
-)
-
-target_link_libraries(agnocast_component_container_cie
-  ${rclcpp_TARGETS}
-  ${rclcpp_components_TARGETS}
-  ${agnocast_cie_thread_configurator_TARGETS}
-)
-
-install(
-  TARGETS agnocast_component_container agnocast_component_container_mt agnocast_component_container_cie
-  DESTINATION lib/${PROJECT_NAME}
 )
 
 install(TARGETS agnocast
