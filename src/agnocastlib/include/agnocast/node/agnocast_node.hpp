@@ -640,17 +640,6 @@ public:
     return create_timer_impl(period, std::move(callback), group, get_clock());
   }
 
-  template <typename DurationRepT, typename DurationT, typename CallbackT>
-  [[deprecated(
-    "Use the 3-argument Node::create_timer(period, callback, group) or "
-    "agnocast::create_timer() free function instead.")]]
-  typename GenericTimer<CallbackT>::SharedPtr create_timer(
-    std::chrono::duration<DurationRepT, DurationT> period, CallbackT && callback,
-    rclcpp::CallbackGroup::SharedPtr group, rclcpp::Clock::SharedPtr clock)
-  {
-    return create_timer_impl(period, std::forward<CallbackT>(callback), group, clock);
-  }
-
   /// Create a service client.
   /// @tparam ServiceT ROS service type.
   /// @param service_name Service name.
