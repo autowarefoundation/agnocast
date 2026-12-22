@@ -160,6 +160,11 @@ void BridgeManager::start_ros_execution()
   const std::string node_name = get_bridge_node_name(self_ipc_ns_inode_);
   container_node_ = std::make_shared<rclcpp::Node>(node_name);
   graph_event_ = container_node_->get_graph_event();
+  ros2_watcher_ = Ros2EndpointWatcher::create(
+    logger_, container_node_->get_node_base_interface()->get_context()->get_domain_id());
+  if (ros2_watcher_) {
+    RCLCPP_INFO(logger_, "Watching the ROS 2 endpoints: a graph change syncs the changed topics");
+  }
 
   // We must not use single-threaded executors because of how service bridges work. Service bridges
   // require two callback groups to execute concurrently. If a single-threaded executor is used, it
@@ -645,9 +650,29 @@ void BridgeManager::sync_pubsub_bridges()
   const auto sync_start = std::chrono::steady_clock::now();
   // check_and_clear() first: a change of the graph during this sync is then seen by the next one.
   const bool graph_changed = graph_event_ && graph_event_->check_and_clear();
+  // With the watcher, the topics the graph may have changed for: those it told since the last sync,
+  // and those it told shortly before. Without it, a graph change is for every topic.
+  std::set<std::string> watched_topics;
+  if (ros2_watcher_) {
+    // Longer than the graph takes to have a change after it was told: up to 0.7 s was measured with
+    // 220 nodes starting at once.
+    constexpr auto ROS2_RECHECK_PERIOD = std::chrono::seconds(2);
+    watched_topics = ros2_watcher_->take_changed_topics();
+    for (const auto & topic_name : watched_topics) {
+      ros2_recheck_topics_[topic_name] = sync_start;
+    }
+    for (auto it = ros2_recheck_topics_.begin(); it != ros2_recheck_topics_.end();) {
+      const bool ends = sync_start - it->second >= ROS2_RECHECK_PERIOD;
+      if (graph_changed || ends) {
+        watched_topics.insert(it->first);
+      }
+      it = ends ? ros2_recheck_topics_.erase(it) : std::next(it);
+    }
+  }
+  const bool graph_changed_for_all = graph_changed && !ros2_watcher_;
   constexpr auto WAITING_CHECK_INTERVAL = std::chrono::seconds(1);
   const bool waiting_check_due =
-    graph_changed || sync_start - last_waiting_check_ >= WAITING_CHECK_INTERVAL;
+    graph_changed_for_all || sync_start - last_waiting_check_ >= WAITING_CHECK_INTERVAL;
   if (waiting_check_due) {
     last_waiting_check_ = sync_start;
   }
@@ -719,7 +744,8 @@ void BridgeManager::sync_pubsub_bridges()
     // make it again each time. The bridges' ROS 2 endpoints, of every IPC namespace, are not
     // counted: another namespace is known by the discovery agent instead.
     const bool up_front = config_.creates_up_front(topic.name);
-    const bool waiting_check = waiting_check_due || new_gossip_topics_.count(topic.name) > 0;
+    const bool waiting_check = waiting_check_due || watched_topics.count(topic.name) > 0 ||
+                               new_gossip_topics_.count(topic.name) > 0;
     std::optional<bool> plain_ros2_publisher;
     std::optional<bool> plain_ros2_subscriber;
     const auto has_other_side = [&](bool is_r2a) {
@@ -867,7 +893,8 @@ void BridgeManager::sync_pubsub_bridges()
 
   constexpr auto ROS2_FULL_SYNC_INTERVAL = std::chrono::seconds(5);
   const auto now = std::chrono::steady_clock::now();
-  const bool full_sync = graph_changed || now - last_full_ros2_sync_ >= ROS2_FULL_SYNC_INTERVAL;
+  const bool full_sync =
+    graph_changed_for_all || now - last_full_ros2_sync_ >= ROS2_FULL_SYNC_INTERVAL;
   if (full_sync) {
     last_full_ros2_sync_ = now;
     warn_if_node_name_shared();
@@ -887,7 +914,8 @@ void BridgeManager::sync_pubsub_bridges()
   }
   for (const auto & topic_name : bridged_topics) {
     const auto failed = failed_ros2_syncs_.find(topic_name);
-    const bool due = full_sync || new_topics.count(topic_name) > 0 ||
+    const bool due = full_sync || watched_topics.count(topic_name) > 0 ||
+                     new_topics.count(topic_name) > 0 ||
                      (failed != failed_ros2_syncs_.end() && retry_due(failed->second)) ||
                      receiver_retries.count(topic_name) > 0;
     if (!due) {

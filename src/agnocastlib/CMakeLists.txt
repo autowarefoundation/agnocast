@@ -58,6 +58,7 @@ add_library(agnocast SHARED
   src/node/node_interfaces/node_base.cpp src/node/node_interfaces/node_parameters.cpp src/node/node_interfaces/node_topics.cpp src/node/node_interfaces/node_clock.cpp src/node/node_interfaces/node_time_source.cpp src/node/node_interfaces/node_services.cpp src/node/node_interfaces/node_logging.cpp src/node/node_interfaces/node_graph.cpp
   src/bridge/agnocast_bridge_utils.cpp src/bridge/agnocast_bridge_config.cpp
   src/bridge/agnocast_bridge_ipc_event_loop.cpp src/bridge/agnocast_bridge_loader.cpp src/bridge/agnocast_bridge_manager.cpp
+  src/bridge/agnocast_bridge_ros2_watcher.cpp
   src/node/tf2/buffer.cpp src/node/tf2/transform_broadcaster.cpp src/node/tf2/transform_listener.cpp src/node/tf2/static_transform_broadcaster.cpp
   src/node/diagnostic_updater/diagnostic_updater.cpp
   src/vendor/rclcpp/generic_service.cpp src/vendor/rclcpp/generic_client.cpp)
@@ -80,6 +81,23 @@ target_link_libraries(agnocast
   ${diagnostic_updater_TARGETS}
   ${rosidl_typesupport_introspection_cpp_TARGETS}
 )
+
+# The bridge manager watches the ROS 2 endpoints through CycloneDDS where it is found; without it,
+# it syncs every topic on a change of the ROS 2 graph.
+find_package(CycloneDDS QUIET)
+if(CycloneDDS_FOUND)
+  # Loaded at run time, only where the RMW is CycloneDDS: libagnocast.so must not need CycloneDDS,
+  # which may be missing where it runs.
+  add_library(agnocast_cyclonedds_watcher SHARED src/bridge/agnocast_bridge_cyclonedds_watcher.cpp)
+  target_include_directories(agnocast_cyclonedds_watcher PRIVATE include)
+  target_link_libraries(agnocast_cyclonedds_watcher ${rclcpp_TARGETS} CycloneDDS::ddsc)
+  install(TARGETS agnocast_cyclonedds_watcher LIBRARY DESTINATION lib)
+  target_link_libraries(agnocast ${CMAKE_DL_LIBS})
+  target_compile_definitions(agnocast PRIVATE AGNOCAST_BRIDGE_WITH_CYCLONEDDS)
+  message(STATUS "agnocast: the bridge watches the ROS 2 endpoints through CycloneDDS")
+else()
+  message(STATUS "agnocast: CycloneDDS not found; the bridge syncs every topic on a graph change")
+endif()
 
 target_link_libraries(agnocast
   ${rcl_yaml_param_parser_LIBRARIES}
@@ -171,6 +189,31 @@ if(BUILD_TESTING)
   set_tests_properties(test_unit_${PROJECT_NAME} PROPERTIES
     ENVIRONMENT "GTEST_DEATH_TEST_STYLE=threadsafe"
   )
+
+  # The watcher of the ROS 2 endpoints, once for each RMW: the RMW is chosen for the whole process.
+  set(ros2_watcher_test_rmws)
+  if(CycloneDDS_FOUND)
+    # Only then: rmw_cyclonedds_cpp's own CMake files require CycloneDDS.
+    find_package(rmw_cyclonedds_cpp QUIET)
+    if(rmw_cyclonedds_cpp_FOUND)
+      list(APPEND ros2_watcher_test_rmws rmw_cyclonedds_cpp)
+    endif()
+  endif()
+  find_package(rmw_fastrtps_cpp QUIET)
+  if(rmw_fastrtps_cpp_FOUND)
+    list(APPEND ros2_watcher_test_rmws rmw_fastrtps_cpp)
+  endif()
+  foreach(test_rmw ${ros2_watcher_test_rmws})
+    ament_add_gmock(test_unit_bridge_ros2_watcher_${test_rmw}_${PROJECT_NAME}
+      test/unit/test_bridge_ros2_watcher.cpp
+      ENV RMW_IMPLEMENTATION=${test_rmw})
+    target_include_directories(test_unit_bridge_ros2_watcher_${test_rmw}_${PROJECT_NAME} PRIVATE include)
+    target_link_libraries(test_unit_bridge_ros2_watcher_${test_rmw}_${PROJECT_NAME} agnocast)
+    target_link_libraries(test_unit_bridge_ros2_watcher_${test_rmw}_${PROJECT_NAME}
+      ${std_msgs_TARGETS}
+      ${std_srvs_TARGETS}
+    )
+  endforeach()
 
   # tf2 broadcaster unit tests (own kmod / publish_core mocks for TFMessage capture)
   ament_add_gmock(test_unit_tf2_broadcasters_${PROJECT_NAME}
