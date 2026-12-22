@@ -911,29 +911,34 @@ void BridgeManager::sync_ros2_side(const std::string & topic_name)
     static_cast<uint32_t>(std::count_if(subscribers.begin(), subscribers.end(), is_external));
   const auto external_publishers =
     static_cast<uint32_t>(std::count_if(publishers.begin(), publishers.end(), is_external));
-  // A group's ROS 2 endpoint takes the group's QoS, so only some of the topic's ROS 2 endpoints
-  // match it, and ROS 2 counts only those. Its actual QoS is compared, the one DDS matches with.
+  // A group's ROS 2 endpoint takes the group's QoS and the part's type, so only some of the topic's
+  // ROS 2 endpoints match it, and ROS 2 counts only those. Its actual QoS is compared, the one DDS
+  // matches with, and an endpoint of another type, which DDS does not match either, is left out.
   // `deepest` is the deepest keep-last depth among the matching subscribers. Only a keep-last depth
   // counts: a keep-all subscriber gets no more than the group's depth, as from a ROS 2 publisher of
   // that depth, whatever depth its RMW reports for it.
-  const auto matching_subscribers = [&](const rclcpp::QoS & writer_qos, uint64_t & deepest) {
-    uint32_t num = 0;
-    deepest = 0;
-    for (const auto & info : subscribers) {
-      if (!is_external(info) || !ros2_qos_may_match(writer_qos, info.qos_profile())) {
-        continue;
+  const auto matching_subscribers =
+    [&](const std::string & type, const rclcpp::QoS & writer_qos, uint64_t & deepest) {
+      uint32_t num = 0;
+      deepest = 0;
+      for (const auto & info : subscribers) {
+        if (
+          !is_external(info) || info.topic_type() != type ||
+          !ros2_qos_may_match(writer_qos, info.qos_profile())) {
+          continue;
+        }
+        num++;
+        if (info.qos_profile().history() == rclcpp::HistoryPolicy::KeepLast) {
+          deepest = std::max<uint64_t>(deepest, info.qos_profile().depth());
+        }
       }
-      num++;
-      if (info.qos_profile().history() == rclcpp::HistoryPolicy::KeepLast) {
-        deepest = std::max<uint64_t>(deepest, info.qos_profile().depth());
-      }
-    }
-    return num;
-  };
-  const auto matching_publishers = [&](const rclcpp::QoS & reader_qos) {
+      return num;
+    };
+  const auto matching_publishers = [&](const std::string & type, const rclcpp::QoS & reader_qos) {
     return static_cast<uint32_t>(
       std::count_if(publishers.begin(), publishers.end(), [&](const auto & info) {
-        return is_external(info) && ros2_qos_may_match(info.qos_profile(), reader_qos);
+        return is_external(info) && info.topic_type() == type &&
+               ros2_qos_may_match(info.qos_profile(), reader_qos);
       }));
   };
 
@@ -944,7 +949,8 @@ void BridgeManager::sync_ros2_side(const std::string & topic_name)
     if (key.first != topic_name) {
       continue;
     }
-    const uint32_t ros2_peer_num = matching_publishers(part.reader->get_actual_qos());
+    const uint32_t ros2_peer_num =
+      matching_publishers(part.message_type, part.reader->get_actual_qos());
     if (ros2_peer_num != part.ros2_peer_num) {
       route_to_group(topic_name, part.sender->get_id(), true, key.second, ros2_peer_num);
       part.ros2_peer_num = ros2_peer_num;
@@ -961,7 +967,8 @@ void BridgeManager::sync_ros2_side(const std::string & topic_name)
     // writer. A transient-local group's writers, one per publisher, all take the group's QoS.
     uint64_t deepest_subscriber = 0;
     const uint32_t ros2_peer_num = matching_subscribers(
-      part.writer ? part.writer->get_actual_qos() : group_ros2_qos(key.second), deepest_subscriber);
+      part.message_type, part.writer ? part.writer->get_actual_qos() : group_ros2_qos(key.second),
+      deepest_subscriber);
     // A2R: the receiver takes as many messages as the deepest of those subscribers keeps, when it
     // starts (the latest, if transient-local) and between two wake-ups, and never fewer than the
     // group keeps. The kernel module keeps a transient-local receiver's depth per publisher, as the
@@ -1021,6 +1028,15 @@ void BridgeManager::sync_ros2_side(const std::string & topic_name)
                            : "could not route the A2R receiver: ") +
                 e.what();
       }
+    }
+  }
+  // The writers are marked once the receiver and its ROS 2 count are there, which the loop above
+  // may have just made: otherwise a writer matched with the first ROS 2 subscribers would be marked
+  // only at the next sync. The endpoint sync marks a writer that matches later.
+  for (auto it = a2r_parts_.lower_bound({topic_name, BridgeGroup{}});
+       it != a2r_parts_.end() && it->first.first == topic_name; ++it) {
+    if (it->second.pub_writers) {
+      mark_matched_writers(it->first, it->second);
     }
   }
 
