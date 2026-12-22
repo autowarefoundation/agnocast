@@ -21,6 +21,7 @@ find_package(ament_cmake REQUIRED)
 find_package(rclcpp REQUIRED)
 find_package(rclcpp_components REQUIRED)
 find_package(rcl_yaml_param_parser REQUIRED)
+find_package(yaml_cpp_vendor REQUIRED)
 find_package(rcpputils REQUIRED)
 find_package(rmw REQUIRED)
 find_package(tracetools REQUIRED)
@@ -57,7 +58,7 @@ add_library(agnocast SHARED
   src/cie_client_utils.cpp
   src/internal/service_typesupport.cpp src/internal/type_registry_writer.cpp src/internal/qos_parameters.cpp
   src/node/node_interfaces/node_base.cpp src/node/node_interfaces/node_parameters.cpp src/node/node_interfaces/node_topics.cpp src/node/node_interfaces/node_clock.cpp src/node/node_interfaces/node_time_source.cpp src/node/node_interfaces/node_services.cpp src/node/node_interfaces/node_logging.cpp src/node/node_interfaces/node_graph.cpp
-  src/bridge/agnocast_bridge_utils.cpp
+  src/bridge/agnocast_bridge_utils.cpp src/bridge/agnocast_bridge_config.cpp
   src/bridge/agnocast_bridge_ipc_event_loop.cpp src/bridge/agnocast_bridge_loader.cpp src/bridge/agnocast_bridge_manager.cpp
   src/node/tf2/buffer.cpp src/node/tf2/transform_broadcaster.cpp src/node/tf2/transform_listener.cpp src/node/tf2/static_transform_broadcaster.cpp
   src/node/diagnostic_updater/diagnostic_updater.cpp
@@ -84,13 +85,14 @@ target_link_libraries(agnocast
 
 target_link_libraries(agnocast
   ${rcl_yaml_param_parser_LIBRARIES}
+  yaml-cpp
   ${tracetools_LIBRARIES}
   ${LTTNGUST_LIBRARIES}
 )
 
 target_include_directories(agnocast PUBLIC
   $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>
-  $<INSTALL_INTERFACE:include>
+  $<INSTALL_INTERFACE:include/${PROJECT_NAME}>
   ${agnocast_ioctl_wrapper_INCLUDE_DIRS}
   ${rcl_yaml_param_parser_INCLUDE_DIRS}
   ${tracetools_INCLUDE_DIRS}
@@ -144,12 +146,12 @@ install(TARGETS agnocast
   LIBRARY DESTINATION lib
   ARCHIVE DESTINATION lib
   RUNTIME DESTINATION bin
-  INCLUDES DESTINATION include
+  INCLUDES DESTINATION include/${PROJECT_NAME}
 )
 
 install(
   DIRECTORY include/
-  DESTINATION include
+  DESTINATION include/${PROJECT_NAME}
 )
 
 find_package(Python3 REQUIRED)
@@ -198,6 +200,7 @@ if(BUILD_TESTING)
     test/unit/test_agnocast_bridge_uds.cpp
     test/unit/test_discovery_agent_auto_fork.cpp
     test/unit/test_bridge_node_name.cpp
+    test/unit/test_bridge_config.cpp
     test/unit/test_bridge_ros2_client_discovery.cpp
     test/unit/test_bridge_source_endpoint.cpp
     test/unit/test_agnocast_service_event_publisher.cpp)
@@ -476,6 +479,6 @@ if(BUILD_TESTING)
 endif()
 
 ament_export_targets(export_${PROJECT_NAME} HAS_LIBRARY_TARGET)
-ament_export_include_directories(include)
+ament_export_include_directories("include/${PROJECT_NAME}")
 ament_export_dependencies(agnocast_cie_thread_configurator agnocast_cie_config_msgs agnocast_ioctl_wrapper message_filters tf2 tf2_ros tf2_msgs geometry_msgs diagnostic_msgs diagnostic_updater)
 ament_package()

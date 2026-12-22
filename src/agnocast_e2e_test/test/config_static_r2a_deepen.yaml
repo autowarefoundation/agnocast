@@ -1,0 +1,3 @@
+topics:
+  /test_static_r2a_deepen:
+    r2a_qos: {depth: 10}

@@ -52,7 +52,7 @@ void release_subscriber_reference(const std::string &, const topic_local_id_t, c
 
 topic_local_id_t initialize_publisher(
   const std::string & topic_name, const std::string &, const rclcpp::QoS & qos, const bool,
-  const std::string &)
+  const std::string &, const std::string &)
 {
   initialize_publisher_call_count++;
   last_initialized_topic_name = topic_name;
