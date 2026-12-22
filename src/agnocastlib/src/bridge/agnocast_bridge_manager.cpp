@@ -936,22 +936,24 @@ void BridgeManager::sync_pubsub_bridges()
     const auto failed = failed_ros2_syncs_.find(topic_name);
     const bool due = full_sync || new_topics.count(topic_name) > 0 ||
                      (failed != failed_ros2_syncs_.end() && retry_due(failed->second)) ||
-                     receiver_retries.count(topic_name) > 0;
+                     receiver_retries.count(topic_name) > 0 ||
+                     held_count_topics_.count(topic_name) > 0;
     if (!due) {
       continue;
     }
     // One topic whose ROS 2 side cannot be synced does not stop the others.
-    try_sync_ros2_side(topic_name);
+    try_sync_ros2_side(topic_name, false);
   }
+  held_count_topics_.clear();
   for (auto it = failed_ros2_syncs_.begin(); it != failed_ros2_syncs_.end();) {
     it = bridged_topics.count(it->first) > 0 ? std::next(it) : failed_ros2_syncs_.erase(it);
   }
 }
 
-void BridgeManager::try_sync_ros2_side(const std::string & topic_name)
+void BridgeManager::try_sync_ros2_side(const std::string & topic_name, bool hold_counts)
 {
   try {
-    sync_ros2_side(topic_name);
+    sync_ros2_side(topic_name, hold_counts);
     failed_ros2_syncs_.erase(topic_name);
   } catch (const std::exception & e) {
     if (note_failure(failed_ros2_syncs_[topic_name], e.what())) {
@@ -995,7 +997,8 @@ void BridgeManager::start_waiting_a2r_receivers()
     if (failed != failed_ros2_syncs_.end() && !retry_due(failed->second)) {
       continue;
     }
-    try_sync_ros2_side(topic_name);
+    held_count_topics_.insert(topic_name);
+    try_sync_ros2_side(topic_name, true);
   }
 }
 
@@ -1124,7 +1127,7 @@ void BridgeManager::warn_if_node_name_shared()
   node_name_shared_ = shared;
 }
 
-void BridgeManager::sync_ros2_side(const std::string & topic_name)
+void BridgeManager::sync_ros2_side(const std::string & topic_name, bool hold_counts)
 {
   // The bridge's own endpoints are all on the container node.
   const std::string self_name = container_node_->get_name();
@@ -1227,6 +1230,9 @@ void BridgeManager::sync_ros2_side(const std::string & topic_name)
             true);
           part.receiver_paused = true;
           part.ros2_peer_num = 0;
+          // A subscriber that comes back is new to start_waiting_a2r_receivers(), whatever the
+          // count was before.
+          last_subscriber_counts_.erase(topic_name);
         } catch (const std::exception & e) {
           error = std::string("could not pause the A2R receiver: ") + e.what();
         }
@@ -1236,9 +1242,11 @@ void BridgeManager::sync_ros2_side(const std::string & topic_name)
       }
       continue;
     }
+    const uint32_t counted_peer_num =
+      hold_counts && !part.qos.agnocast.qos_is_transient_local ? part.ros2_peer_num : ros2_peer_num;
     if (!part.receiver) {
       if (retry_due(part.receiver_retry)) {
-        start_a2r_receiver(key, part, depth, ros2_peer_num);
+        start_a2r_receiver(key, part, depth, counted_peer_num);
       }
       continue;
     }
@@ -1255,14 +1263,14 @@ void BridgeManager::sync_ros2_side(const std::string & topic_name)
                 std::to_string(depth) + ": " + raise_error;
       }
     }
-    if (part.receiver_paused || ros2_peer_num != part.ros2_peer_num) {
+    if (part.receiver_paused || counted_peer_num != part.ros2_peer_num) {
       const bool resuming = part.receiver_paused;
       try {
         route_part(
           topic_name, part.receiver->get_id(), false, key.second, part.qos.ros2.has_value(),
-          ros2_peer_num);
+          counted_peer_num);
         part.receiver_paused = false;
-        part.ros2_peer_num = ros2_peer_num;
+        part.ros2_peer_num = counted_peer_num;
       } catch (const std::exception & e) {
         error = std::string(
                   resuming ? "could not resume the A2R receiver: "
@@ -1281,7 +1289,9 @@ void BridgeManager::sync_ros2_side(const std::string & topic_name)
     }
   }
 
-  write_ros2_nums(topic_name, external_subscribers, external_publishers);
+  if (!hold_counts) {
+    write_ros2_nums(topic_name, external_subscribers, external_publishers);
+  }
   // Tried again with the topic's next ROS 2 sync.
   if (!error.empty()) {
     throw std::runtime_error(error);

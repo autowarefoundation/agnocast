@@ -252,6 +252,9 @@ private:
   std::unordered_map<std::string, RetryState> failed_ros2_syncs_;
   // See topics_with_new_subscribers().
   std::map<std::string, size_t> last_subscriber_counts_;
+  // The topics synced with their counts held since the last sync_pubsub_bridges(), which is to
+  // write the counts.
+  std::set<std::string> held_count_topics_;
   // Whether another ROS 2 node had the container node's name at the last full sync.
   bool node_name_shared_ = false;
 
@@ -312,11 +315,15 @@ private:
   // Makes or drops the A2R receivers of the topic, raises the depths of its bridge endpoints to
   // follow the ROS 2 endpoints outside the bridge, and writes their numbers to the kernel module.
   // Throws if a depth cannot be raised or the numbers cannot be written.
-  void sync_ros2_side(const std::string & topic_name);
+  // `hold_counts` leaves the numbers of ROS 2 subscribers as they are, but for the transient-local
+  // groups, whose publishers count them only once their writer has matched them.
+  void sync_ros2_side(const std::string & topic_name, bool hold_counts);
   // sync_ros2_side(), with a failure noted for a later try and logged instead of thrown.
-  void try_sync_ros2_side(const std::string & topic_name);
+  void try_sync_ros2_side(const std::string & topic_name, bool hold_counts);
   // Syncs the ROS 2 side of the topics that have an A2R receiver not made yet or paused and got
-  // ROS 2 subscribers. The rest of a change of the graph is left to sync_pubsub_bridges().
+  // ROS 2 subscribers. The rest of a change of the graph is left to sync_pubsub_bridges(), and so
+  // are the counts: a subscriber just found in the graph may not be matched with the bridge's
+  // writer yet, and an Agnocast publisher that waits for it to publish once would lose the message.
   void start_waiting_a2r_receivers();
   // Makes a writer for each of the group's publishers that has none, and drops those of the
   // publishers that are gone. `listed_at` is when the endpoints were listed.
