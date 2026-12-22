@@ -153,24 +153,6 @@ public:
   }
 
   /**
-   * @brief Return the number of Agnocast subscribers in the publisher's own process.
-   * @deprecated Renamed to get_intra_process_subscription_count(). Note that
-   * get_subscription_count() now includes these subscribers, so adding the two together
-   * double-counts them.
-   * @return Agnocast same-process subscriber count.
-   */
-  AGNOCAST_PUBLIC
-  uint32_t get_intra_subscription_count() const
-  {
-    RCLCPP_WARN_ONCE(
-      logger,
-      "PublisherBase::get_intra_subscription_count() is deprecated. Use "
-      "get_intra_process_subscription_count() instead. Note that get_subscription_count() now "
-      "includes these subscribers, so adding the two together double-counts them.");
-    return get_intra_process_subscription_count();
-  }
-
-  /**
    * @brief Return the QoS passed at construction with any `qos_overriding_options` applied.
    *
    * Unlike `rclcpp::PublisherBase::get_actual_qos()`, the value is not RMW-resolved:
