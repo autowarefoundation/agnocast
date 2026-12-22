@@ -88,8 +88,13 @@ target_link_libraries(agnocast
 # it syncs every topic on a change of the ROS 2 graph.
 find_package(CycloneDDS QUIET)
 if(CycloneDDS_FOUND)
-  # Not exported: the packages that use agnocastlib need not find CycloneDDS.
-  target_link_libraries(agnocast $<BUILD_INTERFACE:CycloneDDS::ddsc>)
+  # Loaded at run time, only where the RMW is CycloneDDS: libagnocast.so must not need CycloneDDS,
+  # which may be missing where it runs.
+  add_library(agnocast_cyclonedds_watcher SHARED src/bridge/agnocast_bridge_cyclonedds_watcher.cpp)
+  target_include_directories(agnocast_cyclonedds_watcher PRIVATE include)
+  target_link_libraries(agnocast_cyclonedds_watcher ${rclcpp_TARGETS} CycloneDDS::ddsc)
+  install(TARGETS agnocast_cyclonedds_watcher LIBRARY DESTINATION lib)
+  target_link_libraries(agnocast ${CMAKE_DL_LIBS})
   target_compile_definitions(agnocast PRIVATE AGNOCAST_BRIDGE_WITH_CYCLONEDDS)
   message(STATUS "agnocast: the bridge watches the ROS 2 endpoints through CycloneDDS")
 else()

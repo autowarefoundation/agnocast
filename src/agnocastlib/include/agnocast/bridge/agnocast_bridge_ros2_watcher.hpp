@@ -25,3 +25,8 @@ public:
 };
 
 }  // namespace agnocast
+
+// In libagnocast_cyclonedds_watcher.so, which create() loads only where the RMW is CycloneDDS:
+// libagnocast.so itself must load where CycloneDDS is not installed. The caller owns the result.
+extern "C" agnocast::Ros2EndpointWatcher * agnocast_create_cyclonedds_watcher(
+  const rclcpp::Logger & logger, size_t domain_id);
