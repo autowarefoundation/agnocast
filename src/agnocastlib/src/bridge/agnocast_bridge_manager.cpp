@@ -710,8 +710,8 @@ void BridgeManager::sync_pubsub_bridges()
           publisher_ids.insert(ep.id);
         }
       }
-      it->second.publisher_num = publisher_ids.size();
       sync_pub_writers(it->first, it->second, publisher_ids, listed_at);
+      mark_matched_writers(it->first, it->second);
     }
   }
 
@@ -917,29 +917,34 @@ void BridgeManager::sync_ros2_side(const std::string & topic_name)
     static_cast<uint32_t>(std::count_if(subscribers.begin(), subscribers.end(), is_external));
   const auto external_publishers =
     static_cast<uint32_t>(std::count_if(publishers.begin(), publishers.end(), is_external));
-  // A group's ROS 2 endpoint takes the group's QoS, so only some of the topic's ROS 2 endpoints
-  // match it, and ROS 2 counts only those. Its actual QoS is compared, the one DDS matches with.
+  // A group's ROS 2 endpoint takes the group's QoS and the part's type, so only some of the topic's
+  // ROS 2 endpoints match it, and ROS 2 counts only those. Its actual QoS is compared, the one DDS
+  // matches with, and an endpoint of another type, which DDS does not match either, is left out.
   // `deepest` is the deepest keep-last depth among the matching subscribers. Only a keep-last depth
   // counts: a keep-all subscriber gets no more than the group's depth, as from a ROS 2 publisher of
   // that depth, whatever depth its RMW reports for it.
-  const auto matching_subscribers = [&](const rclcpp::QoS & writer_qos, uint64_t & deepest) {
-    uint32_t num = 0;
-    deepest = 0;
-    for (const auto & info : subscribers) {
-      if (!is_external(info) || !ros2_qos_may_match(writer_qos, info.qos_profile())) {
-        continue;
+  const auto matching_subscribers =
+    [&](const std::string & type, const rclcpp::QoS & writer_qos, uint64_t & deepest) {
+      uint32_t num = 0;
+      deepest = 0;
+      for (const auto & info : subscribers) {
+        if (
+          !is_external(info) || info.topic_type() != type ||
+          !ros2_qos_may_match(writer_qos, info.qos_profile())) {
+          continue;
+        }
+        num++;
+        if (info.qos_profile().history() == rclcpp::HistoryPolicy::KeepLast) {
+          deepest = std::max<uint64_t>(deepest, info.qos_profile().depth());
+        }
       }
-      num++;
-      if (info.qos_profile().history() == rclcpp::HistoryPolicy::KeepLast) {
-        deepest = std::max<uint64_t>(deepest, info.qos_profile().depth());
-      }
-    }
-    return num;
-  };
-  const auto matching_publishers = [&](const rclcpp::QoS & reader_qos) {
+      return num;
+    };
+  const auto matching_publishers = [&](const std::string & type, const rclcpp::QoS & reader_qos) {
     return static_cast<uint32_t>(
       std::count_if(publishers.begin(), publishers.end(), [&](const auto & info) {
-        return is_external(info) && ros2_qos_may_match(info.qos_profile(), reader_qos);
+        return is_external(info) && info.topic_type() == type &&
+               ros2_qos_may_match(info.qos_profile(), reader_qos);
       }));
   };
 
@@ -950,7 +955,8 @@ void BridgeManager::sync_ros2_side(const std::string & topic_name)
     if (key.first != topic_name) {
       continue;
     }
-    const uint32_t ros2_peer_num = matching_publishers(part.reader->get_actual_qos());
+    const uint32_t ros2_peer_num =
+      matching_publishers(part.message_type, part.reader->get_actual_qos());
     if (ros2_peer_num != part.ros2_peer_num) {
       route_to_group(topic_name, part.sender->get_id(), true, key.second, ros2_peer_num);
       part.ros2_peer_num = ros2_peer_num;
@@ -967,20 +973,15 @@ void BridgeManager::sync_ros2_side(const std::string & topic_name)
     // writer. A transient-local group's writers, one per publisher, all take the group's QoS.
     uint64_t deepest_subscriber = 0;
     const uint32_t ros2_peer_num = matching_subscribers(
-      part.writer ? part.writer->get_actual_qos() : group_ros2_qos(key.second), deepest_subscriber);
+      part.message_type, part.writer ? part.writer->get_actual_qos() : group_ros2_qos(key.second),
+      deepest_subscriber);
     // A2R: the receiver takes as many messages as the deepest of those subscribers keeps, when it
     // starts (the latest, if transient-local) and between two wake-ups, and never fewer than the
-    // group keeps. A transient-local receiver takes the group's depth of every publisher, newest
-    // first across them all: otherwise a shallow ROS 2 subscriber that comes first would let it
-    // skip the older publishers' history for good, and the per-publisher writers could not hand
-    // it to a deeper one that comes later.
-    uint64_t wanted_depth = std::max<uint64_t>(deepest_subscriber, key.second.qos_depth);
-    if (part.pub_writers) {
-      wanted_depth = std::max<uint64_t>(
-        wanted_depth,
-        static_cast<uint64_t>(key.second.qos_depth) * std::max<size_t>(part.publisher_num, 1));
-    }
-    const uint32_t depth = bridge_depth(wanted_depth);
+    // group keeps. The kernel module keeps a transient-local receiver's depth per publisher, as the
+    // per-publisher writers do, so a publisher that publishes often does not push out the history
+    // of one that publishes rarely.
+    const uint32_t depth =
+      bridge_depth(std::max<uint64_t>(deepest_subscriber, key.second.qos_depth));
     // A transient-local receiver, once started, keeps running without ROS 2 subscribers, so that
     // its writers' history stays current: a ROS 2 subscriber that comes later gets the latest
     // messages, as from a ROS 2 publisher, and not the ones from before a pause followed by the
@@ -1033,6 +1034,15 @@ void BridgeManager::sync_ros2_side(const std::string & topic_name)
                            : "could not route the A2R receiver: ") +
                 e.what();
       }
+    }
+  }
+  // The writers are marked once the receiver and its ROS 2 count are there, which the loop above
+  // may have just made: otherwise a writer matched with the first ROS 2 subscribers would be marked
+  // only at the next sync. The endpoint sync marks a writer that matches later.
+  for (auto it = a2r_parts_.lower_bound({topic_name, BridgeGroup{}});
+       it != a2r_parts_.end() && it->first.first == topic_name; ++it) {
+    if (it->second.pub_writers) {
+      mark_matched_writers(it->first, it->second);
     }
   }
 
@@ -1216,6 +1226,49 @@ void BridgeManager::sync_pub_writers(
       id, PublisherWriterTable::Entry{std::move(made), std::chrono::steady_clock::now()});
   }
   part.pub_writer_retry = RetryState{};
+}
+
+void BridgeManager::mark_matched_writers(const PartKey & key, A2RPart & part)
+{
+  // With no ROS 2 subscriber counted, there is nothing to count yet; a writer is marked once it has
+  // matched the first ones.
+  if (!part.receiver || part.ros2_peer_num == 0) {
+    return;
+  }
+  const auto & topic_name = key.first;
+  auto & table = *part.pub_writers;
+  std::vector<std::pair<topic_local_id_t, std::shared_ptr<rclcpp::GenericPublisher>>> unmarked;
+  {
+    std::lock_guard<std::mutex> lock(table.mtx);
+    for (const auto & [id, entry] : table.entries) {
+      if (!entry.marked_matched) {
+        unmarked.emplace_back(id, entry.writer);
+      }
+    }
+  }
+  for (const auto & [id, writer] : unmarked) {
+    // Counts every ROS 2 subscriber the writer has matched, the bridge's own included, so it can
+    // reach the receiver's count a little before all of those it counts have matched.
+    if (writer->get_subscription_count() < part.ros2_peer_num) {
+      continue;
+    }
+    struct ioctl_set_bridge_writer_matched_args args = {};
+    args.topic_name = {topic_name.c_str(), topic_name.size()};
+    args.publisher_id = id;
+    if (ioctl(agnocast_fd, AGNOCAST_SET_BRIDGE_WRITER_MATCHED_CMD, &args) < 0) {
+      // EINVAL: the publisher is gone, and its writer goes with the next sync.
+      if (errno != EINVAL && note_failure(part.writer_matched_retry, strerror(errno))) {
+        RCLCPP_WARN(
+          logger_, "Failed to mark a writer of the A2R bridge of '%s' as matched: %s",
+          topic_name.c_str(), strerror(errno));
+      }
+      continue;
+    }
+    std::lock_guard<std::mutex> lock(table.mtx);
+    if (const auto it = table.entries.find(id); it != table.entries.end()) {
+      it->second.marked_matched = true;
+    }
+  }
 }
 
 void BridgeManager::stop_group(const rclcpp::CallbackGroup::SharedPtr & group)
