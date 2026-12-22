@@ -6,6 +6,7 @@
 #include <chrono>
 #include <cstdlib>
 #include <fstream>
+#include <optional>
 #include <stdexcept>
 #include <string>
 #include <vector>
@@ -240,6 +241,23 @@ TEST_F(BridgeConfigTest, domain_bridge_config_paths_from_the_variable)
   EXPECT_EQ(
     agnocast::domain_bridge_config_paths(), (std::vector<std::string>{"/x.yaml", "/y.yaml"}));
   unsetenv("AGNOCAST_DOMAIN_BRIDGE_CONFIG");
+}
+
+// path_ stands for the default file: it exists, as /etc/agnocast/bridge.yaml would.
+TEST_F(BridgeConfigTest, static_config_path_from_the_variable_or_the_default_file)
+{
+  const std::string missing = path_ + ".missing";
+
+  setenv("AGNOCAST_BRIDGE_STATIC_CONFIG", "/x.yaml", 1);
+  EXPECT_EQ(agnocast::static_config_path(path_), std::optional<std::string>("/x.yaml"));
+
+  // Set but empty: no config, even with the default file there.
+  setenv("AGNOCAST_BRIDGE_STATIC_CONFIG", "", 1);
+  EXPECT_EQ(agnocast::static_config_path(path_), std::nullopt);
+
+  unsetenv("AGNOCAST_BRIDGE_STATIC_CONFIG");
+  EXPECT_EQ(agnocast::static_config_path(path_), std::optional<std::string>(path_));
+  EXPECT_EQ(agnocast::static_config_path(missing), std::nullopt);
 }
 
 using agnocast::BridgeGossipPeers;

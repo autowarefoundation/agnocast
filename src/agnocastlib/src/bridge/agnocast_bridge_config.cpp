@@ -422,21 +422,33 @@ bool BridgeGossipPeers::has(const std::string & topic_name, bool is_r2a) const
   return until_.count({topic_name, is_r2a}) > 0;
 }
 
+std::optional<std::string> static_config_path(const std::string & default_path)
+{
+  if (const char * env = std::getenv(STATIC_CONFIG_ENV); env != nullptr) {
+    return *env != '\0' ? std::optional<std::string>(env) : std::nullopt;
+  }
+  std::error_code ec;
+  if (std::filesystem::is_regular_file(default_path, ec)) {
+    return default_path;
+  }
+  return std::nullopt;
+}
+
 BridgeConfig load_bridge_config(const rclcpp::Logger & logger)
 {
-  const char * env = std::getenv(STATIC_CONFIG_ENV);
-  if (env == nullptr || *env == '\0') {
+  const auto config_path = static_config_path();
+  if (!config_path) {
     RCLCPP_INFO(
       logger,
-      "No bridge static config (%s is not set): every topic is created at startup, split by "
-      "QoS",
-      STATIC_CONFIG_ENV);
+      "No bridge static config (%s is empty, or not set and %s is not there): every topic is "
+      "created at startup, split by QoS",
+      STATIC_CONFIG_ENV, BRIDGE_STATIC_CONFIG_DEFAULT_PATH);
     return BridgeConfig{};
   }
   BridgeConfig config;
   std::vector<std::string> skipped;
   try {
-    config = parse_bridge_config_file(env, skipped);
+    config = parse_bridge_config_file(*config_path, skipped);
   } catch (const std::exception & e) {
     RCLCPP_ERROR(
       logger,
@@ -446,7 +458,8 @@ BridgeConfig load_bridge_config(const rclcpp::Logger & logger)
     return BridgeConfig{};
   }
   for (const auto & reason : skipped) {
-    RCLCPP_ERROR(logger, "Skipped in the bridge static config '%s': %s", env, reason.c_str());
+    RCLCPP_ERROR(
+      logger, "Skipped in the bridge static config '%s': %s", config_path->c_str(), reason.c_str());
   }
   // The domain_bridge configs matter only when some topic waits, unlisted or written: the topics
   // they bridge are then still made at startup, so that a cross-domain one does not wait for
@@ -466,7 +479,7 @@ BridgeConfig load_bridge_config(const rclcpp::Logger & logger)
     logger,
     "Bridge static config '%s': unlisted_topics.wait_for_ros2=%s, %zu topics, %zu "
     "from domain_bridge configs",
-    env, config.unlisted_wait_for_ros2 ? "true" : "false", config.topics.size(),
+    config_path->c_str(), config.unlisted_wait_for_ros2 ? "true" : "false", config.topics.size(),
     config.domain_bridge_topics.size());
   return config;
 }

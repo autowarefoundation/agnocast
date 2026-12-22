@@ -78,6 +78,17 @@ std::set<std::string> parse_domain_bridge_topics(const std::string & path);
 // separated), or else /etc/agnocast/domain_bridge.yaml and /etc/agnocast/domain_bridge.d/*.yaml.
 std::vector<std::string> domain_bridge_config_paths();
 
+// The bridge static config read when AGNOCAST_BRIDGE_STATIC_CONFIG is not set, next to the
+// domain_bridge config: one file for every application on the machine, as the bridge manager of an
+// IPC namespace and domain serves them all.
+constexpr const char * BRIDGE_STATIC_CONFIG_DEFAULT_PATH = "/etc/agnocast/bridge.yaml";
+
+// The bridge static config to read: the file AGNOCAST_BRIDGE_STATIC_CONFIG names, or else
+// `default_path` if it is a file. The variable set but empty means no config, even with the default
+// file there, so that one run can do without it. std::nullopt means no config.
+std::optional<std::string> static_config_path(
+  const std::string & default_path = BRIDGE_STATIC_CONFIG_DEFAULT_PATH);
+
 // The QoS the bridge parts of a group are made with. For a group of one QoS, the group's own; for
 // a static-QoS group, the Agnocast side from all its Agnocast endpoints and the ROS 2 side from the
 // static config.
@@ -141,9 +152,9 @@ bool makes_bridge_group(
   return up_front || made || (waiting_check && has_other_side());
 }
 
-// Reads the file AGNOCAST_BRIDGE_STATIC_CONFIG points at, and the domain_bridge configs when
-// unlisted topics wait, and logs which config is in use and every value skipped. Without the
-// variable, or when the file cannot be read (logged as an error), returns a config not in effect.
+// Reads the bridge static config (see static_config_path()), and the domain_bridge configs when
+// any topic waits, and logs which config is in use and every value skipped. Without a config,
+// or when the file cannot be read (logged as an error), returns a config not in effect.
 BridgeConfig load_bridge_config(const rclcpp::Logger & logger);
 
 }  // namespace agnocast
