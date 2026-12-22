@@ -99,33 +99,33 @@ TEST_F(CollectExternalRos2ClientServiceNamesTest, returns_empty_for_a_null_node)
 
 #include <gtest/gtest.h>
 
-#include <algorithm>
 #include <chrono>
 #include <memory>
-#include <set>
 #include <string>
 #include <thread>
 
 namespace
 {
 
-constexpr const char * PLAIN_CLIENT = "/agnocast_collect_services_test/plain_client";
-constexpr const char * BRIDGE_CLIENT = "/agnocast_collect_services_test/bridge_client";
-constexpr const char * OWN_CLIENT = "/agnocast_collect_services_test/own_client";
-constexpr const char * PLAIN_SERVICE = "/agnocast_collect_services_test/plain_service";
-constexpr const char * BRIDGE_SERVICE = "/agnocast_collect_services_test/bridge_service";
-constexpr const char * OWN_SERVICE_OF_SELF = "/agnocast_collect_services_test/own_service";
+constexpr const char * PLAIN_CLIENT = "/agnocast_service_endpoint_test/plain_client";
+constexpr const char * BRIDGE_CLIENT = "/agnocast_service_endpoint_test/bridge_client";
+constexpr const char * OWN_CLIENT = "/agnocast_service_endpoint_test/own_client";
+constexpr const char * PLAIN_SERVICE = "/agnocast_service_endpoint_test/plain_service";
+constexpr const char * BRIDGE_SERVICE = "/agnocast_service_endpoint_test/bridge_service";
+constexpr const char * OWN_SERVICE_OF_SELF = "/agnocast_service_endpoint_test/own_service";
 
-class CollectRos2ServiceNamesTest : public ::testing::Test
+class HasRos2ServiceEndpointTest : public ::testing::Test
 {
 protected:
+  using Srv = rcl_interfaces::srv::GetParameters;
+
   void SetUp() override
   {
     rclcpp::init(0, nullptr);
-    self_ = std::make_shared<rclcpp::Node>("agnocast_bridge_node_collect_services_test_self");
-    plain_ = std::make_shared<rclcpp::Node>("agnocast_collect_services_test_plain");
+    self_ = std::make_shared<rclcpp::Node>("agnocast_bridge_node_service_endpoint_test_self");
+    plain_ = std::make_shared<rclcpp::Node>("agnocast_service_endpoint_test_plain");
     // The node of another bridge manager.
-    bridge_ = std::make_shared<rclcpp::Node>("agnocast_bridge_node_collect_services_test_other");
+    bridge_ = std::make_shared<rclcpp::Node>("agnocast_bridge_node_service_endpoint_test_other");
   }
 
   void TearDown() override
@@ -136,22 +136,39 @@ protected:
     rclcpp::shutdown();
   }
 
-  // Graph updates are asynchronous: waits until every name of `expected` shows up. Other nodes may
-  // share the ROS domain, so only the names the tests own are asserted on.
-  std::set<std::string> collect_until(
-    const bool clients, const bool skip_bridges, const std::set<std::string> & expected)
+  bool has(const std::string & service, const bool client, const bool skip_bridges) const
+  {
+    return agnocast::has_ros2_service_endpoint(*self_, service, client, skip_bridges);
+  }
+
+  // Graph updates are asynchronous: waits until the endpoint shows up.
+  bool shows_up(const std::string & service, const bool client, const bool skip_bridges) const
   {
     const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(10);
-    while (true) {
-      auto names = agnocast::collect_ros2_service_names(self_.get(), clients, skip_bridges);
-      const bool all = std::all_of(expected.begin(), expected.end(), [&names](const auto & name) {
-        return names.count(name) > 0;
-      });
-      if (all || std::chrono::steady_clock::now() >= deadline) {
-        return names;
+    while (!has(service, client, skip_bridges)) {
+      if (std::chrono::steady_clock::now() >= deadline) {
+        return false;
       }
       std::this_thread::sleep_for(std::chrono::milliseconds(50));
     }
+    return true;
+  }
+
+  // Waits until the graph has the request topic's endpoint, whichever node holds it, so that its
+  // absence from has_ros2_service_endpoint() is a real exclusion.
+  bool in_graph(const std::string & service, const bool client) const
+  {
+    const std::string topic = "rq" + service + "Request";
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(10);
+    while ((client ? self_->get_publishers_info_by_topic(topic, true)
+                   : self_->get_subscriptions_info_by_topic(topic, true))
+             .empty()) {
+      if (std::chrono::steady_clock::now() >= deadline) {
+        return false;
+      }
+      std::this_thread::sleep_for(std::chrono::milliseconds(50));
+    }
+    return true;
   }
 
   rclcpp::Node::SharedPtr self_;
@@ -159,42 +176,60 @@ protected:
   rclcpp::Node::SharedPtr bridge_;
 };
 
-TEST_F(CollectRos2ServiceNamesTest, clients_without_the_bridges)
+TEST_F(HasRos2ServiceEndpointTest, clients_without_the_bridges)
 {
-  using Srv = rcl_interfaces::srv::GetParameters;
   auto plain = plain_->create_client<Srv>(PLAIN_CLIENT);
   auto bridge = bridge_->create_client<Srv>(BRIDGE_CLIENT);
   auto own = self_->create_client<Srv>(OWN_CLIENT);
 
-  // With the bridges first: once the other bridge's client shows up, discovery has run, so its
-  // absence below is a real exclusion.
-  const auto with_bridges = collect_until(true, false, {PLAIN_CLIENT, BRIDGE_CLIENT});
-  ASSERT_EQ(with_bridges.count(BRIDGE_CLIENT), 1U);
-  EXPECT_EQ(with_bridges.count(OWN_CLIENT), 0U);
-
-  const auto names = agnocast::collect_ros2_service_names(self_.get(), true, true);
-  EXPECT_EQ(names.count(PLAIN_CLIENT), 1U);
-  EXPECT_EQ(names.count(BRIDGE_CLIENT), 0U);
-  EXPECT_EQ(names.count(OWN_CLIENT), 0U);
+  EXPECT_TRUE(shows_up(PLAIN_CLIENT, true, true));
+  EXPECT_TRUE(shows_up(BRIDGE_CLIENT, true, false));
+  EXPECT_FALSE(has(BRIDGE_CLIENT, true, true));
+  ASSERT_TRUE(in_graph(OWN_CLIENT, true));
+  EXPECT_FALSE(has(OWN_CLIENT, true, false));
+  // A client is not a service.
+  EXPECT_FALSE(has(PLAIN_CLIENT, false, false));
 }
 
-TEST_F(CollectRos2ServiceNamesTest, services_of_every_node_but_self)
+TEST_F(HasRos2ServiceEndpointTest, services_of_every_node_but_self)
 {
-  using Srv = rcl_interfaces::srv::GetParameters;
   const auto handle = [](const std::shared_ptr<Srv::Request>, std::shared_ptr<Srv::Response>) {};
   auto plain = plain_->create_service<Srv>(PLAIN_SERVICE, handle);
   auto bridge = bridge_->create_service<Srv>(BRIDGE_SERVICE, handle);
   auto own = self_->create_service<Srv>(OWN_SERVICE_OF_SELF, handle);
 
-  const auto names = collect_until(false, false, {PLAIN_SERVICE, BRIDGE_SERVICE});
-  EXPECT_EQ(names.count(PLAIN_SERVICE), 1U);
-  EXPECT_EQ(names.count(BRIDGE_SERVICE), 1U);
-  EXPECT_EQ(names.count(OWN_SERVICE_OF_SELF), 0U);
+  EXPECT_TRUE(shows_up(PLAIN_SERVICE, false, false));
+  EXPECT_TRUE(shows_up(BRIDGE_SERVICE, false, false));
+  ASSERT_TRUE(in_graph(OWN_SERVICE_OF_SELF, false));
+  EXPECT_FALSE(has(OWN_SERVICE_OF_SELF, false, false));
+  // A service is not a client.
+  EXPECT_FALSE(has(PLAIN_SERVICE, true, false));
 }
 
-TEST_F(CollectRos2ServiceNamesTest, returns_empty_for_a_null_node)
+// ROS 2 allows two nodes of one name, and a query by node name answers for one of them only when
+// they are in different processes. Each node has its own context here, which stands for its own
+// process.
+TEST_F(HasRos2ServiceEndpointTest, clients_of_both_nodes_that_share_a_name)
 {
-  EXPECT_TRUE(agnocast::collect_ros2_service_names(nullptr, true, true).empty());
+  const auto make_node = [](const rclcpp::Context::SharedPtr & context) {
+    context->init(0, nullptr);
+    return std::make_shared<rclcpp::Node>(
+      "agnocast_service_endpoint_test_namesake", rclcpp::NodeOptions().context(context));
+  };
+  const auto first_context = std::make_shared<rclcpp::Context>();
+  const auto second_context = std::make_shared<rclcpp::Context>();
+  {
+    const auto first = make_node(first_context);
+    const auto second = make_node(second_context);
+    const auto client_of_first = first->create_client<Srv>("/agnocast_service_endpoint_test/first");
+    const auto client_of_second =
+      second->create_client<Srv>("/agnocast_service_endpoint_test/second");
+
+    EXPECT_TRUE(shows_up("/agnocast_service_endpoint_test/first", true, true));
+    EXPECT_TRUE(shows_up("/agnocast_service_endpoint_test/second", true, true));
+  }
+  first_context->shutdown("the test is over");
+  second_context->shutdown("the test is over");
 }
 
 }  // namespace

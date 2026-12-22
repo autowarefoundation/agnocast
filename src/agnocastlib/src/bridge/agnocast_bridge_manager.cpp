@@ -1475,6 +1475,9 @@ void BridgeManager::show_service(const BridgeMsgServicePayload & payload, const 
 
   // Looked at by sync_r2a_services(), once for all the waiting services: many register at startup.
   if (!peer_seen && !config_.creates_service_up_front(service_name)) {
+    // A failed try kept from an earlier registration may have another type: retried, it would take
+    // this one out of the waiting services and bridge the name with the old type.
+    failed_services_.erase(service_name);
     waiting_r2a_services_[service_name] = payload;
     return;
   }
@@ -1566,6 +1569,20 @@ void BridgeManager::show_service(const BridgeMsgServicePayload & payload, const 
   }
 }
 
+bool BridgeManager::has_ros2_service_peer(const std::string & service_name, const bool is_r2a)
+{
+  // A failed graph query must not end the worker thread, and with it the manager. Only a bridge not
+  // yet made asks, so nothing is dropped, and the next check asks again.
+  try {
+    return has_ros2_service_endpoint(*container_node_, service_name, is_r2a, is_r2a);
+  } catch (const std::exception & e) {
+    RCLCPP_WARN_THROTTLE(
+      logger_, *clock_, LIST_FAILURE_WARN_INTERVAL_MS, "Failed to look up the ROS 2 %s of '%s': %s",
+      is_r2a ? "clients" : "services", service_name.c_str(), e.what());
+    return false;
+  }
+}
+
 void BridgeManager::sync_r2a_services()
 {
   for (auto it = r2a_services_.begin(); it != r2a_services_.end();) {
@@ -1612,7 +1629,6 @@ void BridgeManager::sync_r2a_services()
   }
   service_gossip_due_ = false;
   last_r2a_service_waiting_check_ = now;
-  std::optional<std::set<std::string>> ros2_clients;  // looked up once, if needed
   std::vector<BridgeMsgServicePayload> seen;
   for (auto it = waiting_r2a_services_.begin(); it != waiting_r2a_services_.end();) {
     const auto view = view_request_topic(it->first);
@@ -1620,14 +1636,7 @@ void BridgeManager::sync_r2a_services()
       it = waiting_r2a_services_.erase(it);
       continue;
     }
-    bool peer = service_gossip_peers_.has(it->first, true);
-    if (!peer) {
-      if (!ros2_clients) {
-        ros2_clients = collect_ros2_service_names(container_node_.get(), true, true);
-      }
-      peer = ros2_clients->count(it->first) > 0;
-    }
-    if (peer) {
+    if (service_gossip_peers_.has(it->first, true) || has_ros2_service_peer(it->first, true)) {
       seen.push_back(it->second);
     }
     ++it;
@@ -1868,8 +1877,7 @@ void BridgeManager::show_a2r_client(const BridgeMsgServicePayload & payload)
 }
 
 void BridgeManager::show_a2r_client(
-  const std::string & service_name, const std::string & service_type,
-  const std::set<std::string> * ros2_services)
+  const std::string & service_name, const std::string & service_type, const bool peer_seen)
 {
   if (const auto shown = a2r_services_.find(service_name); shown != a2r_services_.end()) {
     // The bridge keeps its type while its Agnocast clients live. Agnocast does not check a client's
@@ -1891,9 +1899,7 @@ void BridgeManager::show_a2r_client(
   if (!view.ok || view.servers > 0) {
     return;
   }
-  if (
-    !config_.creates_service_up_front(service_name) &&
-    (ros2_services == nullptr || ros2_services->count(service_name) == 0)) {
+  if (!peer_seen && !config_.creates_service_up_front(service_name)) {
     return;  // waits for a ROS 2 service, looked at by sync_a2r_services()
   }
   rclcpp::CallbackGroup::SharedPtr group;
@@ -1944,7 +1950,6 @@ void BridgeManager::sync_a2r_services()
   // The names not bridged: bridge those whose Agnocast service went away, and forget those whose
   // Agnocast clients are gone. One the static config makes wait is bridged once a ROS 2 service of
   // the name exists, the R2A bridge of another IPC namespace's included.
-  std::optional<std::set<std::string>> ros2_services;  // looked up once, if needed
   for (auto it = a2r_client_types_.begin(); it != a2r_client_types_.end();) {
     if (a2r_services_.count(it->first) > 0) {
       ++it;
@@ -1957,10 +1962,10 @@ void BridgeManager::sync_a2r_services()
       continue;
     }
     if (view.ok) {
-      if (!ros2_services && !config_.creates_service_up_front(it->first)) {
-        ros2_services = collect_ros2_service_names(container_node_.get(), false, false);
-      }
-      show_a2r_client(it->first, it->second, ros2_services ? &*ros2_services : nullptr);
+      // With an Agnocast service of the name there is no bridge to make, so nothing is asked.
+      const bool peer_seen = view.servers == 0 && !config_.creates_service_up_front(it->first) &&
+                             has_ros2_service_peer(it->first, false);
+      show_a2r_client(it->first, it->second, peer_seen);
     }
     ++it;
   }
