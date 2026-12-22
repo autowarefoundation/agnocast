@@ -40,7 +40,7 @@ struct RequestTopicView
   // The QoS of the strongest Agnocast service: the deepest depth, and reliable if any is.
   rclcpp::QoS server_qos = rclcpp::ServicesQoS();
   // The sum of the Agnocast clients' depths (0 if none), capped as every depth the bridge writes:
-  // the ROS 2 client of an A2R bridge carries the requests of all of them.
+  // the Agnocast service of an A2R bridge takes the requests of all of them.
   uint32_t client_depth_sum = 0;
   // The bridge's own request subscriber (an A2R bridge's Agnocast service) and request publisher
   // (an R2A bridge's Agnocast client): the newest, as ids only grow. -1 if none.
@@ -188,16 +188,11 @@ private:
   struct A2RService
   {
     std::string type;
-    // The ROS 2 client (vendor_rclcpp::GenericClient), deep enough for all the Agnocast clients'
-    // requests: made again deeper when their depths add up to more, and taken once matched with
-    // the ROS 2 service (see A2RClientSlot).
-    std::shared_ptr<A2RClientSlot> client_slot;
+    // The ROS 2 client (vendor_rclcpp::GenericClient), made once at BRIDGE_QOS_DEPTH_MAX: it
+    // carries the requests of all the Agnocast clients, and a DDS client's depth cannot change.
+    std::shared_ptr<void> client;
     rclcpp::CallbackGroup::SharedPtr client_group;
-    // The group of a deeper client not taken yet.
-    rclcpp::CallbackGroup::SharedPtr next_client_group;
-    uint32_t client_depth = 0;
-    RetryState client_retry;
-    std::shared_ptr<void> server;  // Holds `client_slot`.
+    std::shared_ptr<void> server;  // Holds `client`.
     rclcpp::CallbackGroup::SharedPtr server_group;
     RetryState server_retry;
     // The depth of the Agnocast service's request subscriber in the kernel module.
@@ -348,8 +343,6 @@ private:
   // pauses it while none does, and drops the whole bridge once the Agnocast clients are gone or an
   // Agnocast service took the name.
   void sync_a2r_services();
-  void sync_a2r_client_depth(
-    const std::string & service_name, A2RService & part, const RequestTopicView & view);
   void drop_a2r_server(A2RService & part);
   std::map<std::string, A2RService>::iterator drop_a2r_service(
     std::map<std::string, A2RService>::iterator it);

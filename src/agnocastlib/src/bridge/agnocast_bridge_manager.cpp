@@ -1881,17 +1881,15 @@ void BridgeManager::show_a2r_client(
     group =
       container_node_->create_callback_group(rclcpp::CallbackGroupType::MutuallyExclusive, false);
     set_bridge_direction(group, false);
+    // At the deepest depth from the start, for any number of Agnocast clients: a DDS client's
+    // depth cannot change.
     rclcpp::QoS client_qos = rclcpp::ServicesQoS();
-    if (view.client_depth_sum > 0) {
-      client_qos.keep_last(view.client_depth_sum);
-    }
-    part.client_slot = std::make_shared<A2RClientSlot>();
-    part.client_slot->current = BridgeLoader::create_a2r_service_ros2_client(
+    client_qos.keep_last(BRIDGE_QOS_DEPTH_MAX);
+    part.client = BridgeLoader::create_a2r_service_ros2_client(
       container_node_, service_name, service_type, client_qos, group);
     executor_->add_callback_group(group, container_node_->get_node_base_interface());
     group_added = true;
     part.client_group = group;
-    part.client_depth = static_cast<uint32_t>(client_qos.depth());
     a2r_services_.emplace(service_name, std::move(part));
   } catch (const std::exception & e) {
     error = e.what();
@@ -1957,15 +1955,10 @@ void BridgeManager::sync_a2r_services()
       continue;
     }
 
-    sync_a2r_client_depth(service_name, part, view);
     const std::string request_topic = create_service_request_topic_name(service_name);
     // Asked through the bridge's own ROS 2 client, which is matched only with a ROS 2 service of
     // the same type. A failed ask keeps the bridge as it is until the next sync.
-    std::shared_ptr<vendor_rclcpp::GenericClient> client;
-    {
-      std::lock_guard<std::mutex> lock(part.client_slot->mtx);
-      client = std::static_pointer_cast<vendor_rclcpp::GenericClient>(part.client_slot->current);
-    }
+    const auto client = std::static_pointer_cast<vendor_rclcpp::GenericClient>(part.client);
     bool ros2_service = false;
     try {
       ros2_service = client->service_is_ready();
@@ -1992,8 +1985,7 @@ void BridgeManager::sync_a2r_services()
         const rclcpp::QoS server_qos = rclcpp::ServicesQoS();
         auto drop_requests = std::make_shared<std::atomic<bool>>(false);
         auto server = BridgeLoader::create_a2r_service_agnocast_server(
-          container_node_, service_name, part.type, server_qos, part.client_slot, group,
-          drop_requests);
+          container_node_, service_name, part.type, server_qos, part.client, group, drop_requests);
         executor_->add_callback_group(group, container_node_->get_node_base_interface());
         part.server = std::move(server);
         part.server_group = group;
@@ -2098,36 +2090,13 @@ void BridgeManager::drop_a2r_server(A2RService & part)
 {
   stop_group(part.server_group);
   part.server_group.reset();
-  std::shared_ptr<void> retired;  // Released after its group is stopped.
-  bool next_taken = true;
-  if (part.client_slot) {
-    // Both: a deeper client not taken yet has none waiting, but it costs nothing to be sure.
-    std::lock_guard<std::mutex> lock(part.client_slot->mtx);
-    size_t pruned = 0;
-    for (const auto & client : {part.client_slot->current, part.client_slot->next}) {
-      if (client) {
-        pruned +=
-          std::static_pointer_cast<vendor_rclcpp::GenericClient>(client)->prune_pending_requests();
-      }
-    }
+  if (part.client) {
+    const size_t pruned =
+      std::static_pointer_cast<vendor_rclcpp::GenericClient>(part.client)->prune_pending_requests();
     if (pruned > 0) {
       RCLCPP_INFO(logger_, "Dropped %zu requests waiting for a response", pruned);
     }
-    // With no service sending and no request waiting, a deeper client not taken yet becomes the
-    // current one now, once matched. One not matched yet is taken by sync_a2r_client_depth().
-    if (part.client_slot->next && a2r_client_is_ready(part.client_slot->next)) {
-      retired = std::move(part.client_slot->current);
-      part.client_slot->current = std::move(part.client_slot->next);
-    }
-    next_taken = !part.client_slot->next;
   }
-  // The group of the deeper client, taken just now or by the service before, is the one in use.
-  if (part.next_client_group && next_taken) {
-    stop_group(part.client_group);
-    part.client_group = std::move(part.next_client_group);
-    part.next_client_group.reset();
-  }
-  retired.reset();
   part.server.reset();
   part.server_drop_requests.reset();
   part.server_request_id = -1;
@@ -2139,85 +2108,7 @@ std::map<std::string, BridgeManager::A2RService>::iterator BridgeManager::drop_a
 {
   drop_a2r_server(it->second);
   stop_group(it->second.client_group);
-  stop_group(it->second.next_client_group);
   return a2r_services_.erase(it);
-}
-
-// The ROS 2 client carries the requests of all the Agnocast clients, so it is made again deeper
-// when their depths add up to more. The deeper one waits in the slot until it is matched with the
-// ROS 2 service, and then is taken by the Agnocast service sending through the client, or here
-// while there is none.
-void BridgeManager::sync_a2r_client_depth(
-  const std::string & service_name, A2RService & part, const RequestTopicView & view)
-{
-  if (part.next_client_group) {
-    bool taken = false;
-    std::shared_ptr<void> retired;  // Released after its group is stopped.
-    {
-      std::lock_guard<std::mutex> lock(part.client_slot->mtx);
-      if (!part.server && part.client_slot->next && a2r_client_is_ready(part.client_slot->next)) {
-        retired = std::move(part.client_slot->current);
-        part.client_slot->current = std::move(part.client_slot->next);
-      }
-      taken = !part.client_slot->next;
-    }
-    if (taken) {
-      stop_group(part.client_group);
-      part.client_group = std::move(part.next_client_group);
-      part.next_client_group.reset();
-    }
-    retired.reset();
-  }
-  if (view.client_depth_sum <= part.client_depth || !retry_due(part.client_retry)) {
-    return;
-  }
-  rclcpp::CallbackGroup::SharedPtr group;
-  bool group_added = false;
-  std::string error;
-  try {
-    rclcpp::QoS client_qos = rclcpp::ServicesQoS();
-    client_qos.keep_last(view.client_depth_sum);
-    group =
-      container_node_->create_callback_group(rclcpp::CallbackGroupType::MutuallyExclusive, false);
-    set_bridge_direction(group, false);
-    auto deeper = BridgeLoader::create_a2r_service_ros2_client(
-      container_node_, service_name, part.type, client_qos, group);
-    executor_->add_callback_group(group, container_node_->get_node_base_interface());
-    group_added = true;
-    std::shared_ptr<void> retired;  // Released after its group is stopped.
-    // The Agnocast service may have taken the deeper client made before since the check above;
-    // its group is then the one in use, not one to stop.
-    bool next_taken = false;
-    {
-      std::lock_guard<std::mutex> lock(part.client_slot->mtx);
-      next_taken = part.next_client_group && !part.client_slot->next;
-      retired = std::move(part.client_slot->next);  // A deeper one not taken yet, if any.
-      part.client_slot->next = std::move(deeper);
-    }
-    if (next_taken) {
-      stop_group(part.client_group);  // The client it replaced.
-      part.client_group = std::move(part.next_client_group);
-    } else {
-      stop_group(part.next_client_group);  // A deeper one not taken yet, if any.
-    }
-    part.next_client_group = group;
-    part.client_depth = view.client_depth_sum;
-    part.client_retry = {};
-  } catch (const std::exception & e) {
-    error = e.what();
-  } catch (...) {
-    error = "unknown error";
-  }
-  if (!error.empty()) {
-    if (group_added) {
-      stop_group(group);
-    }
-    if (note_failure(part.client_retry, error)) {
-      RCLCPP_WARN(
-        logger_, "Failed to make the ROS 2 client of the A2R bridge of service '%s' deeper: %s",
-        service_name.c_str(), error.c_str());
-    }
-  }
 }
 
 bool BridgeManager::retry_due(const RetryState & state)

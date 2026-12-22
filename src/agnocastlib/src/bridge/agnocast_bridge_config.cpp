@@ -191,11 +191,6 @@ BridgeTopicConfig parse_topic(const YAML::Node & body, const std::string & where
   return topic;
 }
 
-std::string absolute_topic(const std::string & name)
-{
-  return (!name.empty() && name[0] == '/') ? name : "/" + name;
-}
-
 }  // namespace
 
 const BridgeTopicConfig * BridgeConfig::find(const std::string & topic_name) const
