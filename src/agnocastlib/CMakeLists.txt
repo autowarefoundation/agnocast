@@ -229,6 +229,31 @@ if(BUILD_TESTING)
     ENVIRONMENT "GTEST_DEATH_TEST_STYLE=threadsafe"
   )
 
+  # The watcher of the ROS 2 endpoints, once for each RMW: the RMW is chosen for the whole process.
+  set(ros2_watcher_test_rmws)
+  if(CycloneDDS_FOUND)
+    # Only then: rmw_cyclonedds_cpp's own CMake files require CycloneDDS.
+    find_package(rmw_cyclonedds_cpp QUIET)
+    if(rmw_cyclonedds_cpp_FOUND)
+      list(APPEND ros2_watcher_test_rmws rmw_cyclonedds_cpp)
+    endif()
+  endif()
+  find_package(rmw_fastrtps_cpp QUIET)
+  if(rmw_fastrtps_cpp_FOUND)
+    list(APPEND ros2_watcher_test_rmws rmw_fastrtps_cpp)
+  endif()
+  foreach(test_rmw ${ros2_watcher_test_rmws})
+    ament_add_gmock(test_unit_bridge_ros2_watcher_${test_rmw}_${PROJECT_NAME}
+      test/unit/test_bridge_ros2_watcher.cpp
+      ENV RMW_IMPLEMENTATION=${test_rmw})
+    target_include_directories(test_unit_bridge_ros2_watcher_${test_rmw}_${PROJECT_NAME} PRIVATE include)
+    target_link_libraries(test_unit_bridge_ros2_watcher_${test_rmw}_${PROJECT_NAME} agnocast)
+    target_link_libraries(test_unit_bridge_ros2_watcher_${test_rmw}_${PROJECT_NAME}
+      ${std_msgs_TARGETS}
+      ${std_srvs_TARGETS}
+    )
+  endforeach()
+
   # tf2 broadcaster unit tests (own kmod / publish_core mocks for TFMessage capture)
   ament_add_gmock(test_unit_tf2_broadcasters_${PROJECT_NAME}
     test/unit/tf2/test_broadcasters.cpp)
