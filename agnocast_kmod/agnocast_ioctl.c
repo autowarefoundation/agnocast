@@ -235,6 +235,14 @@ static uint32_t notifiable_subscriber_num(const struct topic_wrapper * wrapper)
   return num;
 }
 
+// A transient-local bridge subscriber passes each publisher's messages to a ROS 2 publisher of that
+// publisher's own, so it keeps a history of its depth per publisher, as the ROS 2 publishers do: a
+// publisher that publishes often does not push out the messages of one that publishes rarely.
+static bool keeps_history_per_publisher(const struct subscriber_info * sub_info)
+{
+  return sub_info->is_bridge && sub_info->qos_is_transient_local;
+}
+
 // Bridge routes and pauses, the same for waking and for handing out messages.
 static bool bridge_route_allows(
   const struct publisher_info * pub_info, const struct subscriber_info * sub_info)
@@ -539,7 +547,9 @@ static int insert_publisher_info(
   (*new_info)->qos_depth = qos_depth;
   (*new_info)->qos_is_transient_local = qos_is_transient_local;
   (*new_info)->entries_num = 0;
+  (*new_info)->published_num = 0;
   (*new_info)->is_bridge = is_bridge;
+  (*new_info)->bridge_writer_matched = false;
   (*new_info)->removed = false;
   (*new_info)->route_by_qos = false;
   (*new_info)->route_qos_is_transient_local = false;
@@ -704,6 +714,7 @@ static int insert_message_entry(
   new_node->entry_id = wrapper->topic->current_entry_id++;
   new_node->publisher_id = pub_info->id;
   new_node->msg_virtual_address = msg_virtual_address;
+  new_node->publisher_seq = pub_info->published_num + 1;
 
   struct rb_root * root = &wrapper->topic->entries;
   struct rb_node ** new = &(root->rb_node);
@@ -729,6 +740,7 @@ static int insert_message_entry(
   rb_insert_color(&new_node->node, root);
 
   pub_info->entries_num++;
+  pub_info->published_num = new_node->publisher_seq;
 
   dev_dbg(
     agnocast_device,
@@ -1269,8 +1281,10 @@ static int receive_msg_core(
     return 0;
   }
 
-  // Retain the oldest MAX_RECEIVE_NUM entries in the deliverable QoS window.
+  // Retain the oldest MAX_RECEIVE_NUM entries in the deliverable QoS window: the newest qos_depth
+  // entries of the topic, or of each publisher for a subscriber that keeps a history per publisher.
   // Both read locks held by the caller keep these entry pointers valid.
+  const bool per_publisher = keeps_history_per_publisher(sub_info);
   const int64_t oldest_wanted_entry_id = sub_info->latest_received_entry_id + 1;
   struct entry_node * entries[MAX_RECEIVE_NUM];
   uint32_t deliverable_num = 0;
@@ -1286,9 +1300,18 @@ static int receive_msg_core(
     if (ret == 0) {
       continue;
     }
+    if (per_publisher) {
+      // Found by is_entry_deliverable() above. Every entry of a publisher is deliverable or none
+      // is, as nothing it checks depends on the entry, so the publisher's newest qos_depth are
+      // those with the highest publisher_seq.
+      const struct publisher_info * pub_info = find_publisher_info(wrapper, en->publisher_id);
+      if (pub_info->published_num - en->publisher_seq >= sub_info->qos_depth) {
+        continue;
+      }
+    }
 
     entries[deliverable_num % MAX_RECEIVE_NUM] = en;
-    if (++deliverable_num >= sub_info->qos_depth) {
+    if (++deliverable_num >= sub_info->qos_depth && !per_publisher) {
       break;
     }
   }
@@ -1498,7 +1521,8 @@ static uint32_t ros2_subscriber_num_of(
   {
     if (
       sub_info->is_bridge && sub_info->domain_id == wrapper->domain_id &&
-      bridge_route_allows(pub_info, sub_info))
+      bridge_route_allows(pub_info, sub_info) &&
+      (!keeps_history_per_publisher(sub_info) || pub_info->bridge_writer_matched))
       num += sub_info->route_ros2_peer_num;
   }
   return num;
@@ -2365,6 +2389,50 @@ int agnocast_ioctl_set_bridge_qos(
     }
     sub_info->qos_depth = qos_args->qos_depth;
   }
+
+unlock:
+  agnocast_ns_write_unlock(ns);
+  return ret;
+}
+
+// Takes the namespace lock for write, as a route change does. Only a process with a bridge
+// subscriber that keeps a history per publisher in the topic may mark one of the topic's
+// publishers: the mark only changes what such a subscriber counts. The mark stays once set.
+int agnocast_ioctl_set_bridge_writer_matched(
+  const char * topic_name, const struct ipc_namespace * ipc_ns, const pid_t caller_pid,
+  const struct ioctl_set_bridge_writer_matched_args * matched_args)
+{
+  int ret = 0;
+
+  struct agnocast_ns * ns = agnocast_ns_write_lock(ipc_ns);
+  struct topic_wrapper * wrapper = ns ? find_topic_for_current(ns, topic_name) : NULL;
+  if (!wrapper) {
+    ret = -EINVAL;
+    goto unlock;
+  }
+
+  struct publisher_info * pub_info = find_publisher_info(wrapper, matched_args->publisher_id);
+  if (!pub_info || pub_info->is_bridge) {
+    ret = -EINVAL;
+    goto unlock;
+  }
+
+  bool owns_one = false;
+  struct subscriber_info * sub_info;
+  int bkt_sub;
+  hash_for_each(wrapper->topic->sub_info_htable, bkt_sub, sub_info, node)
+  {
+    if (keeps_history_per_publisher(sub_info) && sub_info->pid == caller_pid) {
+      owns_one = true;
+      break;
+    }
+  }
+  if (!owns_one) {
+    ret = -EPERM;
+    goto unlock;
+  }
+
+  pub_info->bridge_writer_matched = true;
 
 unlock:
   agnocast_ns_write_unlock(ns);
@@ -3768,6 +3836,21 @@ static long set_bridge_qos_cmd(struct ioctl_set_bridge_qos_args __user * arg)
   return agnocast_ioctl_set_bridge_qos(topic_name_buf, ipc_ns, current->tgid, &qos_args);
 }
 
+static long set_bridge_writer_matched_cmd(struct ioctl_set_bridge_writer_matched_args __user * arg)
+{
+  const struct ipc_namespace * ipc_ns = current->nsproxy->ipc_ns;
+
+  struct ioctl_set_bridge_writer_matched_args matched_args;
+  if (copy_from_user(&matched_args, arg, sizeof(matched_args))) return -EFAULT;
+
+  char topic_name_buf[TOPIC_NAME_BUFFER_SIZE];
+  long ret = copy_name_from_user(topic_name_buf, sizeof(topic_name_buf), &matched_args.topic_name);
+  if (ret) return ret;
+
+  return agnocast_ioctl_set_bridge_writer_matched(
+    topic_name_buf, ipc_ns, current->tgid, &matched_args);
+}
+
 static long get_topic_endpoints_cmd(union ioctl_topic_endpoints_args __user * arg)
 {
   int ret = 0;
@@ -4102,6 +4185,9 @@ long agnocast_ioctl(struct file * file, unsigned int cmd, unsigned long arg)
       return set_bridge_route_cmd((struct ioctl_set_bridge_route_args __user *)arg);
     case AGNOCAST_SET_BRIDGE_QOS_CMD:
       return set_bridge_qos_cmd((struct ioctl_set_bridge_qos_args __user *)arg);
+    case AGNOCAST_SET_BRIDGE_WRITER_MATCHED_CMD:
+      return set_bridge_writer_matched_cmd(
+        (struct ioctl_set_bridge_writer_matched_args __user *)arg);
     case AGNOCAST_GET_SUBSCRIBER_QOS_CMD:
       return get_subscriber_qos_cmd((struct ioctl_get_subscriber_qos_args __user *)arg);
     case AGNOCAST_GET_PUBLISHER_QOS_CMD:

@@ -38,6 +38,10 @@ int agnocast_ioctl_set_bridge_qos(
   const char * topic_name, const struct ipc_namespace * ipc_ns, const pid_t caller_pid,
   const struct ioctl_set_bridge_qos_args * qos_args);
 
+int agnocast_ioctl_set_bridge_writer_matched(
+  const char * topic_name, const struct ipc_namespace * ipc_ns, const pid_t caller_pid,
+  const struct ioctl_set_bridge_writer_matched_args * matched_args);
+
 int agnocast_ioctl_get_topic_endpoints(
   const char * topic_name, const struct ipc_namespace * ipc_ns,
   union ioctl_topic_endpoints_args * endpoints_args);
