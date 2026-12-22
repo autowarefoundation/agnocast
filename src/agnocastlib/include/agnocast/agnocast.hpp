@@ -230,51 +230,6 @@ typename TakeSubscription<MessageT>::SharedPtr create_take_subscription(
     node, topic_name, rclcpp::QoS(rclcpp::KeepLast(qos_history_depth)), std::move(options));
 }
 
-/// @brief Create an Agnocast polling subscription (Stage 1 free function, history-depth overload).
-/// @tparam MessageT ROS message type.
-/// @tparam NodeT Node type (rclcpp::Node or agnocast::Node).
-/// @param node Pointer to the node.
-/// @param topic_name Topic name.
-/// @param qos_history_depth History depth for the QoS profile.
-/// @return Shared pointer to the created polling subscription.
-AGNOCAST_PUBLIC
-template <typename MessageT, typename NodeT>
-[[deprecated(
-  "agnocast::PollingSubscriber is planned to move to autoware_agnocast_wrapper and be removed from "
-  "agnocast. Obtain a polling subscriber from the wrapper, or use "
-  "agnocast::create_take_subscription().")]]
-typename PollingSubscriber<MessageT>::SharedPtr create_subscription(
-  NodeT * node, const std::string & topic_name, const size_t qos_history_depth)
-{
-  static_assert(
-    std::is_base_of_v<rclcpp::Node, NodeT> || std::is_base_of_v<agnocast::Node, NodeT>,
-    "NodeT must be rclcpp::Node or agnocast::Node (or derived from them)");
-  return std::make_shared<PollingSubscriber<MessageT>>(
-    node, topic_name, rclcpp::QoS(rclcpp::KeepLast(qos_history_depth)));
-}
-
-/// @brief Create an Agnocast polling subscription (Stage 1 free function, QoS overload).
-/// @tparam MessageT ROS message type.
-/// @tparam NodeT Node type (rclcpp::Node or agnocast::Node).
-/// @param node Pointer to the node.
-/// @param topic_name Topic name.
-/// @param qos Quality of service profile.
-/// @return Shared pointer to the created polling subscription.
-AGNOCAST_PUBLIC
-template <typename MessageT, typename NodeT>
-[[deprecated(
-  "agnocast::PollingSubscriber is planned to move to autoware_agnocast_wrapper and be removed from "
-  "agnocast. Obtain a polling subscriber from the wrapper, or use "
-  "agnocast::create_take_subscription().")]]
-typename PollingSubscriber<MessageT>::SharedPtr create_subscription(
-  NodeT * node, const std::string & topic_name, const rclcpp::QoS & qos)
-{
-  static_assert(
-    std::is_base_of_v<rclcpp::Node, NodeT> || std::is_base_of_v<agnocast::Node, NodeT>,
-    "NodeT must be rclcpp::Node or agnocast::Node (or derived from them)");
-  return std::make_shared<PollingSubscriber<MessageT>>(node, topic_name, qos);
-}
-
 /// @brief Create an Agnocast generic subscription (Stage 1 free function, QoS overload).
 /// @tparam NodeT Node type (rclcpp::Node or agnocast::Node).
 /// @tparam Func Callable accepting a serialized message, e.g. `void(std::shared_ptr<const

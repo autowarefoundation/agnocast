@@ -13,15 +13,15 @@ int main(int argc, char * argv[])
   rclcpp::init(argc, argv);
 
   auto node = rclcpp::Node::make_shared("minimal_client");
+  auto callback_group = node->create_callback_group(rclcpp::CallbackGroupType::MutuallyExclusive);
+  auto client = agnocast::create_client<agnocast_sample_interfaces::srv::SumIntArray>(
+    node.get(), "sum_int_array", rclcpp::ServicesQoS(), callback_group);
+
   std::thread spin_thread([node]() mutable {
     agnocast::CallbackIsolatedAgnocastExecutor executor;
     executor.add_node(node);
     executor.spin();
   });
-
-  auto callback_group = node->create_callback_group(rclcpp::CallbackGroupType::MutuallyExclusive);
-  auto client = agnocast::create_client<agnocast_sample_interfaces::srv::SumIntArray>(
-    node.get(), "sum_int_array", rclcpp::ServicesQoS(), callback_group);
 
   while (!client->wait_for_service(1s)) {
     if (!rclcpp::ok()) {
