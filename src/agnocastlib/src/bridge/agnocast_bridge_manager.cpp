@@ -894,7 +894,7 @@ void BridgeManager::sync_pubsub_bridges()
     }
     // One topic whose ROS 2 side cannot be synced does not stop the others.
     try {
-      sync_ros2_side(topic_name);
+      sync_ros2_side(topic_name, new_topics.count(topic_name) > 0);
       failed_ros2_syncs_.erase(topic_name);
     } catch (const std::exception & e) {
       if (note_failure(failed_ros2_syncs_[topic_name], e.what())) {
@@ -1034,7 +1034,7 @@ void BridgeManager::warn_if_node_name_shared()
   node_name_shared_ = shared;
 }
 
-void BridgeManager::sync_ros2_side(const std::string & topic_name)
+void BridgeManager::sync_ros2_side(const std::string & topic_name, bool parts_made)
 {
   // The bridge's own endpoints are all on the container node.
   const std::string self_name = container_node_->get_name();
@@ -1042,12 +1042,47 @@ void BridgeManager::sync_ros2_side(const std::string & topic_name)
   const auto is_external = [&self_name, &self_ns](const rclcpp::TopicEndpointInfo & info) {
     return info.node_name() != self_name || info.node_namespace() != self_ns;
   };
-  const auto subscribers = container_node_->get_subscriptions_info_by_topic(topic_name);
-  const auto publishers = container_node_->get_publishers_info_by_topic(topic_name);
-  const auto external_subscribers =
-    static_cast<uint32_t>(std::count_if(subscribers.begin(), subscribers.end(), is_external));
-  const auto external_publishers =
-    static_cast<uint32_t>(std::count_if(publishers.begin(), publishers.end(), is_external));
+  // The R2A parts need the details of the ROS 2 publishers, and the A2R parts those of the ROS 2
+  // subscribers. Of a side no part needs, only the number is asked for, which costs less, and the
+  // bridge's own endpoints, one for each part of the other direction, are taken off it. The details
+  // are still asked for where that would not hold: just after parts were made (the ROS 2 graph may
+  // not have their endpoints yet), for a transient-local A2R group (a writer for each publisher),
+  // and while another node has the container node's name (its endpoints are not told from the
+  // bridge's own).
+  uint32_t r2a_part_num = 0;
+  for (auto it = r2a_parts_.lower_bound({topic_name, BridgeGroup{}});
+       it != r2a_parts_.end() && it->first.first == topic_name; ++it) {
+    r2a_part_num++;
+  }
+  uint32_t a2r_part_num = 0;
+  bool has_pub_writers = false;
+  for (auto it = a2r_parts_.lower_bound({topic_name, BridgeGroup{}});
+       it != a2r_parts_.end() && it->first.first == topic_name; ++it) {
+    a2r_part_num++;
+    has_pub_writers = has_pub_writers || it->second.pub_writers;
+  }
+  const bool needs_both = parts_made || node_name_shared_;
+  const bool needs_subscribers = needs_both || a2r_part_num > 0;
+  const bool needs_publishers = needs_both || r2a_part_num > 0 || has_pub_writers;
+  std::vector<rclcpp::TopicEndpointInfo> subscribers;
+  std::vector<rclcpp::TopicEndpointInfo> publishers;
+  if (needs_subscribers) {
+    subscribers = container_node_->get_subscriptions_info_by_topic(topic_name);
+  }
+  if (needs_publishers) {
+    publishers = container_node_->get_publishers_info_by_topic(topic_name);
+  }
+  const auto num_without_own = [](size_t num, uint32_t own) {
+    return num > own ? static_cast<uint32_t>(num - own) : 0U;
+  };
+  const uint32_t external_subscribers =
+    needs_subscribers
+      ? static_cast<uint32_t>(std::count_if(subscribers.begin(), subscribers.end(), is_external))
+      : num_without_own(container_node_->count_subscribers(topic_name), r2a_part_num);
+  const uint32_t external_publishers =
+    needs_publishers
+      ? static_cast<uint32_t>(std::count_if(publishers.begin(), publishers.end(), is_external))
+      : num_without_own(container_node_->count_publishers(topic_name), a2r_part_num);
   // A group's ROS 2 endpoint takes the group's QoS and the part's type, so only some of the topic's
   // ROS 2 endpoints match it, and ROS 2 counts only those. Its actual QoS is compared, the one DDS
   // matches with, and an endpoint of another type, which DDS does not match either, is left out.
