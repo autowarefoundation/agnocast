@@ -150,7 +150,7 @@ bool take_next_bridge_subscription_paused()
 std::string get_bridge_node_name(const uint64_t self_ipc_ns_inode)
 {
   std::string default_name =
-    "agnocast_bridge_node_" + std::to_string(self_ipc_ns_inode) + "_" + std::to_string(getpid());
+    BRIDGE_NODE_NAME_PREFIX + std::to_string(self_ipc_ns_inode) + "_" + std::to_string(getpid());
 
   const char * env_val = std::getenv("AGNOCAST_BRIDGE_NODE_NAME_SUFFIX");
   if (env_val == nullptr || *env_val == '\0') {
@@ -162,7 +162,7 @@ std::string get_bridge_node_name(const uint64_t self_ipc_ns_inode)
   std::replace(suffix.begin(), suffix.end(), '-', '_');
   std::replace(suffix.begin(), suffix.end(), '.', '_');
 
-  std::string node_name = "agnocast_bridge_node_" + suffix;
+  std::string node_name = BRIDGE_NODE_NAME_PREFIX + suffix;
 
   // rmw rejects node names longer than RMW_NODE_NAME_MAX_NAME_LENGTH.
   const bool valid = node_name.size() <= RMW_NODE_NAME_MAX_NAME_LENGTH &&
@@ -445,6 +445,42 @@ std::pair<BridgeMsg, std::string> BridgeRegistrationMsgBuilder::build_message()
   service_.direction = direction_;
   msg.payload.service = service_;
   return {msg, failed_ ? std::move(reason_) : std::string{}};
+}
+
+std::string encode_service_registration(
+  const std::string & service_type,
+  const std::optional<std::pair<std::string, std::string>> & shadow_node_identity)
+{
+  std::string text = service_type;
+  if (shadow_node_identity.has_value()) {
+    text += ' ' + shadow_node_identity->first + ' ' + shadow_node_identity->second;
+  }
+  return text.size() < TYPE_NAME_BUFFER_SIZE ? text : std::string{};
+}
+
+bool decode_service_registration(
+  const std::string & text, std::string & service_type,
+  std::optional<std::pair<std::string, std::string>> & shadow_node_identity)
+{
+  // Leaves the outputs as they were unless `text` is one.
+  if (text.empty()) {
+    return false;
+  }
+  const auto first = text.find(' ');
+  if (first == std::string::npos) {
+    service_type = text;
+    shadow_node_identity.reset();
+    return true;
+  }
+  const auto second = text.find(' ', first + 1);
+  if (
+    first == 0 || second == std::string::npos || second == first + 1 || second + 1 == text.size() ||
+    text.find(' ', second + 1) != std::string::npos) {
+    return false;
+  }
+  service_type = text.substr(0, first);
+  shadow_node_identity.emplace(text.substr(first + 1, second - first - 1), text.substr(second + 1));
+  return true;
 }
 
 void register_service_bridge(
