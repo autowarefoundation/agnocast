@@ -61,6 +61,10 @@ BridgeManager::~BridgeManager()
     worker_thread_.join();
   }
 
+  if (graph_watch_thread_.joinable()) {
+    graph_watch_thread_.join();
+  }
+
   if (executor_thread_.joinable()) {
     executor_thread_.join();
   }
@@ -104,15 +108,26 @@ void BridgeManager::worker_loop()
   // sweep below must run periodically (bridge teardown, the ROS 2 side of the bridges) even
   // while no message arrives. Do not drop it in favour of a plain wait().
   constexpr auto WORKER_TIMEOUT = std::chrono::milliseconds(1000);
+  auto next_sweep = std::chrono::steady_clock::now() + WORKER_TIMEOUT;
 
   while (!shutdown_requested_) {
     std::deque<BridgeMsg> batch;
     {
       std::unique_lock<std::mutex> lk(pending_msgs_mtx_);
-      pending_msgs_cv_.wait_for(lk, WORKER_TIMEOUT, [this]() {
-        return shutdown_requested_.load(std::memory_order_relaxed) || !pending_msgs_.empty();
+      pending_msgs_cv_.wait_until(lk, next_sweep, [this]() {
+        return shutdown_requested_.load(std::memory_order_relaxed) || !pending_msgs_.empty() ||
+               ros2_graph_changed_;
       });
       batch.swap(pending_msgs_);
+      ros2_graph_changed_ = false;
+    }
+
+    // Woken by the ROS 2 graph only. The sweep keeps its time, however often the graph changes.
+    if (batch.empty() && std::chrono::steady_clock::now() < next_sweep) {
+      if (!shutdown_requested_.load(std::memory_order_relaxed)) {
+        start_waiting_a2r_receivers();
+      }
+      continue;
     }
 
     for (const auto & msg : batch) {
@@ -151,6 +166,38 @@ void BridgeManager::worker_loop()
     }
 
     check_and_request_shutdown();
+    next_sweep = std::chrono::steady_clock::now() + WORKER_TIMEOUT;
+  }
+}
+
+void BridgeManager::graph_watch_loop()
+{
+  constexpr auto GRAPH_WAKE_INTERVAL = std::chrono::milliseconds(100);
+  // How long a shutdown may wait for this thread.
+  constexpr auto WAIT_TIMEOUT = std::chrono::milliseconds(200);
+
+  try {
+    // Not graph_event_, which the worker clears.
+    const auto event = container_node_->get_graph_event();
+    while (!shutdown_requested_) {
+      container_node_->wait_for_graph_change(event, WAIT_TIMEOUT);
+      if (!event->check_and_clear()) {
+        continue;
+      }
+      {
+        std::lock_guard<std::mutex> lk(pending_msgs_mtx_);
+        ros2_graph_changed_ = true;
+      }
+      pending_msgs_cv_.notify_one();
+      // A change meanwhile stays in the event, for the next wait.
+      std::this_thread::sleep_for(GRAPH_WAKE_INTERVAL);
+    }
+  } catch (const std::exception & e) {
+    RCLCPP_WARN(
+      logger_,
+      "Failed to wait for a change of the ROS 2 graph: %s. A new ROS 2 subscriber may miss up to "
+      "1 s of messages from now on",
+      e.what());
   }
 }
 
@@ -182,6 +229,7 @@ void BridgeManager::start_ros_execution()
 void BridgeManager::start_worker_thread()
 {
   worker_thread_ = std::thread([this]() { this->worker_loop(); });
+  graph_watch_thread_ = std::thread([this]() { this->graph_watch_loop(); });
 }
 
 void BridgeManager::parse_and_enqueue(const void * data, std::size_t size)
@@ -893,19 +941,61 @@ void BridgeManager::sync_pubsub_bridges()
       continue;
     }
     // One topic whose ROS 2 side cannot be synced does not stop the others.
-    try {
-      sync_ros2_side(topic_name);
-      failed_ros2_syncs_.erase(topic_name);
-    } catch (const std::exception & e) {
-      if (note_failure(failed_ros2_syncs_[topic_name], e.what())) {
-        RCLCPP_WARN(
-          logger_, "Failed to sync the ROS 2 side of the bridges of '%s': %s", topic_name.c_str(),
-          e.what());
-      }
-    }
+    try_sync_ros2_side(topic_name);
   }
   for (auto it = failed_ros2_syncs_.begin(); it != failed_ros2_syncs_.end();) {
     it = bridged_topics.count(it->first) > 0 ? std::next(it) : failed_ros2_syncs_.erase(it);
+  }
+}
+
+void BridgeManager::try_sync_ros2_side(const std::string & topic_name)
+{
+  try {
+    sync_ros2_side(topic_name);
+    failed_ros2_syncs_.erase(topic_name);
+  } catch (const std::exception & e) {
+    if (note_failure(failed_ros2_syncs_[topic_name], e.what())) {
+      RCLCPP_WARN(
+        logger_, "Failed to sync the ROS 2 side of the bridges of '%s': %s", topic_name.c_str(),
+        e.what());
+    }
+  }
+}
+
+void BridgeManager::start_waiting_a2r_receivers()
+{
+  std::set<std::string> stopped;
+  for (const auto & [key, part] : a2r_parts_) {
+    if (!part.receiver || part.receiver_paused) {
+      stopped.insert(key.first);
+    }
+  }
+
+  std::vector<std::string> topics;
+  try {
+    topics = topics_with_new_subscribers(
+      stopped,
+      [this](const std::string & topic_name) {
+        return container_node_->count_subscribers(topic_name);
+      },
+      last_subscriber_counts_);
+  } catch (const std::exception & e) {
+    // The sweep syncs every topic for the same change of the graph.
+    RCLCPP_WARN_THROTTLE(
+      logger_, *clock_, LIST_FAILURE_WARN_INTERVAL_MS, "Failed to count the ROS 2 subscribers: %s",
+      e.what());
+    return;
+  }
+
+  for (const auto & topic_name : topics) {
+    if (shutdown_requested_.load(std::memory_order_relaxed)) {
+      return;
+    }
+    const auto failed = failed_ros2_syncs_.find(topic_name);
+    if (failed != failed_ros2_syncs_.end() && !retry_due(failed->second)) {
+      continue;
+    }
+    try_sync_ros2_side(topic_name);
   }
 }
 

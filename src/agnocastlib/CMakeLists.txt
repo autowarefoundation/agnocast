@@ -202,6 +202,7 @@ if(BUILD_TESTING)
     test/unit/test_bridge_node_name.cpp
     test/unit/test_bridge_config.cpp
     test/unit/test_bridge_ros2_client_discovery.cpp
+    test/unit/test_bridge_new_subscribers.cpp
     test/unit/test_bridge_source_endpoint.cpp
     test/unit/test_agnocast_service_event_publisher.cpp)
   target_include_directories(test_unit_${PROJECT_NAME} PRIVATE include src)

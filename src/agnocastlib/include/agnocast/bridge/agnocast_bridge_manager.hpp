@@ -222,10 +222,13 @@ private:
   std::shared_ptr<agnocast::CallbackIsolatedAgnocastExecutor> executor_;
   std::thread executor_thread_;
   std::thread worker_thread_;
+  std::thread graph_watch_thread_;
 
   std::mutex pending_msgs_mtx_;
   std::condition_variable pending_msgs_cv_;
   std::deque<BridgeMsg> pending_msgs_;
+  // Set by graph_watch_loop() to wake the worker. Taken with pending_msgs_mtx_.
+  bool ros2_graph_changed_ = false;
 
   std::atomic_bool shutdown_requested_ = false;
 
@@ -247,6 +250,8 @@ private:
   rclcpp::Event::SharedPtr graph_event_;
   std::chrono::steady_clock::time_point last_full_ros2_sync_{};
   std::unordered_map<std::string, RetryState> failed_ros2_syncs_;
+  // See topics_with_new_subscribers().
+  std::map<std::string, size_t> last_subscriber_counts_;
   // Whether another ROS 2 node had the container node's name at the last full sync.
   bool node_name_shared_ = false;
 
@@ -281,6 +286,9 @@ private:
   void start_worker_thread();
 
   void worker_loop();
+  // Wakes the worker on a change of the ROS 2 graph, at most every GRAPH_WAKE_INTERVAL, so that a
+  // ROS 2 subscriber does not wait for the worker's next sweep to get messages.
+  void graph_watch_loop();
 
   void parse_and_enqueue(const void * data, std::size_t size);
   void dispatch_bridge_message(const BridgeMsg & msg);
@@ -305,6 +313,11 @@ private:
   // follow the ROS 2 endpoints outside the bridge, and writes their numbers to the kernel module.
   // Throws if a depth cannot be raised or the numbers cannot be written.
   void sync_ros2_side(const std::string & topic_name);
+  // sync_ros2_side(), with a failure noted for a later try and logged instead of thrown.
+  void try_sync_ros2_side(const std::string & topic_name);
+  // Syncs the ROS 2 side of the topics that have an A2R receiver not made yet or paused and got
+  // ROS 2 subscribers. The rest of a change of the graph is left to sync_pubsub_bridges().
+  void start_waiting_a2r_receivers();
   // Makes a writer for each of the group's publishers that has none, and drops those of the
   // publishers that are gone. `listed_at` is when the endpoints were listed.
   void sync_pub_writers(

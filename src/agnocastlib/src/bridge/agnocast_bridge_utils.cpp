@@ -19,6 +19,8 @@
 #include <set>
 #include <stdexcept>
 #include <string>
+#include <utility>
+#include <vector>
 
 namespace agnocast
 {
@@ -456,6 +458,25 @@ void register_service_bridge(
   }
   send_service_bridge_registration_by_type_name(
     service_type, service_name, direction, shadow_node_identity);
+}
+
+std::vector<std::string> topics_with_new_subscribers(
+  const std::set<std::string> & stopped,
+  const std::function<size_t(const std::string &)> & count_subscribers,
+  std::map<std::string, size_t> & last_counts)
+{
+  std::vector<std::string> topics;
+  std::map<std::string, size_t> counts;
+  for (const auto & topic_name : stopped) {
+    const size_t count = count_subscribers(topic_name);
+    const auto last = last_counts.find(topic_name);
+    if (count > 0 && (last == last_counts.end() || last->second != count)) {
+      topics.push_back(topic_name);
+    }
+    counts.emplace(topic_name, count);
+  }
+  last_counts = std::move(counts);
+  return topics;
 }
 
 }  // namespace agnocast
