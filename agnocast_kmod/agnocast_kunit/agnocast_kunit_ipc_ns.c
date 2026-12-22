@@ -1003,15 +1003,16 @@ void test_case_ipc_ns_exited_entry_of_own_pid_ns_gets_pid(struct kunit * test)
   KUNIT_EXPECT_FALSE(test, is_agnocast_pid(OTHER_PID));
 }
 
-void test_case_ipc_ns_process_whose_pid_ns_init_exited_is_removed_at_exit(struct kunit * test)
+void test_case_ipc_ns_process_exiting_after_pid_ns_init_is_removed(struct kunit * test)
 {
   // Arrange
   run_in_pid_ns(&dead_pid_ns);
   setup_publisher_in(test, &other_ipc_ns, OTHER_PID);
   run_in_pid_ns(NULL);
 
-  // Act
+  // Act: what the exit worker does for the process.
   agnocast_process_exit_cleanup(OTHER_PID);
+  agnocast_remove_exited_process_info_of_dead_pid_ns();
 
   // Assert
   KUNIT_EXPECT_NULL(test, agnocast_ns_peek(&other_ipc_ns));
@@ -1021,7 +1022,9 @@ void test_case_ipc_ns_process_whose_pid_ns_init_exited_is_removed_at_exit(struct
 void test_case_ipc_ns_exited_entries_removed_when_pid_ns_init_exits(struct kunit * test)
 {
   // Arrange
-  run_in_pid_ns(&live_pid_ns);
+  static struct pid_namespace pid_ns;
+  pid_ns.pid_allocated = PIDNS_ADDING;
+  run_in_pid_ns(&pid_ns);
   setup_publisher_in(test, &other_ipc_ns, OTHER_PID);
   agnocast_process_exit_cleanup(OTHER_PID);
   setup_process_in(test, &other_ipc_ns, SIBLING_PID, PROCESS_ROLE_APPLICATION);
@@ -1029,8 +1032,12 @@ void test_case_ipc_ns_exited_entries_removed_when_pid_ns_init_exits(struct kunit
   setup_publisher_in(test, current->nsproxy->ipc_ns, PID);
   agnocast_process_exit_cleanup(PID);
 
+  agnocast_remove_exited_process_info_of_dead_pid_ns();
+  KUNIT_ASSERT_TRUE(test, agnocast_is_proc_exited(OTHER_PID));
+
   // Act
-  agnocast_pid_ns_exit_cleanup(&live_pid_ns);
+  pid_ns.pid_allocated = 0;
+  agnocast_remove_exited_process_info_of_dead_pid_ns();
 
   // Assert: a process still alive is left to its own exit cleanup.
   KUNIT_EXPECT_FALSE(test, is_agnocast_pid(OTHER_PID));

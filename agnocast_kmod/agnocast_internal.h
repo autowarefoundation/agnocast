@@ -489,13 +489,6 @@ extern pid_t exit_pid_queue[EXIT_QUEUE_SIZE];
 extern uint32_t queue_head;
 extern uint32_t queue_tail;
 
-// PID namespaces whose init exited, each with a reference, also drained by the worker. Only those
-// with a process_info are enqueued, each once.
-#define EXIT_PID_NS_QUEUE_SIZE 256
-extern struct pid_namespace * exit_pid_ns_queue[EXIT_PID_NS_QUEUE_SIZE];
-extern uint32_t pid_ns_queue_head;
-extern uint32_t pid_ns_queue_tail;
-
 extern struct task_struct * worker_task;
 extern struct swait_queue_head worker_wait;
 extern int has_new_pid;
@@ -503,6 +496,4 @@ extern int has_new_pid;
 extern struct tracepoint * tp_sched_process_exit;
 
 void agnocast_process_exit(void * data, struct task_struct * task);
-void agnocast_pid_ns_exit_cleanup(const struct pid_namespace * pid_ns);
-// Module unload only, once the worker is stopped.
-void agnocast_drop_queued_pid_ns(void);
+void agnocast_remove_exited_process_info_of_dead_pid_ns(void);

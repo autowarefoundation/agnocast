@@ -215,10 +215,6 @@ struct task_struct * worker_task;
 DECLARE_SWAIT_QUEUE_HEAD(worker_wait);
 int has_new_pid;
 
-struct pid_namespace * exit_pid_ns_queue[EXIT_PID_NS_QUEUE_SIZE];
-uint32_t pid_ns_queue_head;
-uint32_t pid_ns_queue_tail;
-
 struct tracepoint * tp_sched_process_exit;
 
 static void pre_handler_subscriber_exit(
@@ -710,45 +706,8 @@ static bool pid_ns_has_process_info(const struct pid_namespace * pid_ns)
   return found;
 }
 
-static void enqueue_exit_pid_ns(struct pid_namespace * pid_ns)
-{
-  bool enqueued = false;
-  raw_spin_lock(&pid_queue_lock);
-  const uint32_t next = (pid_ns_queue_tail + 1) % EXIT_PID_NS_QUEUE_SIZE;
-  if (next != pid_ns_queue_head) {
-    exit_pid_ns_queue[pid_ns_queue_tail] = agnocast_get_pid_ns(pid_ns);
-    pid_ns_queue_tail = next;
-    smp_store_release(&has_new_pid, 1);
-    enqueued = true;
-  }
-  raw_spin_unlock(&pid_queue_lock);
-
-  if (enqueued) {
-    swake_up_one(&worker_wait);
-  } else {
-    dev_warn(agnocast_device, "exit_pid_ns_queue is full. (%s)\n", __func__);
-  }
-}
-
-void agnocast_drop_queued_pid_ns(void)
-{
-  for (;;) {
-    struct pid_namespace * pid_ns = NULL;
-    raw_spin_lock(&pid_queue_lock);
-    if (pid_ns_queue_head != pid_ns_queue_tail) {
-      pid_ns = exit_pid_ns_queue[pid_ns_queue_head];
-      pid_ns_queue_head = (pid_ns_queue_head + 1) % EXIT_PID_NS_QUEUE_SIZE;
-    }
-    raw_spin_unlock(&pid_queue_lock);
-    // Freeing a PID namespace takes locks that sleep on PREEMPT_RT.
-    if (!pid_ns) return;
-    agnocast_put_pid_ns(pid_ns);
-  }
-}
-
-// No unlink daemon is left in the namespace to drain its exited entries. Its processes still alive
-// are removed by their own exit cleanup.
-void agnocast_pid_ns_exit_cleanup(const struct pid_namespace * pid_ns)
+// Once a PID namespace's init exits, no unlink daemon is left there to drain its exited entries.
+void agnocast_remove_exited_process_info_of_dead_pid_ns(void)
 {
   for (;;) {
     pid_t global_pid = -1;
@@ -758,7 +717,7 @@ void agnocast_pid_ns_exit_cleanup(const struct pid_namespace * pid_ns)
     rcu_read_lock();
     hash_for_each_rcu(proc_info_htable, bkt, proc_info, node)
     {
-      if (proc_info->pid_ns == pid_ns && READ_ONCE(proc_info->exited)) {
+      if (READ_ONCE(proc_info->exited) && agnocast_pid_ns_init_exited(proc_info->pid_ns)) {
         global_pid = proc_info->global_pid;
         ipc_ns = proc_info->ipc_ns;
         break;
@@ -771,11 +730,21 @@ void agnocast_pid_ns_exit_cleanup(const struct pid_namespace * pid_ns)
     struct agnocast_ns * ns = agnocast_ns_write_lock_or_create(ipc_ns);
     if (IS_ERR(ns)) return;
     proc_info = agnocast_find_process_info(ns, global_pid);
-    if (proc_info && proc_info->exited && proc_info->pid_ns == pid_ns) {
+    if (proc_info && proc_info->exited && agnocast_pid_ns_init_exited(proc_info->pid_ns)) {
       agnocast_remove_process_info(ns, proc_info);
     }
     agnocast_ns_write_unlock(ns);
   }
+}
+
+static void wake_exit_worker(void)
+{
+  // The worker clears the flag under this lock, so either the flag stays set or the sweep that
+  // follows the clear sees this exit.
+  raw_spin_lock(&pid_queue_lock);
+  smp_store_release(&has_new_pid, 1);
+  raw_spin_unlock(&pid_queue_lock);
+  swake_up_one(&worker_wait);
 }
 
 void agnocast_process_exit(void * data, struct task_struct * task)
@@ -789,9 +758,10 @@ void agnocast_process_exit(void * data, struct task_struct * task)
   // enqueue → wake → dequeue → rwsem pipeline for unrelated exits.
   if (is_agnocast_pid(task->tgid)) agnocast_enqueue_exit_pid(task->tgid);
 
-  if (is_child_reaper(task_tgid(task))) {
-    struct pid_namespace * pid_ns = task_active_pid_ns(task);
-    if (pid_ns_has_process_info(pid_ns)) enqueue_exit_pid_ns(pid_ns);
+  // A PID namespace's init may not be an Agnocast process, so only wake the worker, which finds the
+  // namespace's exited entries itself.
+  if (is_child_reaper(task_tgid(task)) && pid_ns_has_process_info(task_active_pid_ns(task))) {
+    wake_exit_worker();
   }
 }
 
@@ -914,11 +884,8 @@ void agnocast_process_exit_cleanup(const pid_t pid)
     return;
   }
 
-  // No daemon can drain the daemon's own entry, so for this role registered means alive. Nor the
-  // entry of a process whose PID namespace's init exited: the namespace's daemon is killed too.
-  if (
-    proc_info->role == PROCESS_ROLE_UNLINK_DAEMON ||
-    agnocast_pid_ns_init_exited(proc_info->pid_ns)) {
+  // No daemon can drain the daemon's own entry, so for this role registered means alive.
+  if (proc_info->role == PROCESS_ROLE_UNLINK_DAEMON) {
     agnocast_remove_process_info(ns, proc_info);
   } else {
     // This proc_info will be removed from proc_info_htable later by the unlink daemon.
