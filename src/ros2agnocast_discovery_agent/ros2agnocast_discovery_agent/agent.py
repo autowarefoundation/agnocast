@@ -45,7 +45,7 @@ from ros2agnocast_discovery_msgs.msg import (
     AgnocastTopic,
 )
 
-from . import bridge_decider, domain_bridge_config
+from . import bridge_decider
 from .type_registry import TypeRegistryReader
 
 GOSSIP_TOPIC = '/_agnocast_discovery'
@@ -306,60 +306,6 @@ def _read_ros_domain_id() -> int:
     return value
 
 
-def _report_unloaded_config(logger, path, error, from_env) -> None:
-    """Report a config that contributed no rules, at the level its cause deserves."""
-    if isinstance(error, FileNotFoundError):
-        if from_env:
-            logger.warning(
-                f'{domain_bridge_config.CONFIG_ENV} lists {path}, which does not '
-                'exist; no cross-domain bridge will be forced for the topics it names'
-            )
-        else:
-            logger.info(
-                f'no domain bridge config at {path}; cross-domain bridge forcing '
-                f'is off (set {domain_bridge_config.CONFIG_ENV} to use another path)'
-            )
-        return
-    # One bad entry disables the whole file, not just its topic, and domain_bridge refuses the
-    # same file for anything yaml-cpp cannot convert. Hence error level.
-    logger.error(
-        f'cannot load {path} ({error}); cross-domain bridge forcing is off for every topic '
-        'it names, so any of them split across an IPC namespace and a ROS domain will not flow'
-    )
-
-
-def _load_domain_rules(logger=None) -> list:
-    """Return the domain bridge rules from the configs, or [].
-
-    Every outcome is logged: a silently empty rule list looks exactly like the
-    cross-domain deadlock this forcing exists to break. A config that cannot be
-    read is reported and skipped rather than fatal, so it never takes the gossip
-    publication down.
-    """
-    paths, from_env = domain_bridge_config.resolve_config_paths()
-    if from_env and logger is not None:
-        shadowed = domain_bridge_config.shadowed_drop_ins()
-        if shadowed:
-            logger.warning(
-                f'{domain_bridge_config.SHADOWED_DROP_INS_NOTICE}: {", ".join(shadowed)}'
-            )
-
-    rules = []
-    for result in domain_bridge_config.load_domain_bridge_rules(paths):
-        if result.error is not None:
-            if logger is not None:
-                _report_unloaded_config(logger, result.path, result.error, from_env)
-            continue
-        rules.extend(result.rules)
-        if logger is not None:
-            logger.info(f'{result.path}: {len(result.rules)} domain bridge rule(s) loaded')
-            if result.skipped:
-                logger.warning(
-                    f'{result.path}: no from_domain/to_domain for {", ".join(result.skipped)}'
-                )
-    return rules
-
-
 def _gossip_qos() -> QoSProfile:
     return QoSProfile(
         reliability=ReliabilityPolicy.RELIABLE,
@@ -420,10 +366,6 @@ class DiscoveryAgent(Node):
             if registry is not None
             else TypeRegistryReader(self._ipc_ns_inode, logger=self.get_logger())
         )
-        self._domain_rules = _load_domain_rules(self.get_logger())
-        # (topic, domain) -> (reason, ticks unforced); the decider escalates from info to warn
-        # off this, so it has to outlive the tick.
-        self._unforced_reasons = {}
 
         qos = _gossip_qos()
         self._pub = self.create_publisher(AgnocastDaemonState, GOSSIP_TOPIC, qos)
@@ -497,13 +439,6 @@ class DiscoveryAgent(Node):
     def _dispatch_bridge_requests(self, local_state: AgnocastDaemonState) -> None:
         remote_states = {key: msg for key, (msg, _received_at) in self._remote_states.items()}
         requests = bridge_decider.decide_bridges(local_state, remote_states)
-        requests += bridge_decider.decide_domain_rule_bridges(
-            local_state,
-            self._domain_rules,
-            domain_id=self._domain_id,
-            logger=self.get_logger(),
-            reported=self._unforced_reasons,
-        )
         if requests:
             bridge_decider.dispatch_requests(requests, self._ipc_ns_inode, logger=self.get_logger())
 

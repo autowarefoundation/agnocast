@@ -13,6 +13,7 @@
 #include <linux/mm.h>  // kvzalloc, kvfree
 #include <linux/module.h>
 #include <linux/mutex.h>
+#include <linux/pid_namespace.h>
 #include <linux/rcupdate.h>
 #include <linux/refcount.h>
 #include <linux/rwsem.h>
@@ -93,6 +94,31 @@ static inline void agnocast_eventfd_put(struct eventfd_ctx * ctx)
 }
 #endif
 
+// The KUnit build fakes other containers' PID namespaces, without references.
+#ifdef KUNIT_BUILD
+struct pid_namespace * agnocast_current_pid_ns(void);
+static inline struct pid_namespace * agnocast_get_pid_ns(struct pid_namespace * ns)
+{
+  return ns;
+}
+static inline void agnocast_put_pid_ns(struct pid_namespace * ns)
+{
+}
+#else
+static inline struct pid_namespace * agnocast_current_pid_ns(void)
+{
+  return task_active_pid_ns(current);
+}
+static inline struct pid_namespace * agnocast_get_pid_ns(struct pid_namespace * ns)
+{
+  return get_pid_ns(ns);
+}
+static inline void agnocast_put_pid_ns(struct pid_namespace * ns)
+{
+  put_pid_ns(ns);
+}
+#endif
+
 // The fields after creation change only while the namespace's state exists, under its lock (write):
 // `exited` in the exit cleanup, `role` when a live bridge manager steps down. An exited entry can
 // outlive the state (its unlink daemon died with it), but nothing writes it any more, so a reader
@@ -106,6 +132,9 @@ struct process_info
   pid_t local_pid;
   struct mempool_entry * mempool_entry;
   const struct ipc_namespace * ipc_ns;
+  // Referenced, unlike ipc_ns, so its address is not reused: it tells a killed container's exited
+  // entries from a later container that got the same ipc_namespace address.
+  struct pid_namespace * pid_ns;
   // The process's ROS_DOMAIN_ID (0 if unset), fixed for the process's lifetime.
   // Used as the domain component of the topic key for this process's operations.
   uint32_t domain_id;
@@ -419,7 +448,8 @@ int agnocast_get_process_num_in_domain_except_unlink_daemon(
 int agnocast_get_alive_process_num_in_domain_except_unlink_daemon(
   const struct agnocast_ns * ns, const uint32_t domain_id);
 // Read only, under RCU. Needs no namespace lock: exited entries outlive the namespace's state.
-pid_t agnocast_find_exited_process(const struct ipc_namespace * ipc_ns, pid_t * ret_local_pid);
+pid_t agnocast_find_exited_process(
+  const struct ipc_namespace * ipc_ns, const struct pid_namespace * pid_ns, pid_t * ret_local_pid);
 
 // Module unload only.
 void agnocast_remove_all_process_info(void);

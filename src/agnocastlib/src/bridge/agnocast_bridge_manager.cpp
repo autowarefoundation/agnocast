@@ -90,6 +90,10 @@ void BridgeManager::run()
       break;
     }
   }
+  // The addresses are given up before the threads are joined, which can take a while: the kernel
+  // module may already have started the next manager for this IPC namespace and domain, which
+  // binds them (see bind_bridge_address()).
+  event_loop_.close_sockets();
 }
 
 void BridgeManager::worker_loop()
@@ -299,7 +303,9 @@ void BridgeManager::dispatch_bridge_message(const BridgeMsg & msg)
       // DaemonService: nothing to do either: the daemon asks for the R2A bridge of a service that
       // an Agnocast service in another IPC namespace waits for, and every R2A service bridge is
       // made up front.
-      // TODO(kobayu858): drop the message together with the daemon's requests.
+      // TODO(kobayu858): read both as a sign that the other side exists once a topic's parts are
+      // made only when there is another side to reach: a bridge of another namespace does not
+      // count as one, so two namespaces would otherwise wait for each other.
       break;
     default: {
       // parse_and_enqueue() must reject every unknown type before enqueuing,

@@ -212,47 +212,6 @@ void * BridgeLoader::get_bridge_factory_symbol(
   return symbol;
 }
 
-PubsubBridgeResult BridgeLoader::create_r2a_pubsub_bridge(
-  const rclcpp::Node::SharedPtr & node, const std::string & topic_name,
-  const std::string & message_type, const rclcpp::QoS & qos)
-{
-  auto agno_pub = std::make_shared<agnocast::GenericPublisher>(
-    node.get(), topic_name, message_type,
-    rclcpp::QoS(agnocast::DEFAULT_QOS_DEPTH).transient_local(), agnocast::PublisherOptions{},
-    agnocast::PublisherRole::BridgeInternal);
-
-  // auto_add=false: the bridge manager adds this group to the executor explicitly, after the
-  // subscription is created, so it is never classified before its subscription exists. Do not drop
-  // the false here; with the default (true) the manager's explicit add_callback_group would abort.
-  auto cb_group = node->create_callback_group(rclcpp::CallbackGroupType::MutuallyExclusive, false);
-  rclcpp::SubscriptionOptions opts;
-  opts.ignore_local_publications = true;
-  opts.callback_group = cb_group;
-
-  // Compatibility note:
-  // - Humble expects the callback taking std::shared_ptr<SerializedMessage>.
-  // - Jazzy treats the callback as AnySubscriptionCallback, but if we receive the message as
-  //   std::shared_ptr<SerializedMessage>, rclcpp deep-copies the message.
-  // Keep the Humble/Jazzy split here for performance optimization.
-  auto sub = create_generic_subscription_cached(
-    node, topic_name, message_type, qos,
-#if RCLCPP_VERSION_MAJOR >= 28
-    [agno_pub](const rclcpp::SerializedMessage & serialized_msg) {
-      agno_pub->publish(serialized_msg);
-    },
-#else
-    [agno_pub](const std::shared_ptr<rclcpp::SerializedMessage> & serialized_msg) {
-      agno_pub->publish(*serialized_msg);
-    },
-#endif
-    opts);
-
-  PubsubBridgeResult result;
-  result.entity_handle = sub;
-  result.callback_group = cb_group;
-  return result;
-}
-
 ServiceBridgeEntity BridgeLoader::create_r2a_service_bridge_in_groups(
   const rclcpp::Node::SharedPtr & node, const std::string & service_name,
   const std::string & service_type, const rclcpp::QoS & qos,
@@ -375,7 +334,19 @@ std::shared_ptr<void> BridgeLoader::create_a2r_service_agnocast_server(
   constexpr size_t kMaxPendingRequests = 10;
   constexpr auto kDrainInterval = std::chrono::milliseconds(200);
 
-  auto add_request = [](
+  // A ROS 2 service that goes away drops its requests as well, silently. Until the bridge manager
+  // stops the bridge on its next sync, the requests over the limit are dropped here, and one
+  // warning a second at most tells how many, for this bridge.
+  constexpr auto kDropWarnInterval = std::chrono::seconds(1);
+  struct DropWarnState
+  {
+    std::chrono::steady_clock::time_point last_warn{};
+    size_t dropped = 0;
+  };
+  // Used only on the service's thread.
+  auto drop_warn = std::make_shared<DropWarnState>();
+
+  auto add_request = [drop_warn, kDropWarnInterval](
                        const std::shared_ptr<agnocast::GenericService> & service_handle,
                        const std::shared_ptr<std::deque<ipc_shared_ptr<void>>> & requests,
                        ipc_shared_ptr<void> && agno_req) {
@@ -385,11 +356,20 @@ std::shared_ptr<void> BridgeLoader::create_a2r_service_agnocast_server(
     }
     requests->pop_front();
     requests->push_back(std::move(agno_req));
-    RCLCPP_ERROR(
+    drop_warn->dropped++;
+    const auto now = std::chrono::steady_clock::now();
+    if (
+      drop_warn->last_warn != std::chrono::steady_clock::time_point{} &&
+      now - drop_warn->last_warn < kDropWarnInterval) {
+      return;
+    }
+    RCLCPP_WARN(
       logger,
-      "Failed to forward request in A2R service bridge for '%s' probably because the ROS 2 service "
-      "is not ready yet; dropping request (caller's future will not be resolved)",
-      service_handle->get_service_name());
+      "A2R service bridge for '%s' dropped %zu requests, the oldest of more than %zu held while "
+      "the ROS 2 service is not ready (their callers get no response)",
+      service_handle->get_service_name(), drop_warn->dropped, kMaxPendingRequests);
+    drop_warn->last_warn = now;
+    drop_warn->dropped = 0;
   };
 
   // The ROS 2 service went away: the requests held for it, here and in the ROS 2 client, get no

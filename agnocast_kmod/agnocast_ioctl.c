@@ -937,6 +937,7 @@ int agnocast_ioctl_add_process(
   }
 
   new_proc_info->ipc_ns = ipc_ns;
+  new_proc_info->pid_ns = agnocast_get_pid_ns(agnocast_current_pid_ns());
   new_proc_info->domain_id =
     (role == PROCESS_ROLE_UNLINK_DAEMON) ? AGNOCAST_DOMAIN_ID_NONE : domain_id;
 
@@ -1765,7 +1766,19 @@ pid_t agnocast_ioctl_get_exit_process(
 
   // Exited entries outlive the namespace's state, so the walk runs even when it is gone, under RCU
   // only and without the namespace lock (see agnocast_find_exited_process()).
-  return agnocast_find_exited_process(ipc_ns, &ioctl_ret->ret_pid);
+  for (;;) {
+    const pid_t global_pid =
+      agnocast_find_exited_process(ipc_ns, agnocast_current_pid_ns(), &ioctl_ret->ret_pid);
+    if (global_pid < 0 || ioctl_ret->ret_pid >= 0) return global_pid;
+
+    // Removed here, as returned without a pid it would end the daemon's drain loop, and the drain
+    // path's exit flag would let the daemon exit still registered.
+    struct agnocast_ns * ns = agnocast_ns_write_lock_or_create(ipc_ns);
+    if (IS_ERR(ns)) return -1;
+    struct process_info * proc_info = agnocast_find_process_info(ns, global_pid);
+    if (proc_info) agnocast_remove_process_info(ns, proc_info);
+    agnocast_ns_write_unlock(ns);
+  }
 }
 
 void agnocast_commit_exit_process(
