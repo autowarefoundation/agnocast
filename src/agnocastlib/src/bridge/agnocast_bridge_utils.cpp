@@ -39,14 +39,6 @@ BridgeMode get_bridge_mode()
   if (val == "on") {
     return BridgeMode::On;
   }
-  if (val == "1" || val == "standard") {
-    RCLCPP_WARN_ONCE(logger, "AGNOCAST_BRIDGE_MODE=%s is deprecated. Fallback to ON.", env_val);
-    return BridgeMode::On;
-  }
-  if (val == "2" || val == "performance") {
-    RCLCPP_WARN_ONCE(logger, "AGNOCAST_BRIDGE_MODE=%s is deprecated. Fallback to ON.", env_val);
-    return BridgeMode::On;
-  }
 
   RCLCPP_WARN_ONCE(logger, "Unknown AGNOCAST_BRIDGE_MODE: %s. Fallback to ON.", env_val);
   return BridgeMode::On;
