@@ -1047,8 +1047,8 @@ void BridgeManager::sync_ros2_side(const std::string & topic_name, bool parts_ma
   // bridge's own endpoints, one for each part of the other direction, are taken off it. The details
   // are still asked for where that would not hold: just after parts were made (the ROS 2 graph may
   // not have their endpoints yet), for a transient-local A2R group (a writer for each publisher),
-  // and while another node has the container node's name (its endpoints are not told from the
-  // bridge's own).
+  // while another node has the container node's name (its endpoints are not told from the bridge's
+  // own), and for the topics rclcpp gives every node endpoints on, the container node too.
   uint32_t r2a_part_num = 0;
   for (auto it = r2a_parts_.lower_bound({topic_name, BridgeGroup{}});
        it != r2a_parts_.end() && it->first.first == topic_name; ++it) {
@@ -1061,7 +1061,9 @@ void BridgeManager::sync_ros2_side(const std::string & topic_name, bool parts_ma
     a2r_part_num++;
     has_pub_writers = has_pub_writers || it->second.pub_writers;
   }
-  const bool needs_both = parts_made || node_name_shared_;
+  const bool has_node_endpoints =
+    topic_name == "/rosout" || topic_name == "/parameter_events" || topic_name == "/clock";
+  const bool needs_both = parts_made || node_name_shared_ || has_node_endpoints;
   const bool needs_subscribers = needs_both || a2r_part_num > 0;
   const bool needs_publishers = needs_both || r2a_part_num > 0 || has_pub_writers;
   std::vector<rclcpp::TopicEndpointInfo> subscribers;
