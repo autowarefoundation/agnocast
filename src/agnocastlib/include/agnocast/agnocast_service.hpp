@@ -118,7 +118,12 @@ class ResponsePublisherManager
         exit(EXIT_FAILURE);
       }
 
-      if (args.ret_same_process_subscriber_num + args.ret_other_process_subscriber_num == 0) {
+      // A bridge subscriber on a response topic is the R2A bridge's client, which the kmod counts
+      // apart from the others.
+      if (
+        args.ret_same_process_subscriber_num + args.ret_other_process_subscriber_num +
+          args.ret_bridge_subscriber_num ==
+        0) {
         it = pubs_.erase(it);
       } else {
         ++it;

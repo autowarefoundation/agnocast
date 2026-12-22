@@ -5,6 +5,7 @@
 #include "agnocast_kunit/agnocast_kunit_add_process.h"
 #include "agnocast_kunit/agnocast_kunit_add_publisher.h"
 #include "agnocast_kunit/agnocast_kunit_add_subscriber.h"
+#include "agnocast_kunit/agnocast_kunit_bridge_route.h"
 #include "agnocast_kunit/agnocast_kunit_bridge_shutdown.h"
 #include "agnocast_kunit/agnocast_kunit_check_and_request_bridge_shutdown.h"
 #include "agnocast_kunit/agnocast_kunit_discovery_agent.h"
@@ -19,6 +20,7 @@
 #include "agnocast_kunit/agnocast_kunit_get_publisher_qos.h"
 #include "agnocast_kunit/agnocast_kunit_get_subscriber_num.h"
 #include "agnocast_kunit/agnocast_kunit_get_subscriber_qos.h"
+#include "agnocast_kunit/agnocast_kunit_get_topic_endpoints.h"
 #include "agnocast_kunit/agnocast_kunit_get_topic_list.h"
 #include "agnocast_kunit/agnocast_kunit_get_topic_publisher_info.h"
 #include "agnocast_kunit/agnocast_kunit_get_topic_subscriber_info.h"
@@ -60,6 +62,7 @@ struct kunit_case agnocast_test_cases[] = {
   TEST_CASES_ADD_BRIDGE,
   TEST_CASES_REMOVE_BRIDGE,
   TEST_CASES_DOMAIN_BRIDGE,
+  TEST_CASES_BRIDGE_ROUTE,
   TEST_CASES_ADD_DOMAIN_BRIDGE_PREFIX,
   TEST_CASES_SET_ROS2_SUBSCRIBER_NUM,
   TEST_CASES_SET_ROS2_PUBLISHER_NUM,
@@ -70,6 +73,7 @@ struct kunit_case agnocast_test_cases[] = {
   TEST_CASES_GET_TOPIC_LIST,
   TEST_CASES_GET_TOPIC_SUBSCRIBER_INFO,
   TEST_CASES_GET_TOPIC_PUBLISHER_INFO,
+  TEST_CASES_GET_TOPIC_ENDPOINTS,
   TEST_CASES_GET_VERSION,
   TEST_CASES_INIT_MEMORY_ALLOCATOR,
   TEST_CASES_EXIT_FREE_DATA,
@@ -86,6 +90,7 @@ static int agnocast_test_init(struct kunit * test)
 static void agnocast_test_exit(struct kunit * test)
 {
   agnocast_kunit_ns_alloc_reset();
+  agnocast_kunit_pid_ns_reset();
   agnocast_exit_free_data();
   exit_memory_allocator();
 }

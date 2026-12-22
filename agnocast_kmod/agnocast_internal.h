@@ -12,6 +12,10 @@
 #include <linux/kthread.h>
 #include <linux/mm.h>  // kvzalloc, kvfree
 #include <linux/module.h>
+#include <linux/mutex.h>
+#include <linux/pid_namespace.h>
+#include <linux/rcupdate.h>
+#include <linux/refcount.h>
 #include <linux/rwsem.h>
 #include <linux/slab.h>  // kmalloc, kfree
 #include <linux/swait.h>
@@ -29,17 +33,24 @@ extern struct device * agnocast_device;
 //   agnocast_increment_message_entry_rc, which manage locks directly.
 //
 // Lock ordering (to prevent deadlocks, always acquire in this order):
-//   1. The namespace lock     (agnocast_ns_read_lock() and friends, agnocast_internal.c)
+//   1. The namespace lock     (struct agnocast_ns::rwsem, one per IPC namespace)
 //   2. topic->rwsem           (per-topic, in struct topic_struct)
-//   3. mempool_lock           (agnocast_memory_allocator.c)
+//   3. One of the leaf locks below, never two at once:
+//      - the namespace registry mutex (agnocast_internal.c)
+//      - agnocast_pid_index_lock      (agnocast_internal.c)
+//      - mempool_lock                 (agnocast_memory_allocator.c)
+// Two namespace locks are never held at once.
 //
 // The namespace lock is taken through agnocast_ns_read_lock() / agnocast_ns_write_lock() /
 // agnocast_ns_write_lock_or_create(), which return the caller's struct agnocast_ns:
 // - Read lock: when searching its tables and operating within a topic
 // - Write lock: when adding/removing entries of its tables or its processes
-// For now every namespace shares global_htables_rwsem as its lock. It also guards the namespace
-// registry and the host-wide proc_info_htable and discovery_agent_htable.
-extern struct rw_semaphore global_htables_rwsem;
+// No lock is shared across namespaces except the leaves, which guard only a hash add/del or an
+// allocator bookkeeping step. Another container's endpoint churn can still make this one wait, but
+// only for one such step: a scan of the memory pools under mempool_lock (registration, exit,
+// linking an endpoint, and the first receive after an endpoint change take it). Exit cleanup is
+// also shared: one worker thread handles the exited pids of every namespace in order, so a
+// namespace whose lock is held long delays the cleanup of the others.
 
 // =========================================
 // data structure
@@ -83,6 +94,36 @@ static inline void agnocast_eventfd_put(struct eventfd_ctx * ctx)
 }
 #endif
 
+// The KUnit build fakes other containers' PID namespaces, without references.
+#ifdef KUNIT_BUILD
+struct pid_namespace * agnocast_current_pid_ns(void);
+static inline struct pid_namespace * agnocast_get_pid_ns(struct pid_namespace * ns)
+{
+  return ns;
+}
+static inline void agnocast_put_pid_ns(struct pid_namespace * ns)
+{
+}
+#else
+static inline struct pid_namespace * agnocast_current_pid_ns(void)
+{
+  return task_active_pid_ns(current);
+}
+static inline struct pid_namespace * agnocast_get_pid_ns(struct pid_namespace * ns)
+{
+  return get_pid_ns(ns);
+}
+static inline void agnocast_put_pid_ns(struct pid_namespace * ns)
+{
+  put_pid_ns(ns);
+}
+#endif
+
+// The fields after creation change only while the namespace's state exists, under its lock (write):
+// `exited` in the exit cleanup, `role` when a live bridge manager steps down. An exited entry can
+// outlive the state (its unlink daemon died with it), but nothing writes it any more, so a reader
+// in another namespace needs only RCU, and draining it recreates the state to remove it under the
+// lock (agnocast_commit_exit_process()).
 struct process_info
 {
   bool exited;
@@ -91,14 +132,15 @@ struct process_info
   pid_t local_pid;
   struct mempool_entry * mempool_entry;
   const struct ipc_namespace * ipc_ns;
+  // Referenced, unlike ipc_ns, so its address is not reused: it tells a killed container's exited
+  // entries from a later container that got the same ipc_namespace address.
+  struct pid_namespace * pid_ns;
   // The process's ROS_DOMAIN_ID (0 if unset), fixed for the process's lifetime.
   // Used as the domain component of the topic key for this process's operations.
   uint32_t domain_id;
   struct hlist_node node;
   struct rcu_head rcu_head;
 };
-
-extern DECLARE_HASHTABLE(proc_info_htable, PROC_INFO_HASH_BITS);
 
 struct publisher_info
 {
@@ -108,10 +150,30 @@ struct publisher_info
   uint32_t domain_id;
   pid_t pid;
   char * node_name;
+  char * type_name;
   uint32_t qos_depth;
   bool qos_is_transient_local;
   uint32_t entries_num;
+  // The messages it has published, so that its n-th carries n as publisher_seq.
+  uint64_t published_num;
   bool is_bridge;
+  // Set by the bridge manager once the ROS 2 publisher that carries this publisher's messages out
+  // of a bridge subscriber with per-publisher history has matched the ROS 2 subscribers that bridge
+  // subscriber counts. Until then they are not counted as this publisher's (see
+  // ros2_subscriber_num_of()).
+  bool bridge_writer_matched;
+  // Removed by its owner but kept while a subscriber still references its entries. Left out of the
+  // endpoint list.
+  bool removed;
+  // Bridge group route: when set, this publisher's messages go only to the non-bridge subscribers
+  // whose QoS equals the route_qos_* below.
+  bool route_by_qos;
+  bool route_qos_is_transient_local;
+  bool route_qos_is_reliable;
+  uint32_t route_qos_depth;
+  // Of an R2A bridge publisher: the ROS 2 publishers outside the bridge it passes on, which the
+  // subscribers it reaches count as their own (see agnocast_ioctl_get_publisher_num()).
+  uint32_t route_ros2_peer_num;
   // The eventfd contexts PUBLISH signals, in no particular order. Membership depends only on the
   // endpoints, never on the message, so the list is built as endpoints register and publish only
   // reads it.
@@ -127,6 +189,7 @@ static inline void free_publisher_info(struct publisher_info * pub_info)
 {
   kvfree(pub_info->notify_ctxs);
   kfree(pub_info->node_name);
+  kfree(pub_info->type_name);
   kfree(pub_info);
 }
 
@@ -141,10 +204,21 @@ struct subscriber_info
   bool qos_is_reliable;
   int64_t latest_received_entry_id;
   char * node_name;
+  char * type_name;
   bool is_take_sub;
   bool ignore_local_publications;
   bool need_mmap_update;
   bool is_bridge;
+  // Bridge group route: when set, this subscriber takes messages only of the non-bridge publishers
+  // whose durability and depth equal the route_qos_* below.
+  bool route_by_qos;
+  bool route_qos_is_transient_local;
+  uint32_t route_qos_depth;
+  // Of an A2R bridge subscriber: the ROS 2 subscribers outside the bridge it passes on to, which
+  // the publishers it takes from count as their own (see agnocast_ioctl_get_subscriber_num()).
+  uint32_t route_ros2_peer_num;
+  // A paused bridge subscriber is neither woken nor handed messages.
+  bool paused;
   struct eventfd_ctx * notify_ctx;  // eventfd for publish notifications (NULL for take_sub)
   struct hlist_node node;
 };
@@ -155,6 +229,7 @@ static inline void free_subscriber_info(struct subscriber_info * sub_info)
 {
   if (sub_info->notify_ctx) agnocast_eventfd_put(sub_info->notify_ctx);
   kfree(sub_info->node_name);
+  kfree(sub_info->type_name);
   kfree(sub_info);
 }
 
@@ -177,6 +252,10 @@ struct topic_struct
   DECLARE_HASHTABLE(sub_info_htable, SUB_INFO_HASH_BITS);
   topic_local_id_t current_pubsub_id;
   int64_t current_entry_id;
+  // A number no earlier topic_struct had, set when it is made. A topic made again after all its
+  // endpoints left restarts its ids from 0, so a reader of the endpoint list tells the two apart by
+  // this.
+  uint64_t generation;
   // Set by the Bridge Manager under the namespace lock READ only, so accessed with
   // READ_ONCE/WRITE_ONCE.
   uint32_t ros2_subscriber_num;
@@ -213,6 +292,8 @@ struct entry_node
   int64_t entry_id;  // rbtree key
   topic_local_id_t publisher_id;
   uint64_t msg_virtual_address;
+  // Which of its publisher's messages this is, counted from 1 (see publisher_info::published_num).
+  uint64_t publisher_seq;
   // Per-subscriber boolean flag: if bit is set, subscriber is holding a reference.
   // When subscriber releases the reference, the bit is cleared.
   DECLARE_BITMAP(referencing_subscribers, MAX_TOPIC_LOCAL_ID);
@@ -254,8 +335,17 @@ struct domain_bridge_rule
 // reference is held, because put_ipc_ns() is not exported to modules on every kernel.
 struct agnocast_ns
 {
+  // Both precede the tables below: kvfree_rcu() needs the rcu_head within the first 4 KiB.
+  struct rcu_head rcu_head;
   struct hlist_node node;
+  // Holders: the registry while the namespace is in it, plus each task between looking it up and
+  // unlocking it. The memory is freed when the last one lets go.
+  refcount_t ref;
   const struct ipc_namespace * ipc_ns;
+  struct rw_semaphore rwsem;
+  // Set under rwsem WRITE when the namespace leaves the registry. A task that looked it up before
+  // then sees it once it has the lock, and looks the namespace up again.
+  bool dead;
   // This namespace's process_info entries that have not exited yet, the unlink daemon's included.
   // An exited entry stays in proc_info_htable until the unlink daemon drains it, but does not keep
   // the namespace: only a live unlink daemon can drain it, and that daemon is counted here.
@@ -294,8 +384,11 @@ void agnocast_ns_write_unlock(struct agnocast_ns * ns);
 struct agnocast_ns * agnocast_ns_write_lock_any(void);
 void agnocast_ns_retire_and_unlock(struct agnocast_ns * ns);
 #ifdef KUNIT_BUILD
-// Unlocked, unreferenced lookup for the single-threaded KUnit helpers.
+// Unlocked, unreferenced lookup, for KUnit cases that only check whether the state exists.
 struct agnocast_ns * agnocast_ns_peek(const struct ipc_namespace * ipc_ns);
+// A lookup's reference and its lock, split so a KUnit case can retire the namespace in between.
+struct agnocast_ns * agnocast_ns_get(const struct ipc_namespace * ipc_ns);
+bool agnocast_ns_lock_alive(struct agnocast_ns * ns, bool write);
 #endif
 
 // The discovery agent's liveness, owned by the kmod so the fork gate and the
@@ -312,12 +405,9 @@ struct discovery_agent_info
   struct rcu_head rcu_head;  // read from the atomic sched_process_exit path via is_agnocast_pid()
 };
 
-extern DECLARE_HASHTABLE(discovery_agent_htable, DISCOVERY_AGENT_HASH_BITS);
-
-// Both require the namespace lock (read for find, write for remove).
+// Caller holds the namespace lock.
 struct discovery_agent_info * agnocast_find_discovery_agent(
   const struct agnocast_ns * ns, const uint32_t domain_id);
-void agnocast_remove_discovery_agent_by_pid(struct agnocast_ns * ns, const pid_t pid);
 // The namespace a pid registered its process_info / discovery agent in, or NULL. Only a key for
 // agnocast_ns_write_lock(): the entry itself may be gone by the time the caller has the lock.
 // Looked up separately because one pid can have both, in different namespaces: a stale exited
@@ -336,10 +426,34 @@ bool agnocast_wrapper_has_domain_endpoints(const struct topic_wrapper * wrapper)
 bool agnocast_is_referenced(struct entry_node * en);
 
 // Caller holds the namespace lock.
-struct process_info * agnocast_find_process_info(const pid_t pid);
-// Drops an exited entry whose namespace state was already retired. An exited entry no longer
-// counts as alive, so the namespace state is not needed; takes the host-wide lock itself.
-void agnocast_remove_exited_process(const struct ipc_namespace * ipc_ns, const pid_t pid);
+struct process_info * agnocast_find_process_info(const struct agnocast_ns * ns, const pid_t pid);
+bool agnocast_pid_has_process_info(const pid_t pid);
+// The process and discovery-agent tables are private to agnocast_internal.c. The functions below
+// are the only ways to change them, so each change keeps the namespace's alive_proc_num and
+// agent_num in step.
+
+// Caller holds the namespace lock (write).
+void agnocast_add_process_info(struct agnocast_ns * ns, struct process_info * proc_info);
+void agnocast_remove_process_info(struct agnocast_ns * ns, struct process_info * proc_info);
+void agnocast_add_discovery_agent_info(
+  struct agnocast_ns * ns, struct discovery_agent_info * agent);
+void agnocast_remove_discovery_agent_by_pid(struct agnocast_ns * ns, const pid_t pid);
+
+// Read only. Caller holds the namespace lock.
+bool agnocast_has_alive_bridge_manager(const struct agnocast_ns * ns, const uint32_t domain_id);
+bool agnocast_has_alive_unlink_daemon(const struct agnocast_ns * ns);
+int agnocast_get_process_num_except_unlink_daemon(const struct agnocast_ns * ns);
+int agnocast_get_process_num_in_domain_except_unlink_daemon(
+  const struct agnocast_ns * ns, const uint32_t domain_id);
+int agnocast_get_alive_process_num_in_domain_except_unlink_daemon(
+  const struct agnocast_ns * ns, const uint32_t domain_id);
+// Read only, under RCU. Needs no namespace lock: exited entries outlive the namespace's state.
+pid_t agnocast_find_exited_process(
+  const struct ipc_namespace * ipc_ns, const struct pid_namespace * pid_ns, pid_t * ret_local_pid);
+
+// Module unload only.
+void agnocast_remove_all_process_info(void);
+void agnocast_remove_all_discovery_agents(void);
 
 void agnocast_remove_entry_node(struct topic_wrapper * wrapper, struct entry_node * en);
 

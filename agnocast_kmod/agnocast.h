@@ -25,14 +25,32 @@ void agnocast_exit_device(void);
 
 int agnocast_ioctl_add_subscriber(
   const char * topic_name, const struct ipc_namespace * ipc_ns, const char * node_name,
-  const pid_t subscriber_pid, const uint32_t qos_depth, const bool qos_is_transient_local,
-  const bool qos_is_reliable, const bool is_take_sub, const bool ignore_local_publications,
-  const bool is_bridge, const int32_t eventfd, union ioctl_add_subscriber_args * ioctl_ret);
+  const char * type_name, const pid_t subscriber_pid, const uint32_t qos_depth,
+  const bool qos_is_transient_local, const bool qos_is_reliable, const bool is_take_sub,
+  const bool ignore_local_publications, const bool is_bridge, const bool paused,
+  const int32_t eventfd, union ioctl_add_subscriber_args * ioctl_ret);
+
+int agnocast_ioctl_set_bridge_route(
+  const char * topic_name, const struct ipc_namespace * ipc_ns, const pid_t caller_pid,
+  const struct ioctl_set_bridge_route_args * route_args);
+
+int agnocast_ioctl_set_bridge_qos(
+  const char * topic_name, const struct ipc_namespace * ipc_ns, const pid_t caller_pid,
+  const struct ioctl_set_bridge_qos_args * qos_args);
+
+int agnocast_ioctl_set_bridge_writer_matched(
+  const char * topic_name, const struct ipc_namespace * ipc_ns, const pid_t caller_pid,
+  const struct ioctl_set_bridge_writer_matched_args * matched_args);
+
+int agnocast_ioctl_get_topic_endpoints(
+  const char * topic_name, const struct ipc_namespace * ipc_ns,
+  union ioctl_topic_endpoints_args * endpoints_args);
 
 int agnocast_ioctl_add_publisher(
   const char * topic_name, const struct ipc_namespace * ipc_ns, const char * node_name,
-  const pid_t publisher_pid, const uint32_t qos_depth, const bool qos_is_transient_local,
-  const bool is_bridge, union ioctl_add_publisher_args * ioctl_ret);
+  const char * type_name, const pid_t publisher_pid, const uint32_t qos_depth,
+  const bool qos_is_transient_local, const bool is_bridge,
+  union ioctl_add_publisher_args * ioctl_ret);
 
 int agnocast_ioctl_release_message_entry_reference(
   const char * topic_name, const struct ipc_namespace * ipc_ns, const topic_local_id_t pubsub_id,
@@ -61,9 +79,21 @@ int agnocast_ioctl_get_subscriber_num(
   const char * topic_name, const struct ipc_namespace * ipc_ns, const pid_t pid,
   union ioctl_get_subscriber_num_args * ioctl_ret);
 
+// The same, but ret_ros2_subscriber_num counts only the ROS 2 subscribers the bridge reaches from
+// the publisher (see ioctl_get_subscriber_num_args::for_publisher).
+int agnocast_ioctl_get_subscriber_num_for_publisher(
+  const char * topic_name, const struct ipc_namespace * ipc_ns, const pid_t pid,
+  const topic_local_id_t publisher_id, union ioctl_get_subscriber_num_args * ioctl_ret);
+
 int agnocast_ioctl_get_publisher_num(
   const char * topic_name, const struct ipc_namespace * ipc_ns,
   union ioctl_get_publisher_num_args * ioctl_ret);
+
+// The same, but ret_ros2_publisher_num counts only the ROS 2 publishers the bridge reaches the
+// subscriber from (see ioctl_get_publisher_num_args::for_subscriber).
+int agnocast_ioctl_get_publisher_num_for_subscriber(
+  const char * topic_name, const struct ipc_namespace * ipc_ns,
+  const topic_local_id_t subscriber_id, union ioctl_get_publisher_num_args * ioctl_ret);
 
 int agnocast_ioctl_get_topic_list(
   const struct ipc_namespace * ipc_ns, const uint32_t max_topic_num, char ** topic_name_buf,

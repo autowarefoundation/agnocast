@@ -107,11 +107,12 @@ macro(agnocast_components_register_node target)
     add_dependencies(${node} ${target})
   endif()
   target_link_libraries(${node} glog::glog)
-  ament_target_dependencies(${node}
-    "rclcpp"
-    "class_loader"
-    "rclcpp_components"
-    "agnocastlib")
+  target_link_libraries(${node}
+    ${rclcpp_TARGETS}
+    ${class_loader_TARGETS}
+    ${rclcpp_components_TARGETS}
+    ${agnocastlib_TARGETS}
+  )
 
   # Install executable
   install(TARGETS

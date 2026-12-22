@@ -23,6 +23,8 @@ jobs:
             os: ubuntu-22.04
           - ros_distro: jazzy
             os: ubuntu-24.04
+          - ros_distro: lyrical
+            os: ubuntu-26.04
     runs-on: ${{ matrix.os }}
     env:
       ROS_DISTRO: ${{ matrix.ros_distro }}
@@ -30,7 +32,8 @@ jobs:
     steps:
     - name: Set PR fetch depth
       if: github.event_name == 'pull_request'
-      run: echo "PR_FETCH_DEPTH=$(( ${{ github.event.pull_request.commits }} + 1 ))" >> "${GITHUB_ENV}"
+      # Include the merge commit and the base commit in addition to the PR commits.
+      run: echo "PR_FETCH_DEPTH=$(( ${{ github.event.pull_request.commits }} + 2 ))" >> "${GITHUB_ENV}"
 
     - name: Checkout repository
       uses: actions/checkout@v4
@@ -49,13 +52,16 @@ jobs:
         echo "$CHANGED_FILES" >> "$GITHUB_OUTPUT"
         echo "EOF" >> "$GITHUB_OUTPUT"
 
-        if echo "$CHANGED_FILES" | grep -qE '(agnocastlib|agnocast_components|agnocast_ioctl_wrapper|agnocast_cie_thread_configurator)/.*\.(c|cpp|h|hpp)$'; then
+        WORKFLOW_FILE='.github/workflows/build-and-test-agnocastlib-components-heaphook.yaml'
+        if grep -qxF "$WORKFLOW_FILE" <<< "$CHANGED_FILES" ||
+           grep -qE '(agnocastlib|agnocast_components|agnocast_ioctl_wrapper|agnocast_cie_thread_configurator)/.*\.(c|cpp|h|hpp)$' <<< "$CHANGED_FILES"; then
           echo "code_changed=true" >> "$GITHUB_OUTPUT"
         else
           echo "code_changed=false" >> "$GITHUB_OUTPUT"
         fi
 
-        if echo "$CHANGED_FILES" | grep -qE '^agnocast_heaphook/|test_agnocast_heaphook\.cpp$'; then
+        if grep -qxF "$WORKFLOW_FILE" <<< "$CHANGED_FILES" ||
+           grep -qE '^agnocast_heaphook/|test_agnocast_heaphook\.cpp$' <<< "$CHANGED_FILES"; then
           echo "heaphook_changed=true" >> "$GITHUB_OUTPUT"
         else
           echo "heaphook_changed=false" >> "$GITHUB_OUTPUT"
@@ -126,8 +132,11 @@ jobs:
     #     subprocess fails to import ament_package
     #   - Root cause: CMake invokes /usr/bin/python3 directly without passing
     #     environment variables. Why Humble works despite this is unclear.
+    # Lyrical gets ament_package and its metadata from setup.bash. Linking only the module breaks the import.
     - name: Setup ROS Python packages for system Python
-      if: github.event_name == 'push' || (steps.check_diff.outputs.code_changed == 'true' || steps.check_diff.outputs.heaphook_changed == 'true')
+      if: >-
+        matrix.ros_distro != 'lyrical' &&
+        (github.event_name == 'push' || steps.check_diff.outputs.code_changed == 'true' || steps.check_diff.outputs.heaphook_changed == 'true')
       run: |
         # Get the ROS Python site-packages path
         ROS_PYTHON_PATH=$(python3 -c "import sys; print(f'/opt/ros/${{ env.ROS_DISTRO }}/lib/python{sys.version_info.major}.{sys.version_info.minor}/site-packages')")
@@ -185,12 +194,9 @@ jobs:
     - name: Generate coverage report
       if: github.event_name == 'pull_request' && steps.check_diff.outputs.code_changed == 'true'
       run: |
-        # Jazzy (Ubuntu 24.04, GCC 13) needs --gcov-ignore-parse-errors=negative_hits.warn
-        # as a workaround for GCC Bug 68080 where gcov produces negative branch counts
-        # in template-heavy C++ code (e.g., "branch 10 taken -1"). This doesn't occur on
-        # Humble (Ubuntu 22.04, GCC 11), and older gcovr doesn't support this flag syntax.
+        # GCC bug 68080 can produce negative branch counts. Humble's gcovr lacks this flag.
         GCOVR_EXTRA_ARGS=""
-        if [ "${{ env.ROS_DISTRO }}" = "jazzy" ]; then
+        if [ "$ROS_DISTRO" != "humble" ]; then
           GCOVR_EXTRA_ARGS="--gcov-ignore-parse-errors=negative_hits.warn"
         fi
         gcovr -r . --exclude ".*/test/.*" --exclude ".*/_deps/.*" $GCOVR_EXTRA_ARGS --txt > coverage.txt

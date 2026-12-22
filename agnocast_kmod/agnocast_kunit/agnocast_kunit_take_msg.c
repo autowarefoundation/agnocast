@@ -933,7 +933,8 @@ void test_case_take_msg_with_exited_publisher(struct kunit * test)
   KUNIT_ASSERT_FALSE(test, agnocast_is_proc_exited(subscriber_pid2));
   KUNIT_ASSERT_EQ(test, agnocast_get_topic_num(current->nsproxy->ipc_ns), 1);
   KUNIT_ASSERT_TRUE(test, agnocast_is_in_topic_htable(TOPIC_NAME, current->nsproxy->ipc_ns));
-  KUNIT_EXPECT_EQ(test, get_publisher_num_args.ret_publisher_num, 1);
+  // A publisher kept only for the entries a subscriber still references is not counted.
+  KUNIT_EXPECT_EQ(test, get_publisher_num_args.ret_publisher_num, 0);
   KUNIT_ASSERT_TRUE(
     test, agnocast_is_in_publisher_htable(TOPIC_NAME, current->nsproxy->ipc_ns, publisher_id));
   KUNIT_ASSERT_EQ(test, ioctl_get_subscriber_num_ret.ret_other_process_subscriber_num, 2);

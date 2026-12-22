@@ -11,12 +11,14 @@
 
 #include <array>
 #include <cerrno>
+#include <chrono>
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
 #include <stdexcept>
 #include <string>
 #include <system_error>
+#include <thread>
 
 namespace
 {
@@ -135,6 +137,26 @@ TEST(BridgeUdsListenerTest, DuplicateBindFailsWithAddrInUse)
   }
 }
 
+TEST(BridgeUdsListenerTest, BindWaitsForTheAddressToBeFreed)
+{
+  // A manager that is ending frees its address shortly after the next one starts.
+  const std::string addr = make_unique_abstract_addr("handover");
+  const int first = agnocast::create_bridge_uds_listener(addr);
+  ASSERT_NE(first, -1);
+  std::thread closer([first] {
+    std::this_thread::sleep_for(std::chrono::milliseconds(100));
+    close(first);
+  });
+
+  try {
+    ScopedFd second(agnocast::create_bridge_uds_listener(addr));
+    EXPECT_NE(second.get(), -1);
+  } catch (const std::system_error & e) {
+    ADD_FAILURE() << "the listener did not wait for the address to be freed: " << e.what();
+  }
+  closer.join();
+}
+
 // ---- send_bridge_uds_message ----------------------------------------------
 
 TEST(BridgeUdsSendTest, RoundTripDeliversPayload)
@@ -164,4 +186,34 @@ TEST(BridgeUdsSendTest, InvalidAddressFailsFast)
   // BRIDGE_UDS_SEND_MAX_RETRIES * BRIDGE_UDS_SEND_RETRY_INTERVAL_US retrying.
   EXPECT_FALSE(agnocast::send_bridge_uds_message("", &byte, sizeof(byte), logger));
   EXPECT_FALSE(agnocast::send_bridge_uds_message("no-nul", &byte, sizeof(byte), logger));
+}
+
+// ---- try_send_bridge_uds_message ------------------------------------------
+
+TEST(BridgeUdsTrySendTest, DeliversPayload)
+{
+  const std::string addr = make_unique_abstract_addr("try_roundtrip");
+  ScopedFd listener(agnocast::create_bridge_uds_listener(addr));
+  ASSERT_NE(listener.get(), -1);
+
+  const std::array<std::uint8_t, 4> payload = {0xDE, 0xAD, 0xBE, 0xEF};
+  EXPECT_TRUE(agnocast::try_send_bridge_uds_message(addr, payload.data(), payload.size()));
+
+  std::array<std::uint8_t, 32> buf{};
+  const ssize_t n = recv(listener.get(), buf.data(), buf.size(), 0);
+  ASSERT_EQ(n, static_cast<ssize_t>(payload.size()))
+    << "recv failed or short read: " << (n < 0 ? strerror(errno) : "size mismatch");
+  EXPECT_EQ(std::memcmp(buf.data(), payload.data(), payload.size()), 0);
+}
+
+TEST(BridgeUdsTrySendTest, ReturnsAtOnceWithoutAListener)
+{
+  // Nothing is bound to the address, so sendto() fails with ECONNREFUSED, on which
+  // send_bridge_uds_message keeps retrying for
+  // BRIDGE_UDS_SEND_MAX_RETRIES * BRIDGE_UDS_SEND_RETRY_INTERVAL_US (10 s).
+  const std::string addr = make_unique_abstract_addr("try_no_listener");
+  const std::uint8_t byte = 0;
+  const auto start = std::chrono::steady_clock::now();
+  EXPECT_FALSE(agnocast::try_send_bridge_uds_message(addr, &byte, sizeof(byte)));
+  EXPECT_LT(std::chrono::steady_clock::now() - start, std::chrono::seconds(1));
 }

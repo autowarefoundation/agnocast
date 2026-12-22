@@ -20,6 +20,8 @@ namespace agnocast
 
 inline constexpr int BRIDGE_UDS_SEND_MAX_RETRIES = 100;
 inline constexpr useconds_t BRIDGE_UDS_SEND_RETRY_INTERVAL_US = 100000;
+inline constexpr int BRIDGE_UDS_BIND_MAX_RETRIES = 50;
+inline constexpr useconds_t BRIDGE_UDS_BIND_RETRY_INTERVAL_US = 20000;
 
 namespace detail
 {
@@ -40,6 +42,24 @@ inline socklen_t fill_abstract_sockaddr(const std::string & addr, sockaddr_un & 
   return static_cast<socklen_t>(offsetof(struct sockaddr_un, sun_path) + addr.size());
 }
 
+// Binds `fd` to a bridge manager's address, as bind() does. A manager that is ending holds its
+// addresses until it stops taking requests (see IpcEventLoopBase::close_sockets()), and the kernel
+// module may start the next one for the same IPC namespace and domain before then: the new one
+// waits for them, up to BRIDGE_UDS_BIND_MAX_RETRIES * BRIDGE_UDS_BIND_RETRY_INTERVAL_US, rather
+// than exiting and leaving no manager until another process registers.
+inline int bind_bridge_address(int fd, const sockaddr * sa, socklen_t len)
+{
+  for (int retry = 0;; ++retry) {
+    if (bind(fd, sa, len) == 0) {
+      return 0;
+    }
+    if (errno != EADDRINUSE || retry >= BRIDGE_UDS_BIND_MAX_RETRIES) {
+      return -1;
+    }
+    usleep(BRIDGE_UDS_BIND_RETRY_INTERVAL_US);
+  }
+}
+
 }  // namespace detail
 
 inline int create_bridge_uds_listener(const std::string & addr)
@@ -52,7 +72,7 @@ inline int create_bridge_uds_listener(const std::string & addr)
   try {
     sockaddr_un sa{};
     const socklen_t alen = detail::fill_abstract_sockaddr(addr, sa);
-    if (bind(fd, reinterpret_cast<sockaddr *>(&sa), alen) == -1) {
+    if (detail::bind_bridge_address(fd, reinterpret_cast<sockaddr *>(&sa), alen) == -1) {
       throw std::system_error(errno, std::generic_category(), "bridge UDS bind() failed");
     }
   } catch (...) {
@@ -120,6 +140,28 @@ inline bool send_bridge_uds_message(
 
   close(fd);
   return true;
+}
+
+// Sends `data`/`size` as a single datagram to `addr` once, without retrying or logging. For a
+// message the receiver can do without, such as a wake-up: the caller is not held up when the
+// receiver is not listening yet or its queue is full.
+inline bool try_send_bridge_uds_message(const std::string & addr, const void * data, size_t size)
+{
+  sockaddr_un sa{};
+  socklen_t alen = 0;
+  try {
+    alen = detail::fill_abstract_sockaddr(addr, sa);
+  } catch (const std::exception &) {
+    return false;
+  }
+  const int fd = socket(AF_UNIX, SOCK_DGRAM | SOCK_NONBLOCK | SOCK_CLOEXEC, 0);
+  if (fd == -1) {
+    return false;
+  }
+  const ssize_t sent =
+    sendto(fd, data, size, MSG_NOSIGNAL, reinterpret_cast<sockaddr *>(&sa), alen);
+  close(fd);
+  return sent == static_cast<ssize_t>(size);
 }
 
 }  // namespace agnocast

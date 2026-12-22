@@ -140,4 +140,20 @@ std::optional<GenericClient::PendingRequest> GenericClient::get_and_erase_pendin
   return value;
 }
 
+size_t GenericClient::prune_pending_requests()
+{
+  decltype(pending_requests_) pruned;
+  {
+    std::lock_guard<std::mutex> lock(pending_requests_mutex_);
+    pruned.swap(pending_requests_);
+  }
+  return pruned.size();
+}
+
+size_t GenericClient::pending_request_count()
+{
+  std::lock_guard<std::mutex> lock(pending_requests_mutex_);
+  return pending_requests_.size();
+}
+
 }  // namespace agnocast::vendor_rclcpp

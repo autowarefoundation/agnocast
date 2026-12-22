@@ -12,15 +12,29 @@ find_package(glog REQUIRED)
 
 add_executable(agnocast_component_container src/agnocast_component_container.cpp)
 target_link_libraries(agnocast_component_container glog::glog)
-ament_target_dependencies(agnocast_component_container rclcpp rclcpp_components agnocastlib)
+target_link_libraries(agnocast_component_container
+  ${rclcpp_TARGETS}
+  ${rclcpp_components_TARGETS}
+  ${agnocastlib_TARGETS}
+)
 
 add_executable(agnocast_component_container_mt src/agnocast_component_container_mt.cpp)
 target_link_libraries(agnocast_component_container_mt glog::glog)
-ament_target_dependencies(agnocast_component_container_mt rclcpp rclcpp_components agnocastlib)
+target_link_libraries(agnocast_component_container_mt
+  ${rclcpp_TARGETS}
+  ${rclcpp_components_TARGETS}
+  ${agnocastlib_TARGETS}
+)
 
 add_executable(agnocast_component_container_cie src/agnocast_component_container_cie.cpp)
 target_link_libraries(agnocast_component_container_cie glog::glog)
-ament_target_dependencies(agnocast_component_container_cie rclcpp rclcpp_components agnocastlib agnocast_cie_thread_configurator agnocast_cie_config_msgs)
+target_link_libraries(agnocast_component_container_cie
+  ${rclcpp_TARGETS}
+  ${rclcpp_components_TARGETS}
+  ${agnocastlib_TARGETS}
+  ${agnocast_cie_thread_configurator_TARGETS}
+  ${agnocast_cie_config_msgs_TARGETS}
+)
 
 install(
   TARGETS agnocast_component_container agnocast_component_container_mt agnocast_component_container_cie

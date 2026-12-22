@@ -38,10 +38,6 @@ find_package(@(pkg) REQUIRED)
 @[end for]
 
 add_library(${PROJECT_NAME} SHARED
-  src/generic_functions.cpp
-@[for msg_type in message_types]
-  src/pubsub_bridge_plugin_@(msg_type.replace('/', '_')).cpp
-@[end for]
 @[for srv_type in service_types]
   src/service_bridge_plugin_@(srv_type.replace('/', '_')).cpp
 @[end for]
@@ -49,10 +45,10 @@ add_library(${PROJECT_NAME} SHARED
 
 target_link_libraries(${PROJECT_NAME} agnocastlib::agnocast)
 
-ament_target_dependencies(${PROJECT_NAME}
-  rclcpp
+target_link_libraries(${PROJECT_NAME}
+  ${rclcpp_TARGETS}
 @[for pkg in package_names]
-  @(pkg)
+  ${@(pkg)_TARGETS}
 @[end for]
 )
 
