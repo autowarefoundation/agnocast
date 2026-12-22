@@ -542,6 +542,54 @@ void test_case_bridge_subscriber_skips_a_removed_publisher(struct kunit * test)
   KUNIT_EXPECT_EQ(test, receive(test, bridge_sub, &ret), 0);
 }
 
+// A transient-local bridge subscriber keeps a history of its depth per publisher: a publisher that
+// publishes often does not push out the message of one that publishes rarely, as with the ROS 2
+// publishers it passes them to. A non-bridge subscriber keeps its depth over the whole topic.
+void test_case_bridge_history_per_publisher(struct kunit * test)
+{
+  uint64_t addr_a;
+  uint64_t addr_b;
+  const topic_local_id_t pub_a = setup_publisher(test, 1000, 3, true, false, &addr_a);
+  const topic_local_id_t pub_b = setup_publisher(test, 1001, 3, true, false, &addr_b);
+  const int64_t a1 = publish(test, pub_a, addr_a);
+  publish(test, pub_b, addr_b);
+  publish(test, pub_b, addr_b);
+  const int64_t b3 = publish(test, pub_b, addr_b);
+
+  const topic_local_id_t bridge_sub = setup_subscriber(test, 2000, 1, true, true);
+  union ioctl_receive_msg_args ret;
+  KUNIT_ASSERT_EQ(test, receive(test, bridge_sub, &ret), 2);
+  KUNIT_EXPECT_EQ(test, ret.ret_entry_ids[0], a1);
+  KUNIT_EXPECT_EQ(test, ret.ret_entry_ids[1], b3);
+  KUNIT_EXPECT_FALSE(test, ret.ret_call_again);
+
+  const topic_local_id_t sub = setup_subscriber(test, 3000, 1, true, false);
+  KUNIT_ASSERT_EQ(test, receive(test, sub, &ret), 1);
+  KUNIT_EXPECT_EQ(test, ret.ret_entry_ids[0], b3);
+}
+
+// The same per-publisher history across receives: what came after the last receive is taken up to
+// the depth of each publisher.
+void test_case_bridge_history_per_publisher_across_receives(struct kunit * test)
+{
+  uint64_t addr_a;
+  uint64_t addr_b;
+  const topic_local_id_t pub_a = setup_publisher(test, 1000, 3, true, false, &addr_a);
+  const topic_local_id_t pub_b = setup_publisher(test, 1001, 3, true, false, &addr_b);
+  const topic_local_id_t bridge_sub = setup_subscriber(test, 2000, 2, true, true);
+  union ioctl_receive_msg_args ret;
+  KUNIT_ASSERT_EQ(test, receive(test, bridge_sub, &ret), 0);
+
+  const int64_t a1 = publish(test, pub_a, addr_a);
+  publish(test, pub_b, addr_b);
+  const int64_t b2 = publish(test, pub_b, addr_b);
+  const int64_t b3 = publish(test, pub_b, addr_b);
+  KUNIT_ASSERT_EQ(test, receive(test, bridge_sub, &ret), 3);
+  KUNIT_EXPECT_EQ(test, ret.ret_entry_ids[0], a1);
+  KUNIT_EXPECT_EQ(test, ret.ret_entry_ids[1], b2);
+  KUNIT_EXPECT_EQ(test, ret.ret_entry_ids[2], b3);
+}
+
 static uint32_t ros2_subscriber_num_of(struct kunit * test, const topic_local_id_t publisher_id)
 {
   union ioctl_get_subscriber_num_args num = {0};
@@ -669,4 +717,57 @@ void test_case_bridge_route_subscriber_leaves_out_an_exited_bridges_ros2_publish
     test, agnocast_ioctl_set_bridge_route(TOPIC_NAME, current->nsproxy->ipc_ns, new_owner, &args),
     0);
   KUNIT_EXPECT_EQ(test, ros2_publisher_num_of(test, sub), (uint32_t)3);
+}
+
+static struct ioctl_set_bridge_writer_matched_args writer_matched(
+  const topic_local_id_t publisher_id)
+{
+  struct ioctl_set_bridge_writer_matched_args args = {0};
+  args.publisher_id = publisher_id;
+  return args;
+}
+
+// The ROS 2 subscribers of a transient-local A2R group count as a publisher's only once the bridge
+// marks its ROS 2 publisher as matched with them: that publisher is the publisher's own, made after
+// it, so a message published at once could reach none of them. Only the receiver's owner marks.
+void test_case_bridge_writer_matched_counts_ros2_subscribers(struct kunit * test)
+{
+  uint64_t addr;
+  const topic_local_id_t pub = setup_publisher(test, 1000, 1, true, false, &addr);
+  const pid_t owner = 2000;
+  const topic_local_id_t receiver = setup_subscriber(test, owner, 1, true, true);
+  struct ioctl_set_bridge_route_args route = subscriber_route(receiver);
+  route.by_qos = true;
+  route.qos_depth = 1;
+  route.qos_is_transient_local = true;
+  route.ros2_peer_num = 2;
+  KUNIT_ASSERT_EQ(
+    test, agnocast_ioctl_set_bridge_route(TOPIC_NAME, current->nsproxy->ipc_ns, owner, &route), 0);
+  KUNIT_EXPECT_EQ(test, ros2_subscriber_num_of(test, pub), (uint32_t)0);
+
+  struct ioctl_set_bridge_writer_matched_args args = writer_matched(pub);
+  KUNIT_EXPECT_EQ(
+    test,
+    agnocast_ioctl_set_bridge_writer_matched(TOPIC_NAME, current->nsproxy->ipc_ns, 3000, &args),
+    -EPERM);
+  KUNIT_EXPECT_EQ(test, ros2_subscriber_num_of(test, pub), (uint32_t)0);
+  KUNIT_EXPECT_EQ(
+    test,
+    agnocast_ioctl_set_bridge_writer_matched(TOPIC_NAME, current->nsproxy->ipc_ns, owner, &args),
+    0);
+  KUNIT_EXPECT_EQ(test, ros2_subscriber_num_of(test, pub), (uint32_t)2);
+
+  // A bridge publisher or one not in the topic cannot be marked.
+  uint64_t bridge_addr;
+  const topic_local_id_t bridge_pub = setup_publisher(test, 4000, 1, true, true, &bridge_addr);
+  args = writer_matched(bridge_pub);
+  KUNIT_EXPECT_EQ(
+    test,
+    agnocast_ioctl_set_bridge_writer_matched(TOPIC_NAME, current->nsproxy->ipc_ns, owner, &args),
+    -EINVAL);
+  args = writer_matched(bridge_pub + 100);
+  KUNIT_EXPECT_EQ(
+    test,
+    agnocast_ioctl_set_bridge_writer_matched(TOPIC_NAME, current->nsproxy->ipc_ns, owner, &args),
+    -EINVAL);
 }
