@@ -42,6 +42,10 @@ struct BridgeGroup
   }
 };
 
+// The head of every bridge manager's node name (get_bridge_node_name()), with or without
+// AGNOCAST_BRIDGE_NODE_NAME_SUFFIX: the ROS 2 endpoints of the bridges are told apart by it.
+inline constexpr const char * BRIDGE_NODE_NAME_PREFIX = "agnocast_bridge_node_";
+
 BridgeMode get_bridge_mode();
 // The type name an endpoint registers with the kmod: empty when it does not fit the kmod's buffer.
 std::string type_name_for_kmod(const std::string & topic_name, const std::string & type_name);
