@@ -8,6 +8,7 @@
 #include <cstdlib>
 #include <filesystem>
 #include <iterator>
+#include <set>
 #include <stdexcept>
 
 namespace agnocast
@@ -17,9 +18,6 @@ namespace
 {
 
 constexpr const char * STATIC_CONFIG_ENV = "AGNOCAST_BRIDGE_STATIC_CONFIG";
-constexpr const char * DOMAIN_BRIDGE_CONFIG_ENV = "AGNOCAST_DOMAIN_BRIDGE_CONFIG";
-constexpr const char * DOMAIN_BRIDGE_DEFAULT_PATH = "/etc/agnocast/domain_bridge.yaml";
-constexpr const char * DOMAIN_BRIDGE_DROP_IN_DIR = "/etc/agnocast/domain_bridge.d";
 
 [[noreturn]] void fail(const std::string & path, const std::string & reason)
 {
@@ -209,11 +207,6 @@ bool parse_service(const YAML::Node & body, const std::string & where, Skipped &
   return parse_wait(body, where, skipped);
 }
 
-std::string absolute_topic(const std::string & name)
-{
-  return (!name.empty() && name[0] == '/') ? name : "/" + name;
-}
-
 }  // namespace
 
 const BridgeTopicConfig * BridgeConfig::find(const std::string & topic_name) const
@@ -230,23 +223,10 @@ bool BridgeConfig::creates_up_front(const std::string & topic_name) const
   if (!in_effect) {
     return true;
   }
-  // Before the topic's own entry: a cross-domain topic that waited would wait for domain_bridge
-  // while domain_bridge waits for it, whether or not it is written.
-  if (domain_bridge_topics.count(topic_name) > 0) {
-    return true;
-  }
   if (const auto * topic = find(topic_name)) {
     return !topic->wait_for_ros2;
   }
   return !unlisted_wait_for_ros2;
-}
-
-bool BridgeConfig::waits_for_any() const
-{
-  return in_effect && (unlisted_wait_for_ros2 ||
-                       std::any_of(topics.begin(), topics.end(), [](const auto & entry) {
-                         return entry.second.wait_for_ros2;
-                       }));
 }
 
 bool BridgeConfig::creates_service_up_front(const std::string & service_name) const
@@ -333,88 +313,6 @@ BridgeConfig parse_bridge_config_file(const std::string & path, std::vector<std:
     fail(path, std::string("bad value: ") + e.what());
   }
   return config;
-}
-
-std::set<std::string> parse_domain_bridge_topics(const std::string & path)
-{
-  YAML::Node root;
-  try {
-    root = YAML::LoadFile(path);
-  } catch (const YAML::BadFile &) {
-    fail(path, "cannot open the file");
-  } catch (const YAML::Exception & e) {
-    fail(path, std::string("broken YAML: ") + e.what());
-  }
-  std::set<std::string> names;
-  if (root.IsNull()) {
-    return names;
-  }
-  try {
-    if (!root.IsMap()) {
-      fail(path, "the top level must be a map");
-    }
-    const auto topics = root["topics"];
-    if (!topics || topics.IsNull()) {
-      return names;
-    }
-    if (!topics.IsMap()) {
-      fail(path, "topics must be a map");
-    }
-    for (const auto & entry : topics) {
-      const auto name = entry.first.as<std::string>();
-      const auto & spec = entry.second;
-      if (!spec.IsNull() && !spec.IsMap()) {
-        fail(path, "the spec of topic '" + name + "' must be a map");
-      }
-      // A topic's domains default to the file's, as domain_bridge and the agent take them.
-      const auto has = [&](const char * key) {
-        return (spec.IsMap() && spec[key]) || static_cast<bool>(root[key]);
-      };
-      if (!has("from_domain") || !has("to_domain")) {
-        continue;  // the agent skips a topic without a domain pair too
-      }
-      names.insert(absolute_topic(name));
-      if (spec.IsMap() && spec["remap"]) {
-        names.insert(absolute_topic(spec["remap"].as<std::string>()));
-      }
-    }
-  } catch (const YAML::Exception & e) {
-    fail(path, std::string("bad value: ") + e.what());
-  }
-  return names;
-}
-
-std::vector<std::string> domain_bridge_config_paths()
-{
-  std::vector<std::string> paths;
-  if (const char * env = std::getenv(DOMAIN_BRIDGE_CONFIG_ENV); env != nullptr) {
-    std::string list(env);
-    std::size_t start = 0;
-    while (start <= list.size()) {
-      const auto end = std::min(list.find(':', start), list.size());
-      if (end > start) {
-        paths.push_back(list.substr(start, end - start));
-      }
-      start = end + 1;
-    }
-    if (!paths.empty()) {
-      return paths;
-    }
-  }
-  std::error_code ec;
-  if (std::filesystem::is_regular_file(DOMAIN_BRIDGE_DEFAULT_PATH, ec)) {
-    paths.emplace_back(DOMAIN_BRIDGE_DEFAULT_PATH);
-  }
-  std::vector<std::string> drop_ins;
-  for (std::filesystem::directory_iterator it(DOMAIN_BRIDGE_DROP_IN_DIR, ec), end; !ec && it != end;
-       it.increment(ec)) {
-    if (it->path().extension() == ".yaml") {
-      drop_ins.push_back(it->path().string());
-    }
-  }
-  std::sort(drop_ins.begin(), drop_ins.end());
-  paths.insert(paths.end(), drop_ins.begin(), drop_ins.end());
-  return paths;
 }
 
 void StaticGroupPeers::add(const BridgeGroup & group)
@@ -512,27 +410,12 @@ BridgeConfig load_bridge_config(const rclcpp::Logger & logger)
     RCLCPP_ERROR(
       logger, "Skipped in the bridge static config '%s': %s", config_path->c_str(), reason.c_str());
   }
-  // The domain_bridge configs matter only when some topic waits, unlisted or written: the topics
-  // they bridge are then still made at startup, so that a cross-domain one does not wait for
-  // domain_bridge while domain_bridge waits for it.
-  if (config.waits_for_any()) {
-    for (const auto & path : domain_bridge_config_paths()) {
-      try {
-        const auto names = parse_domain_bridge_topics(path);
-        config.domain_bridge_topics.insert(names.begin(), names.end());
-        RCLCPP_INFO(logger, "domain_bridge config '%s': %zu topics", path.c_str(), names.size());
-      } catch (const std::exception & e) {
-        RCLCPP_ERROR(logger, "Skipped the domain_bridge config %s", e.what());
-      }
-    }
-  }
   RCLCPP_INFO(
     logger,
-    "Bridge static config '%s': unlisted_topics.wait_for_ros2=%s, %zu topics, %zu "
-    "from domain_bridge configs, unlisted_services.wait_for_ros2=%s, %zu services",
+    "Bridge static config '%s': unlisted_topics.wait_for_ros2=%s, %zu topics, "
+    "unlisted_services.wait_for_ros2=%s, %zu services",
     config_path->c_str(), config.unlisted_wait_for_ros2 ? "true" : "false", config.topics.size(),
-    config.domain_bridge_topics.size(), config.unlisted_services_wait_for_ros2 ? "true" : "false",
-    config.services.size());
+    config.unlisted_services_wait_for_ros2 ? "true" : "false", config.services.size());
   return config;
 }
 

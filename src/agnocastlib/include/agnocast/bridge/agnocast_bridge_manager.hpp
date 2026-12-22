@@ -40,7 +40,7 @@ struct RequestTopicView
   // The QoS of the strongest Agnocast service: the deepest depth, and reliable if any is.
   rclcpp::QoS server_qos = rclcpp::ServicesQoS();
   // The sum of the Agnocast clients' depths (0 if none), capped as every depth the bridge writes:
-  // the ROS 2 client of an A2R bridge carries the requests of all of them.
+  // the Agnocast service of an A2R bridge takes the requests of all of them.
   uint32_t client_depth_sum = 0;
   // The bridge's own request subscriber (an A2R bridge's Agnocast service) and request publisher
   // (an R2A bridge's Agnocast client): the newest, as ids only grow. -1 if none.
@@ -118,6 +118,9 @@ private:
       // So that the sync does not drop a writer the receiver made after the endpoint list it
       // compares with.
       std::chrono::steady_clock::time_point made_at;
+      // Whether the kernel module was told that the writer has matched the ROS 2 subscribers the
+      // receiver counts (see mark_matched_writers()).
+      bool marked_matched = false;
     };
     // Taken by the receiver's thread as well.
     std::mutex mtx;
@@ -145,12 +148,11 @@ private:
     rclcpp::CallbackGroup::SharedPtr receiver_group;
     RetryState receiver_retry;
     bool receiver_paused = false;
-    // The number of the group's Agnocast publishers, counted by sync_pubsub_bridges(); only for a
-    // transient-local group.
-    size_t publisher_num = 0;
+    // The failures to mark a writer as matched in the kernel module.
+    RetryState writer_matched_retry;
     // The receiver's depth in the kernel module: the group's, raised to the deepest ROS 2
-    // subscriber's that matches the writer's QoS, and for a transient-local group to the group's
-    // times its publisher count.
+    // subscriber's that matches the writer's QoS. A transient-local receiver keeps it per
+    // publisher.
     uint32_t receiver_depth = 0;
     // The ROS 2 subscribers outside the bridge that match the writer's QoS, as last given to the
     // kernel module with the receiver's route: the group's publishers count them.
@@ -188,16 +190,11 @@ private:
   struct A2RService
   {
     std::string type;
-    // The ROS 2 client (vendor_rclcpp::GenericClient), deep enough for all the Agnocast clients'
-    // requests: made again deeper when their depths add up to more, and taken once matched with
-    // the ROS 2 service (see A2RClientSlot).
-    std::shared_ptr<A2RClientSlot> client_slot;
+    // The ROS 2 client (vendor_rclcpp::GenericClient), made once at BRIDGE_QOS_DEPTH_MAX: it
+    // carries the requests of all the Agnocast clients, and a DDS client's depth cannot change.
+    std::shared_ptr<void> client;
     rclcpp::CallbackGroup::SharedPtr client_group;
-    // The group of a deeper client not taken yet.
-    rclcpp::CallbackGroup::SharedPtr next_client_group;
-    uint32_t client_depth = 0;
-    RetryState client_retry;
-    std::shared_ptr<void> server;  // Holds `client_slot`.
+    std::shared_ptr<void> server;  // Holds `client`.
     rclcpp::CallbackGroup::SharedPtr server_group;
     RetryState server_retry;
     // The depth of the Agnocast service's request subscriber in the kernel module.
@@ -319,6 +316,9 @@ private:
   void sync_pub_writers(
     const PartKey & key, A2RPart & part, const std::set<topic_local_id_t> & publisher_ids,
     std::chrono::steady_clock::time_point listed_at);
+  // Tells the kernel module of each writer of a transient-local group that has matched as many
+  // ROS 2 subscribers as the receiver counts, so that its publisher counts them from then on.
+  void mark_matched_writers(const PartKey & key, A2RPart & part);
   void start_a2r_receiver(
     const PartKey & key, A2RPart & part, uint32_t depth, uint32_t ros2_peer_num);
   void stop_group(const rclcpp::CallbackGroup::SharedPtr & group);
@@ -360,8 +360,6 @@ private:
   // pauses it while none does, and drops the whole bridge once the Agnocast clients are gone or an
   // Agnocast service took the name.
   void sync_a2r_services();
-  void sync_a2r_client_depth(
-    const std::string & service_name, A2RService & part, const RequestTopicView & view);
   void drop_a2r_server(A2RService & part);
   std::map<std::string, A2RService>::iterator drop_a2r_service(
     std::map<std::string, A2RService>::iterator it);

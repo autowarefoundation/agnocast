@@ -9,7 +9,6 @@
 #include <cstdint>
 #include <map>
 #include <optional>
-#include <set>
 #include <string>
 #include <utility>
 #include <vector>
@@ -33,7 +32,9 @@ struct BridgeQosOverride
 
 struct BridgeTopicConfig
 {
-  // Whether the topic's groups wait for a ROS 2 peer instead of being made at startup.
+  // Whether the topic's groups wait for a ROS 2 peer instead of being made at startup. A topic that
+  // domain_bridge relays to another domain must not wait: domain_bridge makes its relay only after
+  // it sees a publisher in the source domain, and the groups would wait for domain_bridge in turn.
   bool wait_for_ros2 = false;
   std::optional<BridgeQosOverride> r2a_qos;  // ROS 2 -> Agnocast
   std::optional<BridgeQosOverride> a2r_qos;  // Agnocast -> ROS 2
@@ -45,12 +46,10 @@ struct BridgeConfig
   // QoS.
   bool in_effect = false;
   // `unlisted_topics.wait_for_ros2`: whether a topic not written under `topics` waits for a ROS 2
-  // peer.
+  // peer. When true, a topic that domain_bridge relays must be written with `wait_for_ros2: false`
+  // (see BridgeTopicConfig::wait_for_ros2).
   bool unlisted_wait_for_ros2 = false;
   std::map<std::string, BridgeTopicConfig> topics;
-  // The topics of the domain_bridge configs, made at startup even when they would wait, unlisted
-  // or written with `wait_for_ros2: true`. Read only when waits_for_any().
-  std::set<std::string> domain_bridge_topics;
   std::string path;  // empty when no config file was read
 
   // The entry of `topic_name`, or nullptr when it is not written or the config is not in effect.
@@ -58,9 +57,6 @@ struct BridgeConfig
 
   // Whether the groups of `topic_name` are made before any ROS 2 peer is seen.
   bool creates_up_front(const std::string & topic_name) const;
-
-  // Whether any topic, unlisted or written, waits for a ROS 2 peer.
-  bool waits_for_any() const;
 
   // `unlisted_services.wait_for_ros2`: whether a service not written under `services` waits for a
   // ROS 2 peer.
@@ -78,15 +74,6 @@ struct BridgeConfig
 // starting with '/' drops that entry. Only a file that cannot be read as a whole (missing, broken
 // YAML, or not a map) throws std::runtime_error naming the path and the reason.
 BridgeConfig parse_bridge_config_file(const std::string & path, std::vector<std::string> & reasons);
-
-// The topic names a domain_bridge config bridges: each topic and its `remap` target, made absolute,
-// for every topic with a domain pair, as the discovery agent reads them. Throws std::runtime_error
-// when the file cannot be read.
-std::set<std::string> parse_domain_bridge_topics(const std::string & path);
-
-// The domain_bridge configs the discovery agent reads: AGNOCAST_DOMAIN_BRIDGE_CONFIG (':'
-// separated), or else /etc/agnocast/domain_bridge.yaml and /etc/agnocast/domain_bridge.d/*.yaml.
-std::vector<std::string> domain_bridge_config_paths();
 
 // The bridge static config read when AGNOCAST_BRIDGE_STATIC_CONFIG is not set, next to the
 // domain_bridge config: one file for every application on the machine, as the bridge manager of an
@@ -162,9 +149,9 @@ bool makes_bridge_group(
   return up_front || made || (waiting_check && has_other_side());
 }
 
-// Reads the bridge static config (see static_config_path()), and the domain_bridge configs when
-// any topic waits, and logs which config is in use and every value skipped. Without a config,
-// or when the file cannot be read (logged as an error), returns a config not in effect.
+// Reads the bridge static config (see static_config_path()), and logs which config is in use and
+// every value skipped. Without a config, or when the file cannot be read (logged as an error),
+// returns a config not in effect.
 BridgeConfig load_bridge_config(const rclcpp::Logger & logger);
 
 }  // namespace agnocast

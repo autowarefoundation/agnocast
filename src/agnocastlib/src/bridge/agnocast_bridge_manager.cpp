@@ -849,8 +849,8 @@ void BridgeManager::sync_pubsub_bridges()
           publisher_ids.insert(ep.id);
         }
       }
-      it->second.publisher_num = publisher_ids.size();
       sync_pub_writers(it->first, it->second, publisher_ids, listed_at);
+      mark_matched_writers(it->first, it->second);
     }
   }
 
@@ -1060,29 +1060,34 @@ void BridgeManager::sync_ros2_side(const std::string & topic_name)
     static_cast<uint32_t>(std::count_if(subscribers.begin(), subscribers.end(), is_external));
   const auto external_publishers =
     static_cast<uint32_t>(std::count_if(publishers.begin(), publishers.end(), is_external));
-  // A group's ROS 2 endpoint takes the group's QoS, so only some of the topic's ROS 2 endpoints
-  // match it, and ROS 2 counts only those. Its actual QoS is compared, the one DDS matches with.
+  // A group's ROS 2 endpoint takes the group's QoS and the part's type, so only some of the topic's
+  // ROS 2 endpoints match it, and ROS 2 counts only those. Its actual QoS is compared, the one DDS
+  // matches with, and an endpoint of another type, which DDS does not match either, is left out.
   // `deepest` is the deepest keep-last depth among the matching subscribers. Only a keep-last depth
   // counts: a keep-all subscriber gets no more than the group's depth, as from a ROS 2 publisher of
   // that depth, whatever depth its RMW reports for it.
-  const auto matching_subscribers = [&](const rclcpp::QoS & writer_qos, uint64_t & deepest) {
-    uint32_t num = 0;
-    deepest = 0;
-    for (const auto & info : subscribers) {
-      if (!is_external(info) || !ros2_qos_may_match(writer_qos, info.qos_profile())) {
-        continue;
+  const auto matching_subscribers =
+    [&](const std::string & type, const rclcpp::QoS & writer_qos, uint64_t & deepest) {
+      uint32_t num = 0;
+      deepest = 0;
+      for (const auto & info : subscribers) {
+        if (
+          !is_external(info) || info.topic_type() != type ||
+          !ros2_qos_may_match(writer_qos, info.qos_profile())) {
+          continue;
+        }
+        num++;
+        if (info.qos_profile().history() == rclcpp::HistoryPolicy::KeepLast) {
+          deepest = std::max<uint64_t>(deepest, info.qos_profile().depth());
+        }
       }
-      num++;
-      if (info.qos_profile().history() == rclcpp::HistoryPolicy::KeepLast) {
-        deepest = std::max<uint64_t>(deepest, info.qos_profile().depth());
-      }
-    }
-    return num;
-  };
-  const auto matching_publishers = [&](const rclcpp::QoS & reader_qos) {
+      return num;
+    };
+  const auto matching_publishers = [&](const std::string & type, const rclcpp::QoS & reader_qos) {
     return static_cast<uint32_t>(
       std::count_if(publishers.begin(), publishers.end(), [&](const auto & info) {
-        return is_external(info) && ros2_qos_may_match(info.qos_profile(), reader_qos);
+        return is_external(info) && info.topic_type() == type &&
+               ros2_qos_may_match(info.qos_profile(), reader_qos);
       }));
   };
 
@@ -1096,7 +1101,8 @@ void BridgeManager::sync_ros2_side(const std::string & topic_name)
     if (key.first != topic_name) {
       continue;
     }
-    const uint32_t ros2_peer_num = matching_publishers(part.reader->get_actual_qos());
+    const uint32_t ros2_peer_num =
+      matching_publishers(part.message_type, part.reader->get_actual_qos());
     if (ros2_peer_num != part.ros2_peer_num) {
       try {
         route_part(
@@ -1117,22 +1123,17 @@ void BridgeManager::sync_ros2_side(const std::string & topic_name)
     // writer. A transient-local group's writers, one per publisher, all take the group's QoS.
     uint64_t deepest_subscriber = 0;
     const uint32_t ros2_peer_num = matching_subscribers(
+      part.message_type,
       part.writer ? part.writer->get_actual_qos()
                   : (part.qos.ros2 ? *part.qos.ros2 : group_ros2_qos(key.second)),
       deepest_subscriber);
     // A2R: the receiver takes as many messages as the deepest of those subscribers keeps, when it
     // starts (the latest, if transient-local) and between two wake-ups, and never fewer than the
-    // group keeps. A transient-local receiver takes the group's depth of every publisher, newest
-    // first across them all: otherwise a shallow ROS 2 subscriber that comes first would let it
-    // skip the older publishers' history for good, and the per-publisher writers could not hand
-    // it to a deeper one that comes later.
-    uint64_t wanted_depth = std::max<uint64_t>(deepest_subscriber, part.qos.agnocast.qos_depth);
-    if (part.pub_writers) {
-      wanted_depth = std::max<uint64_t>(
-        wanted_depth, static_cast<uint64_t>(part.qos.agnocast.qos_depth) *
-                        std::max<size_t>(part.publisher_num, 1));
-    }
-    const uint32_t depth = bridge_depth(wanted_depth);
+    // group keeps. The kernel module keeps a transient-local receiver's depth per publisher, as the
+    // per-publisher writers do, so a publisher that publishes often does not push out the history
+    // of one that publishes rarely.
+    const uint32_t depth =
+      bridge_depth(std::max<uint64_t>(deepest_subscriber, part.qos.agnocast.qos_depth));
     // A transient-local receiver, once started, keeps running without ROS 2 subscribers, so that
     // its writers' history stays current: a ROS 2 subscriber that comes later gets the latest
     // messages, as from a ROS 2 publisher, and not the ones from before a pause followed by the
@@ -1190,6 +1191,15 @@ void BridgeManager::sync_ros2_side(const std::string & topic_name)
                            : "could not route the A2R receiver: ") +
                 e.what();
       }
+    }
+  }
+  // The writers are marked once the receiver and its ROS 2 count are there, which the loop above
+  // may have just made: otherwise a writer matched with the first ROS 2 subscribers would be marked
+  // only at the next sync. The endpoint sync marks a writer that matches later.
+  for (auto it = a2r_parts_.lower_bound({topic_name, BridgeGroup{}});
+       it != a2r_parts_.end() && it->first.first == topic_name; ++it) {
+    if (it->second.pub_writers) {
+      mark_matched_writers(it->first, it->second);
     }
   }
 
@@ -1377,6 +1387,49 @@ void BridgeManager::sync_pub_writers(
       id, PublisherWriterTable::Entry{std::move(made), std::chrono::steady_clock::now()});
   }
   part.pub_writer_retry = RetryState{};
+}
+
+void BridgeManager::mark_matched_writers(const PartKey & key, A2RPart & part)
+{
+  // With no ROS 2 subscriber counted, there is nothing to count yet; a writer is marked once it has
+  // matched the first ones.
+  if (!part.receiver || part.ros2_peer_num == 0) {
+    return;
+  }
+  const auto & topic_name = key.first;
+  auto & table = *part.pub_writers;
+  std::vector<std::pair<topic_local_id_t, std::shared_ptr<rclcpp::GenericPublisher>>> unmarked;
+  {
+    std::lock_guard<std::mutex> lock(table.mtx);
+    for (const auto & [id, entry] : table.entries) {
+      if (!entry.marked_matched) {
+        unmarked.emplace_back(id, entry.writer);
+      }
+    }
+  }
+  for (const auto & [id, writer] : unmarked) {
+    // Counts every ROS 2 subscriber the writer has matched, the bridge's own included, so it can
+    // reach the receiver's count a little before all of those it counts have matched.
+    if (writer->get_subscription_count() < part.ros2_peer_num) {
+      continue;
+    }
+    struct ioctl_set_bridge_writer_matched_args args = {};
+    args.topic_name = {topic_name.c_str(), topic_name.size()};
+    args.publisher_id = id;
+    if (ioctl(agnocast_fd, AGNOCAST_SET_BRIDGE_WRITER_MATCHED_CMD, &args) < 0) {
+      // EINVAL: the publisher is gone, and its writer goes with the next sync.
+      if (errno != EINVAL && note_failure(part.writer_matched_retry, strerror(errno))) {
+        RCLCPP_WARN(
+          logger_, "Failed to mark a writer of the A2R bridge of '%s' as matched: %s",
+          topic_name.c_str(), strerror(errno));
+      }
+      continue;
+    }
+    std::lock_guard<std::mutex> lock(table.mtx);
+    if (const auto it = table.entries.find(id); it != table.entries.end()) {
+      it->second.marked_matched = true;
+    }
+  }
 }
 
 void BridgeManager::stop_group(const rclcpp::CallbackGroup::SharedPtr & group)
@@ -1852,17 +1905,15 @@ void BridgeManager::show_a2r_client(
     group =
       container_node_->create_callback_group(rclcpp::CallbackGroupType::MutuallyExclusive, false);
     set_bridge_direction(group, false);
+    // At the deepest depth from the start, for any number of Agnocast clients: a DDS client's
+    // depth cannot change.
     rclcpp::QoS client_qos = rclcpp::ServicesQoS();
-    if (view.client_depth_sum > 0) {
-      client_qos.keep_last(view.client_depth_sum);
-    }
-    part.client_slot = std::make_shared<A2RClientSlot>();
-    part.client_slot->current = BridgeLoader::create_a2r_service_ros2_client(
+    client_qos.keep_last(BRIDGE_QOS_DEPTH_MAX);
+    part.client = BridgeLoader::create_a2r_service_ros2_client(
       container_node_, service_name, service_type, client_qos, group);
     executor_->add_callback_group(group, container_node_->get_node_base_interface());
     group_added = true;
     part.client_group = group;
-    part.client_depth = static_cast<uint32_t>(client_qos.depth());
     a2r_services_.emplace(service_name, std::move(part));
   } catch (const std::exception & e) {
     error = e.what();
@@ -1933,15 +1984,10 @@ void BridgeManager::sync_a2r_services()
       continue;
     }
 
-    sync_a2r_client_depth(service_name, part, view);
     const std::string request_topic = create_service_request_topic_name(service_name);
     // Asked through the bridge's own ROS 2 client, which is matched only with a ROS 2 service of
     // the same type. A failed ask keeps the bridge as it is until the next sync.
-    std::shared_ptr<vendor_rclcpp::GenericClient> client;
-    {
-      std::lock_guard<std::mutex> lock(part.client_slot->mtx);
-      client = std::static_pointer_cast<vendor_rclcpp::GenericClient>(part.client_slot->current);
-    }
+    const auto client = std::static_pointer_cast<vendor_rclcpp::GenericClient>(part.client);
     bool ros2_service = false;
     try {
       ros2_service = client->service_is_ready();
@@ -1968,8 +2014,7 @@ void BridgeManager::sync_a2r_services()
         const rclcpp::QoS server_qos = rclcpp::ServicesQoS();
         auto drop_requests = std::make_shared<std::atomic<bool>>(false);
         auto server = BridgeLoader::create_a2r_service_agnocast_server(
-          container_node_, service_name, part.type, server_qos, part.client_slot, group,
-          drop_requests);
+          container_node_, service_name, part.type, server_qos, part.client, group, drop_requests);
         executor_->add_callback_group(group, container_node_->get_node_base_interface());
         part.server = std::move(server);
         part.server_group = group;
@@ -2074,36 +2119,13 @@ void BridgeManager::drop_a2r_server(A2RService & part)
 {
   stop_group(part.server_group);
   part.server_group.reset();
-  std::shared_ptr<void> retired;  // Released after its group is stopped.
-  bool next_taken = true;
-  if (part.client_slot) {
-    // Both: a deeper client not taken yet has none waiting, but it costs nothing to be sure.
-    std::lock_guard<std::mutex> lock(part.client_slot->mtx);
-    size_t pruned = 0;
-    for (const auto & client : {part.client_slot->current, part.client_slot->next}) {
-      if (client) {
-        pruned +=
-          std::static_pointer_cast<vendor_rclcpp::GenericClient>(client)->prune_pending_requests();
-      }
-    }
+  if (part.client) {
+    const size_t pruned =
+      std::static_pointer_cast<vendor_rclcpp::GenericClient>(part.client)->prune_pending_requests();
     if (pruned > 0) {
       RCLCPP_INFO(logger_, "Dropped %zu requests waiting for a response", pruned);
     }
-    // With no service sending and no request waiting, a deeper client not taken yet becomes the
-    // current one now, once matched. One not matched yet is taken by sync_a2r_client_depth().
-    if (part.client_slot->next && a2r_client_is_ready(part.client_slot->next)) {
-      retired = std::move(part.client_slot->current);
-      part.client_slot->current = std::move(part.client_slot->next);
-    }
-    next_taken = !part.client_slot->next;
   }
-  // The group of the deeper client, taken just now or by the service before, is the one in use.
-  if (part.next_client_group && next_taken) {
-    stop_group(part.client_group);
-    part.client_group = std::move(part.next_client_group);
-    part.next_client_group.reset();
-  }
-  retired.reset();
   part.server.reset();
   part.server_drop_requests.reset();
   part.server_request_id = -1;
@@ -2115,85 +2137,7 @@ std::map<std::string, BridgeManager::A2RService>::iterator BridgeManager::drop_a
 {
   drop_a2r_server(it->second);
   stop_group(it->second.client_group);
-  stop_group(it->second.next_client_group);
   return a2r_services_.erase(it);
-}
-
-// The ROS 2 client carries the requests of all the Agnocast clients, so it is made again deeper
-// when their depths add up to more. The deeper one waits in the slot until it is matched with the
-// ROS 2 service, and then is taken by the Agnocast service sending through the client, or here
-// while there is none.
-void BridgeManager::sync_a2r_client_depth(
-  const std::string & service_name, A2RService & part, const RequestTopicView & view)
-{
-  if (part.next_client_group) {
-    bool taken = false;
-    std::shared_ptr<void> retired;  // Released after its group is stopped.
-    {
-      std::lock_guard<std::mutex> lock(part.client_slot->mtx);
-      if (!part.server && part.client_slot->next && a2r_client_is_ready(part.client_slot->next)) {
-        retired = std::move(part.client_slot->current);
-        part.client_slot->current = std::move(part.client_slot->next);
-      }
-      taken = !part.client_slot->next;
-    }
-    if (taken) {
-      stop_group(part.client_group);
-      part.client_group = std::move(part.next_client_group);
-      part.next_client_group.reset();
-    }
-    retired.reset();
-  }
-  if (view.client_depth_sum <= part.client_depth || !retry_due(part.client_retry)) {
-    return;
-  }
-  rclcpp::CallbackGroup::SharedPtr group;
-  bool group_added = false;
-  std::string error;
-  try {
-    rclcpp::QoS client_qos = rclcpp::ServicesQoS();
-    client_qos.keep_last(view.client_depth_sum);
-    group =
-      container_node_->create_callback_group(rclcpp::CallbackGroupType::MutuallyExclusive, false);
-    set_bridge_direction(group, false);
-    auto deeper = BridgeLoader::create_a2r_service_ros2_client(
-      container_node_, service_name, part.type, client_qos, group);
-    executor_->add_callback_group(group, container_node_->get_node_base_interface());
-    group_added = true;
-    std::shared_ptr<void> retired;  // Released after its group is stopped.
-    // The Agnocast service may have taken the deeper client made before since the check above;
-    // its group is then the one in use, not one to stop.
-    bool next_taken = false;
-    {
-      std::lock_guard<std::mutex> lock(part.client_slot->mtx);
-      next_taken = part.next_client_group && !part.client_slot->next;
-      retired = std::move(part.client_slot->next);  // A deeper one not taken yet, if any.
-      part.client_slot->next = std::move(deeper);
-    }
-    if (next_taken) {
-      stop_group(part.client_group);  // The client it replaced.
-      part.client_group = std::move(part.next_client_group);
-    } else {
-      stop_group(part.next_client_group);  // A deeper one not taken yet, if any.
-    }
-    part.next_client_group = group;
-    part.client_depth = view.client_depth_sum;
-    part.client_retry = {};
-  } catch (const std::exception & e) {
-    error = e.what();
-  } catch (...) {
-    error = "unknown error";
-  }
-  if (!error.empty()) {
-    if (group_added) {
-      stop_group(group);
-    }
-    if (note_failure(part.client_retry, error)) {
-      RCLCPP_WARN(
-        logger_, "Failed to make the ROS 2 client of the A2R bridge of service '%s' deeper: %s",
-        service_name.c_str(), error.c_str());
-    }
-  }
 }
 
 bool BridgeManager::retry_due(const RetryState & state)

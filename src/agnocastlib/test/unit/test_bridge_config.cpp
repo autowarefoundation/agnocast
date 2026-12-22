@@ -87,8 +87,6 @@ TEST_F(BridgeConfigTest, unlisted_topics_wait_when_asked)
   EXPECT_TRUE(config.creates_up_front("/a"));
   EXPECT_FALSE(config.creates_up_front("/b"));
   EXPECT_FALSE(config.creates_up_front("/c"));
-  config.domain_bridge_topics.insert("/c");
-  EXPECT_TRUE(config.creates_up_front("/c"));
   const auto & qos = config.find("/b")->a2r_qos;
   ASSERT_TRUE(qos.has_value());
   EXPECT_EQ(qos->durability, rclcpp::DurabilityPolicy::TransientLocal);
@@ -97,29 +95,17 @@ TEST_F(BridgeConfigTest, unlisted_topics_wait_when_asked)
   EXPECT_TRUE(skipped_.empty());
 }
 
-TEST_F(BridgeConfigTest, a_domain_bridge_topic_is_made_up_front_even_when_written_to_wait)
+// What is written is what takes effect: a topic written to wait waits, whatever else reads it.
+TEST_F(BridgeConfigTest, only_the_topics_written_to_wait_wait)
 {
-  auto config = parse(
-    "topics:\n"
-    "  /a: {wait_for_ros2: true}\n"
-    "  /b: {wait_for_ros2: true}\n");
-  EXPECT_FALSE(config.unlisted_wait_for_ros2);
-  EXPECT_TRUE(config.waits_for_any());
-  EXPECT_FALSE(config.creates_up_front("/a"));
-  config.domain_bridge_topics.insert("/a");
-  EXPECT_TRUE(config.creates_up_front("/a"));
-  EXPECT_FALSE(config.creates_up_front("/b"));
-  EXPECT_TRUE(config.creates_up_front("/c"));
-  EXPECT_TRUE(skipped_.empty());
-}
-
-TEST_F(BridgeConfigTest, nothing_waits_without_wait_for_ros2)
-{
-  EXPECT_FALSE(agnocast::BridgeConfig{}.waits_for_any());
   const auto config = parse(
     "topics:\n"
-    "  /a: {r2a_qos: {depth: 5}}\n");
-  EXPECT_FALSE(config.waits_for_any());
+    "  /a: {wait_for_ros2: true}\n"
+    "  /b: {r2a_qos: {depth: 5}}\n");
+  EXPECT_FALSE(config.unlisted_wait_for_ros2);
+  EXPECT_FALSE(config.creates_up_front("/a"));
+  EXPECT_TRUE(config.creates_up_front("/b"));
+  EXPECT_TRUE(config.creates_up_front("/c"));
   EXPECT_TRUE(skipped_.empty());
 }
 
@@ -127,7 +113,7 @@ TEST_F(BridgeConfigTest, services_wait_when_asked_apart_from_topics)
 {
   EXPECT_TRUE(agnocast::BridgeConfig{}.creates_service_up_front("/any"));
 
-  auto config = parse(
+  const auto config = parse(
     "unlisted_topics: {wait_for_ros2: true}\n"
     "unlisted_services: {wait_for_ros2: true}\n"
     "services:\n"
@@ -138,9 +124,6 @@ TEST_F(BridgeConfigTest, services_wait_when_asked_apart_from_topics)
   EXPECT_TRUE(config.creates_service_up_front("/a"));
   EXPECT_FALSE(config.creates_service_up_front("/b"));
   EXPECT_TRUE(config.creates_service_up_front("/c"));
-  EXPECT_FALSE(config.creates_service_up_front("/unlisted"));
-  // The domain_bridge topics are made at startup; a service of the name is not.
-  config.domain_bridge_topics.insert("/unlisted");
   EXPECT_FALSE(config.creates_service_up_front("/unlisted"));
   EXPECT_TRUE(skipped_.empty());
 
@@ -260,35 +243,6 @@ TEST_F(BridgeConfigTest, a_file_unreadable_as_a_whole_throws)
   }
   std::vector<std::string> skipped;
   EXPECT_THROW(agnocast::parse_bridge_config_file(path_ + "_missing", skipped), std::runtime_error);
-}
-
-TEST_F(BridgeConfigTest, domain_bridge_topics_as_the_agent_reads_them)
-{
-  write(
-    "from_domain: 0\n"
-    "to_domain: 1\n"
-    "topics:\n"
-    "  relative: {type: std_msgs/msg/Int64}\n"
-    "  /from: {type: std_msgs/msg/Int64, remap: to}\n");
-  const auto names = agnocast::parse_domain_bridge_topics(path_);
-  EXPECT_EQ(names, (std::set<std::string>{"/relative", "/from", "/to"}));
-
-  write(
-    "topics:\n"
-    "  /no_domains: {type: std_msgs/msg/Int64}\n"
-    "  /own_domains: {type: std_msgs/msg/Int64, from_domain: 2, to_domain: 3}\n");
-  EXPECT_EQ(agnocast::parse_domain_bridge_topics(path_), (std::set<std::string>{"/own_domains"}));
-
-  write("topics: [\n");
-  EXPECT_THROW(agnocast::parse_domain_bridge_topics(path_), std::runtime_error);
-}
-
-TEST_F(BridgeConfigTest, domain_bridge_config_paths_from_the_variable)
-{
-  setenv("AGNOCAST_DOMAIN_BRIDGE_CONFIG", "/x.yaml::/y.yaml:", 1);
-  EXPECT_EQ(
-    agnocast::domain_bridge_config_paths(), (std::vector<std::string>{"/x.yaml", "/y.yaml"}));
-  unsetenv("AGNOCAST_DOMAIN_BRIDGE_CONFIG");
 }
 
 // path_ stands for the default file: it exists, as /etc/agnocast/bridge.yaml would.

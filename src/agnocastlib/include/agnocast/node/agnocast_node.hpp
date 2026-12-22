@@ -543,41 +543,6 @@ public:
       topic_name, rclcpp::QoS(rclcpp::KeepLast(queue_size)), std::move(options));
   }
 
-  /// Create a polling subscription (history-depth overload).
-  /// @tparam MessageT ROS message type.
-  /// @param topic_name Topic name.
-  /// @param qos_history_depth History depth for the QoS profile.
-  /// @return Shared pointer to the created polling subscription.
-  AGNOCAST_PUBLIC
-  template <typename MessageT>
-  [[deprecated(
-    "agnocast::PollingSubscriber is planned to move to autoware_agnocast_wrapper and be removed "
-    "from agnocast. Obtain a polling subscriber from the wrapper, or use "
-    "agnocast::create_take_subscription().")]]
-  typename agnocast::PollingSubscriber<MessageT>::SharedPtr create_subscription(
-    const std::string & topic_name, const size_t qos_history_depth)
-  {
-    return std::make_shared<PollingSubscriber<MessageT>>(
-      this, topic_name, rclcpp::QoS(rclcpp::KeepLast(qos_history_depth)));
-  }
-
-  /// Create a polling subscription (QoS overload).
-  /// @tparam MessageT ROS message type.
-  /// @param topic_name Topic name.
-  /// @param qos Quality of service profile.
-  /// @return Shared pointer to the created polling subscription.
-  AGNOCAST_PUBLIC
-  template <typename MessageT>
-  [[deprecated(
-    "agnocast::PollingSubscriber is planned to move to autoware_agnocast_wrapper and be removed "
-    "from agnocast. Obtain a polling subscriber from the wrapper, or use "
-    "agnocast::create_take_subscription().")]]
-  typename agnocast::PollingSubscriber<MessageT>::SharedPtr create_subscription(
-    const std::string & topic_name, const rclcpp::QoS & qos)
-  {
-    return std::make_shared<PollingSubscriber<MessageT>>(this, topic_name, qos);
-  }
-
   /// Create a wall timer.
   /// @param period Timer period.
   /// @param callback Callback invoked on each tick.
@@ -638,17 +603,6 @@ public:
         get_logger(), "autostart=false is not yet supported in agnocast. Timer will autostart.");
     }
     return create_timer_impl(period, std::move(callback), group, get_clock());
-  }
-
-  template <typename DurationRepT, typename DurationT, typename CallbackT>
-  [[deprecated(
-    "Use the 3-argument Node::create_timer(period, callback, group) or "
-    "agnocast::create_timer() free function instead.")]]
-  typename GenericTimer<CallbackT>::SharedPtr create_timer(
-    std::chrono::duration<DurationRepT, DurationT> period, CallbackT && callback,
-    rclcpp::CallbackGroup::SharedPtr group, rclcpp::Clock::SharedPtr clock)
-  {
-    return create_timer_impl(period, std::forward<CallbackT>(callback), group, clock);
   }
 
   /// Create a service client.
