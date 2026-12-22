@@ -193,6 +193,22 @@ BridgeTopicConfig parse_topic(const YAML::Node & body, const std::string & where
   return topic;
 }
 
+// `wait_for_ros2` of a service written under `services`. A service has no QoS to write: the bridge
+// makes its ROS 2 endpoints with the services' QoS.
+bool parse_service(const YAML::Node & body, const std::string & where, Skipped & skipped)
+{
+  if (body.IsNull()) {
+    return false;
+  }
+  if (!body.IsMap()) {
+    // The service stays, made at startup.
+    skipped.add(where + " must be a map; taken as {}");
+    return false;
+  }
+  skip_unknown_keys(body, {"wait_for_ros2"}, where, skipped);
+  return parse_wait(body, where, skipped);
+}
+
 std::string absolute_topic(const std::string & name)
 {
   return (!name.empty() && name[0] == '/') ? name : "/" + name;
@@ -233,6 +249,17 @@ bool BridgeConfig::waits_for_any() const
                        }));
 }
 
+bool BridgeConfig::creates_service_up_front(const std::string & service_name) const
+{
+  if (!in_effect) {
+    return true;
+  }
+  if (const auto it = services.find(service_name); it != services.end()) {
+    return !it->second;
+  }
+  return !unlisted_services_wait_for_ros2;
+}
+
 BridgeConfig parse_bridge_config_file(const std::string & path, std::vector<std::string> & reasons)
 {
   YAML::Node root;
@@ -255,7 +282,9 @@ BridgeConfig parse_bridge_config_file(const std::string & path, std::vector<std:
   }
   Skipped skipped(reasons);
   try {
-    skip_unknown_keys(root, {"unlisted_topics", "topics"}, "the top level", skipped);
+    skip_unknown_keys(
+      root, {"unlisted_topics", "topics", "unlisted_services", "services"}, "the top level",
+      skipped);
     if (const auto unlisted = root["unlisted_topics"]) {
       if (unlisted.IsMap()) {
         skip_unknown_keys(unlisted, {"wait_for_ros2"}, "unlisted_topics", skipped);
@@ -276,6 +305,28 @@ BridgeConfig parse_bridge_config_file(const std::string & path, std::vector<std:
         }
       } else if (!topics.IsNull()) {
         skipped.add("topics must be a map of topic names");
+      }
+    }
+    if (const auto unlisted = root["unlisted_services"]) {
+      if (unlisted.IsMap()) {
+        skip_unknown_keys(unlisted, {"wait_for_ros2"}, "unlisted_services", skipped);
+        config.unlisted_services_wait_for_ros2 = parse_wait(unlisted, "unlisted_services", skipped);
+      } else if (!unlisted.IsNull()) {
+        skipped.add("unlisted_services must be a map");
+      }
+    }
+    if (const auto services = root["services"]) {
+      if (services.IsMap()) {
+        for (const auto & entry : services) {
+          const auto name = entry.first.as<std::string>();
+          if (name.empty() || name[0] != '/') {
+            skipped.add("service '" + name + "' must be a full name starting with '/'");
+            continue;
+          }
+          config.services.emplace(name, parse_service(entry.second, "services." + name, skipped));
+        }
+      } else if (!services.IsNull()) {
+        skipped.add("services must be a map of service names");
       }
     }
   } catch (const YAML::Exception & e) {
@@ -478,9 +529,10 @@ BridgeConfig load_bridge_config(const rclcpp::Logger & logger)
   RCLCPP_INFO(
     logger,
     "Bridge static config '%s': unlisted_topics.wait_for_ros2=%s, %zu topics, %zu "
-    "from domain_bridge configs",
+    "from domain_bridge configs, unlisted_services.wait_for_ros2=%s, %zu services",
     config_path->c_str(), config.unlisted_wait_for_ros2 ? "true" : "false", config.topics.size(),
-    config.domain_bridge_topics.size());
+    config.domain_bridge_topics.size(), config.unlisted_services_wait_for_ros2 ? "true" : "false",
+    config.services.size());
   return config;
 }
 

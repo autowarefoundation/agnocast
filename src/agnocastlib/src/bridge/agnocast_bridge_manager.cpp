@@ -25,6 +25,7 @@
 #include <functional>
 #include <iterator>
 #include <mutex>
+#include <optional>
 #include <set>
 #include <stdexcept>
 #include <string>
@@ -311,13 +312,25 @@ void BridgeManager::dispatch_bridge_message(const BridgeMsg & msg)
       }
       break;
     }
+    case BridgeMsgType::DaemonService: {
+      // The discovery agent found an Agnocast client in another IPC namespace of the domain for an
+      // Agnocast service of this one. Taken as a ROS 2 client outside the bridges by an R2A service
+      // bridge that waits for one (see sync_r2a_services()), as DaemonPubSub is for a topic. The
+      // agent tells it every second while it holds.
+      const auto & payload = msg.payload.daemon_service;
+      const std::string service_name(
+        static_cast<const char *>(payload.service_name),
+        strnlen(static_cast<const char *>(payload.service_name), sizeof(payload.service_name)));
+      if (
+        service_gossip_peers_.note(service_name, true, std::chrono::steady_clock::now()) &&
+        waiting_r2a_services_.count(service_name) > 0) {
+        service_gossip_due_ = true;
+      }
+      break;
+    }
     case BridgeMsgType::Wake:
-    case BridgeMsgType::DaemonService:
-      // Wake: the endpoints are read from the kernel module on every pass of the worker loop; the
+      // The endpoints are read from the kernel module on every pass of the worker loop; the
       // message only wakes the worker, so that a new endpoint is bridged without waiting.
-      // DaemonService: nothing to do: the daemon asks for the R2A bridge of a service that an
-      // Agnocast service in another IPC namespace waits for, and every R2A service bridge is made
-      // up front.
       break;
     default: {
       // parse_and_enqueue() must reject every unknown type before enqueuing,
@@ -644,7 +657,6 @@ void BridgeManager::sync_pubsub_bridges()
   const auto sync_start = std::chrono::steady_clock::now();
   // check_and_clear() first: a change of the graph during this sync is then seen by the next one.
   const bool graph_changed = graph_event_ && graph_event_->check_and_clear();
-  constexpr auto WAITING_CHECK_INTERVAL = std::chrono::seconds(1);
   const bool waiting_check_due =
     graph_changed || sync_start - last_waiting_check_ >= WAITING_CHECK_INTERVAL;
   if (waiting_check_due) {
@@ -1378,7 +1390,7 @@ void BridgeManager::stop_group(const rclcpp::CallbackGroup::SharedPtr & group)
   executor_->stop_callback_group(group);
 }
 
-void BridgeManager::show_service(const BridgeMsgServicePayload & payload)
+void BridgeManager::show_service(const BridgeMsgServicePayload & payload, const bool peer_seen)
 {
   const std::string service_name = static_cast<const char *>(payload.service_name);
   const std::string service_type = static_cast<const char *>(payload.service_type);
@@ -1407,6 +1419,13 @@ void BridgeManager::show_service(const BridgeMsgServicePayload & payload)
       service_name.c_str());
     drop_a2r_service(a2r);
   }
+
+  // Looked at by sync_r2a_services(), once for all the waiting services: many register at startup.
+  if (!peer_seen && !config_.creates_service_up_front(service_name)) {
+    waiting_r2a_services_[service_name] = payload;
+    return;
+  }
+  waiting_r2a_services_.erase(service_name);
 
   const bool param_service = is_parameter_service(service_name, service_type);
   std::vector<rclcpp::CallbackGroup::SharedPtr> added_groups;
@@ -1526,8 +1545,42 @@ void BridgeManager::sync_r2a_services()
     }
     ++it;
   }
+  // A failed one has already been let through by the static config.
   for (const auto & payload : due) {
-    show_service(payload);
+    show_service(payload, true);
+  }
+
+  const auto now = std::chrono::steady_clock::now();
+  service_gossip_peers_.expire(now);
+  if (
+    waiting_r2a_services_.empty() ||
+    (!service_gossip_due_ && now - last_r2a_service_waiting_check_ < WAITING_CHECK_INTERVAL)) {
+    return;
+  }
+  service_gossip_due_ = false;
+  last_r2a_service_waiting_check_ = now;
+  std::optional<std::set<std::string>> ros2_clients;  // looked up once, if needed
+  std::vector<BridgeMsgServicePayload> seen;
+  for (auto it = waiting_r2a_services_.begin(); it != waiting_r2a_services_.end();) {
+    const auto view = view_request_topic(it->first);
+    if (view.ok && view.servers == 0) {
+      it = waiting_r2a_services_.erase(it);
+      continue;
+    }
+    bool peer = service_gossip_peers_.has(it->first, true);
+    if (!peer) {
+      if (!ros2_clients) {
+        ros2_clients = collect_ros2_service_names(container_node_.get(), true, true);
+      }
+      peer = ros2_clients->count(it->first) > 0;
+    }
+    if (peer) {
+      seen.push_back(it->second);
+    }
+    ++it;
+  }
+  for (const auto & payload : seen) {
+    show_service(payload, true);
   }
 }
 
@@ -1762,7 +1815,8 @@ void BridgeManager::show_a2r_client(const BridgeMsgServicePayload & payload)
 }
 
 void BridgeManager::show_a2r_client(
-  const std::string & service_name, const std::string & service_type)
+  const std::string & service_name, const std::string & service_type,
+  const std::set<std::string> * ros2_services)
 {
   if (const auto shown = a2r_services_.find(service_name); shown != a2r_services_.end()) {
     // The bridge keeps its type while its Agnocast clients live. Agnocast does not check a client's
@@ -1783,6 +1837,11 @@ void BridgeManager::show_a2r_client(
   const auto view = view_request_topic(service_name);
   if (!view.ok || view.servers > 0) {
     return;
+  }
+  if (
+    !config_.creates_service_up_front(service_name) &&
+    (ros2_services == nullptr || ros2_services->count(service_name) == 0)) {
+    return;  // waits for a ROS 2 service, looked at by sync_a2r_services()
   }
   rclcpp::CallbackGroup::SharedPtr group;
   bool group_added = false;
@@ -1832,7 +1891,9 @@ void BridgeManager::show_a2r_client(
 void BridgeManager::sync_a2r_services()
 {
   // The names not bridged: bridge those whose Agnocast service went away, and forget those whose
-  // Agnocast clients are gone.
+  // Agnocast clients are gone. One the static config makes wait is bridged once a ROS 2 service of
+  // the name exists, the R2A bridge of another IPC namespace's included.
+  std::optional<std::set<std::string>> ros2_services;  // looked up once, if needed
   for (auto it = a2r_client_types_.begin(); it != a2r_client_types_.end();) {
     if (a2r_services_.count(it->first) > 0) {
       ++it;
@@ -1845,7 +1906,10 @@ void BridgeManager::sync_a2r_services()
       continue;
     }
     if (view.ok) {
-      show_a2r_client(it->first, it->second);
+      if (!ros2_services && !config_.creates_service_up_front(it->first)) {
+        ros2_services = collect_ros2_service_names(container_node_.get(), false, false);
+      }
+      show_a2r_client(it->first, it->second, ros2_services ? &*ros2_services : nullptr);
     }
     ++it;
   }

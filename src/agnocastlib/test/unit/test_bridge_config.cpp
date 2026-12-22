@@ -123,6 +123,54 @@ TEST_F(BridgeConfigTest, nothing_waits_without_wait_for_ros2)
   EXPECT_TRUE(skipped_.empty());
 }
 
+TEST_F(BridgeConfigTest, services_wait_when_asked_apart_from_topics)
+{
+  EXPECT_TRUE(agnocast::BridgeConfig{}.creates_service_up_front("/any"));
+
+  auto config = parse(
+    "unlisted_topics: {wait_for_ros2: true}\n"
+    "unlisted_services: {wait_for_ros2: true}\n"
+    "services:\n"
+    "  /a: {}\n"
+    "  /b: {wait_for_ros2: true}\n"
+    "  /c: {wait_for_ros2: false}\n");
+  EXPECT_TRUE(config.unlisted_services_wait_for_ros2);
+  EXPECT_TRUE(config.creates_service_up_front("/a"));
+  EXPECT_FALSE(config.creates_service_up_front("/b"));
+  EXPECT_TRUE(config.creates_service_up_front("/c"));
+  EXPECT_FALSE(config.creates_service_up_front("/unlisted"));
+  // The domain_bridge topics are made at startup; a service of the name is not.
+  config.domain_bridge_topics.insert("/unlisted");
+  EXPECT_FALSE(config.creates_service_up_front("/unlisted"));
+  EXPECT_TRUE(skipped_.empty());
+
+  // Topics waiting leave the services made at startup, and the other way round.
+  const auto topics_only = parse("unlisted_topics: {wait_for_ros2: true}\n");
+  EXPECT_TRUE(topics_only.creates_service_up_front("/any"));
+  const auto services_only = parse("unlisted_services: {wait_for_ros2: true}\n");
+  EXPECT_TRUE(services_only.creates_up_front("/any"));
+  EXPECT_FALSE(services_only.creates_service_up_front("/any"));
+}
+
+TEST_F(BridgeConfigTest, a_wrong_service_value_is_skipped_alone)
+{
+  const auto config = parse(
+    "unlisted_services: 3\n"
+    "services:\n"
+    "  /a: {wait_for_ros2: true, r2a_qos: {depth: 1}}\n"
+    "  /b: {wait_for_ros2: perhaps}\n"
+    "  c: {}\n"
+    "  /d: 7\n");
+  EXPECT_FALSE(config.unlisted_services_wait_for_ros2);
+  EXPECT_FALSE(config.creates_service_up_front("/a"));  // r2a_qos skipped, the wait kept
+  EXPECT_TRUE(config.creates_service_up_front("/b"));
+  EXPECT_EQ(config.services.count("c"), 0U);
+  EXPECT_TRUE(config.creates_service_up_front("/d"));  // taken as {}
+  EXPECT_EQ(config.services.count("/d"), 1U);
+  // unlisted_services, r2a_qos, wait_for_ros2, the name 'c', /d's body.
+  EXPECT_EQ(skipped_.size(), 5U);
+}
+
 TEST_F(BridgeConfigTest, enabled_is_an_unknown_key)
 {
   const auto config = parse(

@@ -83,6 +83,8 @@ private:
   // config has one group for all its Agnocast endpoints instead, keyed by STATIC_GROUP_DEPTH.
   using PartKey = std::pair<std::string, BridgeGroup>;
   static constexpr uint32_t STATIC_GROUP_DEPTH = UINT32_MAX;
+  // How often the bridges the static config makes wait look at the ROS 2 graph.
+  static constexpr auto WAITING_CHECK_INTERVAL = std::chrono::seconds(1);
   using PartQos = BridgePartQos;
 
   // The R2A parts of a group, made once the topic has Agnocast subscribers of the application of
@@ -260,6 +262,15 @@ private:
   // A2R_SERVICE_SYNC_INTERVAL, as each sync asks the kernel module about every A2R service name.
   bool a2r_service_sync_due_ = false;
   std::chrono::steady_clock::time_point last_a2r_service_sync_{};
+  // The service bridges the static config makes wait (see BridgeConfig::creates_service_up_front).
+  // An R2A one waits for a ROS 2 client outside the bridges, or an Agnocast client in another IPC
+  // namespace, which the discovery agent tells of (DaemonService); an A2R one waits for any ROS 2
+  // service but the bridge's own, which takes in the R2A bridge of another namespace. Each is
+  // checked once per WAITING_CHECK_INTERVAL, and an R2A one also when just told of.
+  std::map<std::string, BridgeMsgServicePayload> waiting_r2a_services_;
+  BridgeGossipPeers service_gossip_peers_;
+  bool service_gossip_due_ = false;
+  std::chrono::steady_clock::time_point last_r2a_service_waiting_check_{};
 
   // The R2A bridges of the parameter services, six for every agnocast::Node, share one server group
   // and one client group, so that they take two threads in all instead of two each. Their parts
@@ -321,8 +332,11 @@ private:
   static bool deepen_static_a2r_group(A2RPart & part, const StaticGroupPeers & peers);
   void deepen_r2a_client(
     const std::string & service_name, R2AService & part, const RequestTopicView & view);
-  void show_service(const BridgeMsgServicePayload & payload);
-  // Drops the R2A services whose Agnocast service is gone, and tries the failed ones again.
+  // Makes the R2A bridge of an Agnocast service, or leaves it waiting if the static config makes it
+  // wait and `peer_seen` is false.
+  void show_service(const BridgeMsgServicePayload & payload, bool peer_seen = false);
+  // Drops the R2A services whose Agnocast service is gone, tries the failed ones again, and makes
+  // the waiting ones that have seen a peer.
   void sync_r2a_services();
   // Drops one R2A service bridge. The parameter services' groups are stopped if it is one of
   // theirs, and left for the caller to attach again after its drops.
@@ -337,7 +351,11 @@ private:
   // Forgets the node of `identity` once nothing holds it any more.
   void erase_expired_shadow_node(const std::pair<std::string, std::string> & identity);
   void show_a2r_client(const BridgeMsgServicePayload & payload);
-  void show_a2r_client(const std::string & service_name, const std::string & service_type);
+  // `ros2_services`: the ROS 2 services but the bridge's own, looked up by the caller; nullptr when
+  // not looked up, which leaves a waiting bridge waiting.
+  void show_a2r_client(
+    const std::string & service_name, const std::string & service_type,
+    const std::set<std::string> * ros2_services = nullptr);
   // Adds the Agnocast service of each A2R service once a ROS 2 service of the name exists and
   // pauses it while none does, and drops the whole bridge once the Agnocast clients are gone or an
   // Agnocast service took the name.

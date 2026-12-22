@@ -280,6 +280,38 @@ std::set<std::string> collect_external_ros2_client_service_names(rclcpp::Node * 
 }
 #endif
 
+std::set<std::string> collect_ros2_service_names(
+  rclcpp::Node * self, const bool clients, const bool skip_bridges)
+{
+  std::set<std::string> service_names;
+  if (self == nullptr) {
+    return service_names;
+  }
+  const std::string self_name = self->get_name();
+  const std::string self_ns = self->get_namespace();
+  const auto graph = self->get_node_graph_interface();
+  for (const auto & full_name : self->get_node_names()) {
+    const auto [ns, name] = split_full_node_name(full_name);
+    if (name == self_name && ns == self_ns) {
+      continue;
+    }
+    if (skip_bridges && name.rfind(BRIDGE_NODE_NAME_PREFIX, 0) == 0) {
+      continue;
+    }
+    // The node may have left the graph since get_node_names().
+    try {
+      const auto entries = clients ? graph->get_client_names_and_types_by_node(name, ns)
+                                   : graph->get_service_names_and_types_by_node(name, ns);
+      for (const auto & entry : entries) {
+        service_names.insert(entry.first);
+      }
+    } catch (const std::exception &) {
+      continue;
+    }
+  }
+  return service_names;
+}
+
 rclcpp::QoS get_service_qos(const std::string & service_name)
 {
   const std::string request_topic_name = create_service_request_topic_name(service_name);
