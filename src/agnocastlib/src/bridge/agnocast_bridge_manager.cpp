@@ -649,17 +649,23 @@ void BridgeManager::sync_pubsub_bridges()
   const auto sync_start = std::chrono::steady_clock::now();
   // check_and_clear() first: a change of the graph during this sync is then seen by the next one.
   const bool graph_changed = graph_event_ && graph_event_->check_and_clear();
-  // With the watcher, the topics the graph changed for: those it told since the last sync, and at a
-  // graph change those of before it once more. Without it, a graph change is for every topic.
+  // With the watcher, the topics the graph may have changed for: those it told since the last sync,
+  // and those it told shortly before. Without it, a graph change is for every topic.
   std::set<std::string> watched_topics;
   if (ros2_watcher_) {
-    auto told = ros2_watcher_->take_changed_topics();
-    watched_topics = told;
-    if (graph_changed) {
-      watched_topics.insert(ros2_recheck_topics_.begin(), ros2_recheck_topics_.end());
-      ros2_recheck_topics_ = std::move(told);
-    } else {
-      ros2_recheck_topics_.insert(told.begin(), told.end());
+    // Longer than the graph takes to have a change after it was told: up to 0.7 s was measured with
+    // 220 nodes starting at once.
+    constexpr auto ROS2_RECHECK_PERIOD = std::chrono::seconds(2);
+    watched_topics = ros2_watcher_->take_changed_topics();
+    for (const auto & topic_name : watched_topics) {
+      ros2_recheck_topics_[topic_name] = sync_start;
+    }
+    for (auto it = ros2_recheck_topics_.begin(); it != ros2_recheck_topics_.end();) {
+      const bool ends = sync_start - it->second >= ROS2_RECHECK_PERIOD;
+      if (graph_changed || ends) {
+        watched_topics.insert(it->first);
+      }
+      it = ends ? ros2_recheck_topics_.erase(it) : std::next(it);
     }
   }
   const bool graph_changed_for_all = graph_changed && !ros2_watcher_;

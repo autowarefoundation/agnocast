@@ -244,11 +244,12 @@ private:
   rclcpp::Event::SharedPtr graph_event_;
   std::chrono::steady_clock::time_point last_full_ros2_sync_{};
   std::unordered_map<std::string, RetryState> failed_ros2_syncs_;
-  // Tells which topics' ROS 2 endpoints came or went; nullptr where the RMW does not tell. A topic
-  // it told is synced again at the next change of the ROS 2 graph too (ros2_recheck_topics_): the
-  // graph, which the ROS 2 side is read from, may not have taken the change in yet.
+  // Tells which topics' ROS 2 endpoints came or went; nullptr where the RMW does not tell. The
+  // graph, which the ROS 2 side is read from, may take a change in only after it was told, so the
+  // topic is synced again at every change of the graph for ROS2_RECHECK_PERIOD, and once more at
+  // its end. ros2_recheck_topics_ has when each of these topics was told last.
   std::unique_ptr<Ros2EndpointWatcher> ros2_watcher_;
-  std::set<std::string> ros2_recheck_topics_;
+  std::map<std::string, std::chrono::steady_clock::time_point> ros2_recheck_topics_;
   // Whether another ROS 2 node had the container node's name at the last full sync.
   bool node_name_shared_ = false;
 
