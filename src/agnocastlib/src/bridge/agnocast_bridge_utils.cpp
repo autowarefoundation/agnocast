@@ -470,8 +470,9 @@ BridgeRelay drop_on_exception(
     size_t dropped = 0;
   };
 
+  const auto state = std::make_shared<DropWarnState>();
   return [relay = std::move(relay), logger, bridge_name, WARN_INTERVAL,
-          state = std::make_shared<DropWarnState>()](const rclcpp::SerializedMessage & msg) {
+          state](const rclcpp::SerializedMessage & msg) {
     std::string error;
     try {
       relay(msg);
