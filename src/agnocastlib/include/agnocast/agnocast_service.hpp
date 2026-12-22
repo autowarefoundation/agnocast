@@ -281,7 +281,17 @@ private:
       "2. deferred: (std::shared_ptr<Service>, ipc_shared_ptr<ServiceT::Request>)\n"
       "ipc_shared_ptr arguments can be received by const&, &&, or by value");
 
+    std::optional<std::pair<std::string, std::string>> shadow_node_identity{std::nullopt};
+    if constexpr (std::is_same_v<std::remove_cv_t<NodeT>, agnocast::Node>) {
+      shadow_node_identity =
+        std::make_pair(std::string(node->get_namespace()), std::string(node->get_name()));
+    }
+
     SubscriptionOptions options{group};
+    if (role_ == ServiceRole::Default && get_bridge_mode() == BridgeMode::On) {
+      options.service_registration = encode_service_registration(
+        rosidl_generator_traits::name<ServiceT>(), shadow_node_identity);
+    }
     std::string topic_name = create_service_request_topic_name(service_name_);
     const SubscriptionRole subscriber_role = to_subscription_role(role_);
     if constexpr (is_basic_cb<Func>::value) {
@@ -297,11 +307,6 @@ private:
     }
 
     if (role_ == ServiceRole::Default) {
-      std::optional<std::pair<std::string, std::string>> shadow_node_identity{std::nullopt};
-      if constexpr (std::is_same_v<std::remove_cv_t<NodeT>, agnocast::Node>) {
-        shadow_node_identity =
-          std::make_pair(std::string(node->get_namespace()), std::string(node->get_name()));
-      }
       register_service_bridge(
         rosidl_generator_traits::name<ServiceT>(), service_name_, BridgeDirection::ROS2_TO_AGNOCAST,
         shadow_node_identity);
@@ -514,7 +519,17 @@ class GenericService : public ServiceBase, public std::enable_shared_from_this<G
 
     service_ts_bundle_ = load_service_typesupport(service_type);
 
+    std::optional<std::pair<std::string, std::string>> shadow_node_identity{std::nullopt};
+    if constexpr (std::is_same_v<std::remove_cv_t<NodeT>, agnocast::Node>) {
+      shadow_node_identity =
+        std::make_pair(std::string(node->get_namespace()), std::string(node->get_name()));
+    }
+
     SubscriptionOptions sub_options{group};
+    if (role_ == ServiceRole::Default && get_bridge_mode() == BridgeMode::On) {
+      sub_options.service_registration =
+        encode_service_registration(service_type, shadow_node_identity);
+    }
     std::string req_topic_name = create_service_request_topic_name(service_name_);
     const SubscriptionRole subscriber_role = to_subscription_role(role_);
     if constexpr (is_basic_cb<Func>::value) {
@@ -530,11 +545,6 @@ class GenericService : public ServiceBase, public std::enable_shared_from_this<G
     }
 
     if (role_ == ServiceRole::Default) {
-      std::optional<std::pair<std::string, std::string>> shadow_node_identity{std::nullopt};
-      if constexpr (std::is_same_v<std::remove_cv_t<NodeT>, agnocast::Node>) {
-        shadow_node_identity =
-          std::make_pair(std::string(node->get_namespace()), std::string(node->get_name()));
-      }
       register_service_bridge(
         service_type, service_name_, BridgeDirection::ROS2_TO_AGNOCAST, shadow_node_identity);
     }

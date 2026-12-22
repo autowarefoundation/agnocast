@@ -44,6 +44,11 @@ struct SubscriptionOptions
   bool ignore_local_publications{false};
   /// QoS parameter override options (same semantics as rclcpp).
   rclcpp::QosOverridingOptions qos_overriding_options{};
+  /// Internal: set by agnocast::Service and GenericService on their request topic. Leave empty.
+  /// The service's registration with the bridge (see encode_service_registration()), kept in the
+  /// kernel module as the topic's type so that a bridge manager started after the service can
+  /// still learn of it.
+  std::string service_registration{};
 };
 
 /**
@@ -114,9 +119,12 @@ protected:
   int notify_eventfd_ = -1;  // publish-notification eventfd (-1 for take subscriptions)
   // The depth is a placeholder: rclcpp::QoS has no default constructor.
   rclcpp::QoS actual_qos_{1};
+  // `service_registration` (see SubscriptionOptions) is registered with the kernel module in
+  // place of the empty `type_name`.
   void initialize(
     const rclcpp::QoS & qos, const bool is_take_sub, const bool ignore_local_publications,
-    SubscriptionRole role, const std::string & node_name, const std::string & type_name);
+    SubscriptionRole role, const std::string & node_name, const std::string & type_name,
+    const std::string & service_registration = "");
 
   template <typename NodeT>
   void init_base(
