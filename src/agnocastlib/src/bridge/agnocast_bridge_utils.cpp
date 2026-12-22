@@ -11,6 +11,7 @@
 #include <algorithm>
 #include <array>
 #include <cctype>
+#include <chrono>
 #include <cstdarg>
 #include <cstdio>
 #include <cstdlib>
@@ -19,6 +20,7 @@
 #include <set>
 #include <stdexcept>
 #include <string>
+#include <utility>
 
 namespace agnocast
 {
@@ -456,6 +458,43 @@ void register_service_bridge(
   }
   send_service_bridge_registration_by_type_name(
     service_type, service_name, direction, shadow_node_identity);
+}
+
+BridgeRelay drop_on_exception(
+  BridgeRelay relay, const rclcpp::Logger & logger, const std::string & bridge_name)
+{
+  constexpr auto WARN_INTERVAL = std::chrono::seconds(1);
+  struct DropWarnState
+  {
+    std::chrono::steady_clock::time_point last_warn{};
+    size_t dropped = 0;
+  };
+
+  return [relay = std::move(relay), logger, bridge_name, WARN_INTERVAL,
+          state = std::make_shared<DropWarnState>()](const rclcpp::SerializedMessage & msg) {
+    std::string error;
+    try {
+      relay(msg);
+      return;
+    } catch (const std::exception & e) {
+      error = e.what();
+    } catch (...) {
+      error = "unknown exception";
+    }
+
+    state->dropped++;
+    const auto now = std::chrono::steady_clock::now();
+    if (
+      state->last_warn != std::chrono::steady_clock::time_point{} &&
+      now - state->last_warn < WARN_INTERVAL) {
+      return;
+    }
+    RCLCPP_WARN(
+      logger, "%s dropped %zu messages it failed to pass on: %s", bridge_name.c_str(),
+      state->dropped, error.c_str());
+    state->last_warn = now;
+    state->dropped = 0;
+  };
 }
 
 }  // namespace agnocast
