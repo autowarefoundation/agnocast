@@ -60,6 +60,7 @@ add_library(agnocast SHARED
   src/node/node_interfaces/node_base.cpp src/node/node_interfaces/node_parameters.cpp src/node/node_interfaces/node_topics.cpp src/node/node_interfaces/node_clock.cpp src/node/node_interfaces/node_time_source.cpp src/node/node_interfaces/node_services.cpp src/node/node_interfaces/node_logging.cpp src/node/node_interfaces/node_graph.cpp
   src/bridge/agnocast_bridge_utils.cpp src/bridge/agnocast_bridge_config.cpp
   src/bridge/agnocast_bridge_ipc_event_loop.cpp src/bridge/agnocast_bridge_loader.cpp src/bridge/agnocast_bridge_manager.cpp
+  src/bridge/agnocast_bridge_ros2_watcher.cpp
   src/node/tf2/buffer.cpp src/node/tf2/transform_broadcaster.cpp src/node/tf2/transform_listener.cpp src/node/tf2/static_transform_broadcaster.cpp
   src/node/diagnostic_updater/diagnostic_updater.cpp
   src/vendor/rclcpp/generic_service.cpp src/vendor/rclcpp/generic_client.cpp)
@@ -82,6 +83,18 @@ target_link_libraries(agnocast
   ${diagnostic_updater_TARGETS}
   ${rosidl_typesupport_introspection_cpp_TARGETS}
 )
+
+# The bridge manager watches the ROS 2 endpoints through CycloneDDS where it is found; without it,
+# it syncs every topic on a change of the ROS 2 graph.
+find_package(CycloneDDS QUIET)
+if(CycloneDDS_FOUND)
+  # Not exported: the packages that use agnocastlib need not find CycloneDDS.
+  target_link_libraries(agnocast $<BUILD_INTERFACE:CycloneDDS::ddsc>)
+  target_compile_definitions(agnocast PRIVATE AGNOCAST_BRIDGE_WITH_CYCLONEDDS)
+  message(STATUS "agnocast: the bridge watches the ROS 2 endpoints through CycloneDDS")
+else()
+  message(STATUS "agnocast: CycloneDDS not found; the bridge syncs every topic on a graph change")
+endif()
 
 target_link_libraries(agnocast
   ${rcl_yaml_param_parser_LIBRARIES}

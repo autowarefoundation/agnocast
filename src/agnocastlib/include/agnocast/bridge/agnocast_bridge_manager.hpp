@@ -7,6 +7,7 @@
 #include "agnocast/bridge/agnocast_bridge_ipc_event_loop.hpp"
 #include "agnocast/bridge/agnocast_bridge_loader.hpp"
 #include "agnocast/bridge/agnocast_bridge_msg.hpp"
+#include "agnocast/bridge/agnocast_bridge_ros2_watcher.hpp"
 #include "agnocast/bridge/agnocast_bridge_utils.hpp"
 
 #include <rclcpp/rclcpp.hpp>
@@ -242,11 +243,17 @@ private:
   std::set<std::string> new_gossip_topics_;
   std::chrono::steady_clock::time_point last_waiting_check_{};
   // The ROS 2 side (the A2R receivers and the ROS 2 counts written to the kernel module) is synced
-  // for every topic on a change of the ROS 2 graph and every ROS2_FULL_SYNC_INTERVAL, otherwise
-  // only for a topic whose parts were just made or whose sync is to be tried again.
+  // for every topic on a change of the ROS 2 graph (with ros2_watcher_, for the topics it told
+  // instead) and every ROS2_FULL_SYNC_INTERVAL, otherwise only for a topic whose parts were just
+  // made or whose sync is to be tried again.
   rclcpp::Event::SharedPtr graph_event_;
   std::chrono::steady_clock::time_point last_full_ros2_sync_{};
   std::unordered_map<std::string, RetryState> failed_ros2_syncs_;
+  // Tells which topics' ROS 2 endpoints came or went; nullptr where the RMW does not tell. A topic
+  // it told is synced again at the next change of the ROS 2 graph too (ros2_recheck_topics_): the
+  // graph, which the ROS 2 side is read from, may not have taken the change in yet.
+  std::unique_ptr<Ros2EndpointWatcher> ros2_watcher_;
+  std::set<std::string> ros2_recheck_topics_;
   // Whether another ROS 2 node had the container node's name at the last full sync.
   bool node_name_shared_ = false;
 
