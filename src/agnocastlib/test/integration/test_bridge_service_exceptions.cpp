@@ -35,6 +35,8 @@ static const rmw_qos_profile_t ROS2_SERVICE_QOS = rmw_qos_profile_services_defau
 // the libraries and pass the other calls on.
 static std::atomic<int> g_serialize_throws{0};
 static std::atomic<int> g_send_response_fails{0};
+// Whether those calls throw something else than a std::exception.
+static std::atomic<bool> g_throws_non_std{false};
 
 static bool take_one(std::atomic<int> & count)
 {
@@ -49,6 +51,9 @@ extern "C" rmw_ret_t rmw_serialize(
   rmw_serialized_message_t * serialized_message)
 {
   if (take_one(g_serialize_throws)) {
+    if (g_throws_non_std) {
+      throw 1;
+    }
     throw std::runtime_error("serialize failed on purpose");
   }
   static const auto original =
@@ -60,6 +65,9 @@ extern "C" rcl_ret_t rcl_send_response(
   const rcl_service_t * service, rmw_request_id_t * response_header, void * ros_response)
 {
   if (take_one(g_send_response_fails)) {
+    if (g_throws_non_std) {
+      throw 1;
+    }
     RCUTILS_SET_ERROR_MSG("send_response failed on purpose");
     return RCL_RET_ERROR;
   }
@@ -85,6 +93,7 @@ protected:
   {
     g_serialize_throws = 0;
     g_send_response_fails = 0;
+    g_throws_non_std = false;
     rclcpp::init(0, nullptr);
     bridge_node_ = std::make_shared<rclcpp::Node>("test_bridge");
     app_node_ = std::make_shared<rclcpp::Node>("test_app");
@@ -156,6 +165,18 @@ TEST_F(BridgeServiceExceptionsTest, R2AKeepsRunningWhenCopyingTheRequestThrows)
 
 TEST_F(BridgeServiceExceptionsTest, R2AKeepsRunningWhenSendingTheResponseFails)
 {
+  expect_second_ros2_call_answered(g_send_response_fails);
+}
+
+TEST_F(BridgeServiceExceptionsTest, R2AKeepsRunningWhenCopyingTheRequestThrowsNonStdException)
+{
+  g_throws_non_std = true;
+  expect_second_ros2_call_answered(g_serialize_throws);
+}
+
+TEST_F(BridgeServiceExceptionsTest, R2AKeepsRunningWhenSendingTheResponseThrowsNonStdException)
+{
+  g_throws_non_std = true;
   expect_second_ros2_call_answered(g_send_response_fails);
 }
 

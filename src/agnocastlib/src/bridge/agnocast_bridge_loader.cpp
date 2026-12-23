@@ -44,6 +44,10 @@ auto log_exceptions(const char * action, const std::string & service_name, Func 
       RCLCPP_ERROR(
         logger, "Failed to %s in service bridge for '%s': %s; dropping it", action,
         service_name.c_str(), e.what());
+    } catch (...) {
+      RCLCPP_ERROR(
+        logger, "Failed to %s in service bridge for '%s': unknown exception; dropping it", action,
+        service_name.c_str());
     }
   };
 }
@@ -91,6 +95,9 @@ std::function<bool(const ipc_shared_ptr<void> &, const std::shared_ptr<void> &)>
       }
     } catch (const std::exception & e) {
       RCLCPP_ERROR(logger, "Exception while copying a message: %s", e.what());
+      return false;
+    } catch (...) {
+      RCLCPP_ERROR(logger, "Unknown exception while copying a message");
       return false;
     }
     return true;

@@ -59,6 +59,11 @@ extern "C" ServiceBridgeEntity create_r2a_service_bridge_@(snake_type_name)(
                 agnocast::logger,
                 "Exception while returning a response in the R2A service bridge of '%s': %s",
                 service_handle->get_service_name(), e.what());
+            } catch (...) {
+              RCLCPP_ERROR(
+                agnocast::logger,
+                "Unknown exception while returning a response in the R2A service bridge of '%s'",
+                service_handle->get_service_name());
             }
           });
       } catch (const std::exception & e) {
@@ -66,6 +71,11 @@ extern "C" ServiceBridgeEntity create_r2a_service_bridge_@(snake_type_name)(
           agnocast::logger,
           "Exception while passing on a request in the R2A service bridge of '%s': %s",
           service_handle->get_service_name(), e.what());
+      } catch (...) {
+        RCLCPP_ERROR(
+          agnocast::logger,
+          "Unknown exception while passing on a request in the R2A service bridge of '%s'",
+          service_handle->get_service_name());
       }
     },
 #if RCLCPP_VERSION_MAJOR >= 28
