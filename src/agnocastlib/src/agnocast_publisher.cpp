@@ -336,14 +336,27 @@ void GenericPublisher::publish(const rclcpp::SerializedMessage & serialized_msg)
   ipc_shared_ptr<void> message = borrow_loaned_message(members_->size_of_);
   void * ptr = message.get();
 
-  // Invoke the constructor of the message type at ptr.
-  // Type-specific initialization is unnecessary because the message object
-  // will be immediately populated with data by rmw_deserialize.
-  // Perform minimal initialization only.
-  members_->init_function(ptr, rosidl_runtime_cpp::MessageInitialization::SKIP);
+  // A type-erased loan dropped unpublished ends the process, so an exception cancels it first.
+  bool constructed = false;
+  rmw_ret_t ret = RMW_RET_ERROR;
+  try {
+    // Invoke the constructor of the message type at ptr.
+    // Type-specific initialization is unnecessary because the message object
+    // will be immediately populated with data by rmw_deserialize.
+    // Perform minimal initialization only.
+    members_->init_function(ptr, rosidl_runtime_cpp::MessageInitialization::SKIP);
+    constructed = true;
 
-  const rmw_ret_t ret =
-    rmw_deserialize(&serialized_msg.get_rcl_serialized_message(), type_support_handle_, ptr);
+    ret = rmw_deserialize(&serialized_msg.get_rcl_serialized_message(), type_support_handle_, ptr);
+  } catch (...) {
+    cancel_message(std::move(message), [this, constructed](void * release_ptr) {
+      if (constructed) {
+        members_->fini_function(release_ptr);
+      }
+      ::operator delete(release_ptr);
+    });
+    throw;
+  }
 
   auto deleter = [this](void * release_ptr) {
     members_->fini_function(release_ptr);
