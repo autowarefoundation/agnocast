@@ -165,7 +165,14 @@ struct publisher_info
   uint32_t qos_depth;
   bool qos_is_transient_local;
   uint32_t entries_num;
+  // The messages it has published, so that its n-th carries n as publisher_seq.
+  uint64_t published_num;
   bool is_bridge;
+  // Set by the bridge manager once the ROS 2 publisher that carries this publisher's messages out
+  // of a bridge subscriber with per-publisher history has matched the ROS 2 subscribers that bridge
+  // subscriber counts. Until then they are not counted as this publisher's (see
+  // ros2_subscriber_num_of()).
+  bool bridge_writer_matched;
   // Removed by its owner but kept while a subscriber still references its entries. Left out of the
   // endpoint list.
   bool removed;
@@ -296,6 +303,8 @@ struct entry_node
   int64_t entry_id;  // rbtree key
   topic_local_id_t publisher_id;
   uint64_t msg_virtual_address;
+  // Which of its publisher's messages this is, counted from 1 (see publisher_info::published_num).
+  uint64_t publisher_seq;
   // Per-subscriber boolean flag: if bit is set, subscriber is holding a reference.
   // When subscriber releases the reference, the bit is cleared.
   DECLARE_BITMAP(referencing_subscribers, MAX_TOPIC_LOCAL_ID);

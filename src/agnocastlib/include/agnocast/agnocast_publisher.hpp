@@ -21,9 +21,12 @@ class Node;
 const void * get_node_base_address(Node * node);
 
 // These are cut out of the class for information hiding.
+// `service_registration` (see PublisherOptions) is registered with the kernel module in place of
+// the empty `type_name`.
 topic_local_id_t initialize_publisher(
   const std::string & topic_name, const std::string & node_name, const rclcpp::QoS & qos,
-  const bool is_bridge, const std::string & type_name);
+  const bool is_bridge, const std::string & type_name,
+  const std::string & service_registration = "");
 union ioctl_publish_msg_args publish_core(
   [[maybe_unused]] const void * publisher_handle, /* for CARET */ const std::string & topic_name,
   const topic_local_id_t publisher_id, const uint64_t msg_virtual_address);
@@ -46,6 +49,11 @@ struct PublisherOptions
 {
   /// QoS parameter override options (same semantics as rclcpp).
   rclcpp::QosOverridingOptions qos_overriding_options{};
+  /// Internal: set by agnocast::Client and GenericClient on their request topic. Leave empty.
+  /// The client's registration with the bridge (see encode_service_registration()), kept in the
+  /// kernel module as the topic's type so that a bridge manager started after the client can still
+  /// learn of it.
+  std::string service_registration{};
 };
 
 /**

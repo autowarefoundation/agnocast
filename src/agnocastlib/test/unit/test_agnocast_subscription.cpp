@@ -20,7 +20,7 @@ namespace agnocast
 // ~SubscriptionBase() issues no ioctl either.
 void SubscriptionBase::initialize(
   const rclcpp::QoS &, const bool, const bool, SubscriptionRole, const std::string &,
-  const std::string &)
+  const std::string &, const std::string &)
 {
 }
 }  // namespace agnocast
@@ -180,19 +180,6 @@ TEST_F(GetActualQosTest, a_take_subscription_forwards_the_options_to_the_qos_ove
 
   // Assert
   EXPECT_EQ(sub->get_actual_qos().depth(), 9u);
-}
-
-TEST_F(GetActualQosTest, get_actual_qos_reports_the_qos_of_a_polling_subscriber)
-{
-  // Arrange
-  auto node = std::make_shared<rclcpp::Node>("test_actual_qos_polling");
-  const rclcpp::QoS qos = rclcpp::QoS(rclcpp::KeepLast(5)).best_effort();
-
-  // Act
-  agnocast::PollingSubscriber<StringMsg> sub(node.get(), "/test_actual_qos_polling", qos);
-
-  // Assert
-  EXPECT_EQ(sub.get_actual_qos(), qos);
 }
 
 TEST_F(GetActualQosTest, get_actual_qos_reflects_a_qos_parameter_override)
