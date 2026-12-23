@@ -298,8 +298,9 @@ private:
     const PartQos & qos);
   // Makes or drops the A2R receivers of the topic, raises the depths of its bridge endpoints to
   // follow the ROS 2 endpoints outside the bridge, and writes their numbers to the kernel module.
-  // Throws if a depth cannot be raised or the numbers cannot be written.
-  void sync_ros2_side(const std::string & topic_name);
+  // Throws if a depth cannot be raised or the numbers cannot be written. `parts_made`: this sync
+  // made parts of the topic, whose ROS 2 endpoints the ROS 2 graph may not have yet.
+  void sync_ros2_side(const std::string & topic_name, bool parts_made);
   // Makes a writer for each of the group's publishers that has none, and drops those of the
   // publishers that are gone. `listed_at` is when the endpoints were listed.
   void sync_pub_writers(
