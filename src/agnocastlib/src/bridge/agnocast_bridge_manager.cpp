@@ -965,8 +965,9 @@ bool BridgeManager::create_pubsub_parts(
       options.callback_group = part.reader_group;
       part.reader = create_generic_subscription_cached(
         container_node_, topic_name, message_type, qos.ros2 ? *qos.ros2 : group_ros2_qos(group),
-        r2a_reader_callback(
-          [sender = part.sender](const rclcpp::SerializedMessage & msg) { sender->publish(msg); }),
+        r2a_reader_callback(drop_on_exception(
+          [sender = part.sender](const rclcpp::SerializedMessage & msg) { sender->publish(msg); },
+          logger_, "R2A bridge of '" + topic_name + "'")),
         options);
       part.topic_generation = topic_generation;
       const auto reader_group = part.reader_group;
@@ -1261,7 +1262,7 @@ void BridgeManager::start_a2r_receiver(
     agnocast::SubscriptionOptions options;
     options.ignore_local_publications = true;
     options.callback_group = receiver_group;
-    std::function<void(const rclcpp::SerializedMessage &)> relay;
+    BridgeRelay relay;
     if (part.pub_writers) {
       relay = [table = part.pub_writers, node = container_node_, topic = topic_name,
                message_type = part.message_type,
@@ -1320,6 +1321,7 @@ void BridgeManager::start_a2r_receiver(
         writer->publish(msg);
       };
     }
+    relay = drop_on_exception(std::move(relay), logger_, "A2R bridge of '" + topic_name + "'");
     // Made paused, so that nothing reaches it before it is routed to the group below.
     set_next_bridge_subscription_paused(true);
     std::shared_ptr<agnocast::GenericSubscription> receiver;
