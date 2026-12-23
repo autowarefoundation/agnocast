@@ -57,12 +57,22 @@ struct BridgeConfig
 
   // Whether the groups of `topic_name` are made before any ROS 2 peer is seen.
   bool creates_up_front(const std::string & topic_name) const;
+
+  // `unlisted_services.wait_for_ros2`: whether a service not written under `services` waits for a
+  // ROS 2 peer.
+  bool unlisted_services_wait_for_ros2 = false;
+  // `services.<name>.wait_for_ros2` of each service written under `services`.
+  std::map<std::string, bool> services;
+
+  // Whether the bridge of `service_name` is made before any ROS 2 peer is seen: for R2A (an
+  // Agnocast service) a ROS 2 client, for A2R (Agnocast clients) a ROS 2 service.
+  bool creates_service_up_front(const std::string & service_name) const;
 };
 
 // Parses the config file at `path`. A wrong value is skipped alone, with the reason added to
-// `reasons`: a bad QoS field leaves the rest of its topic in effect, a topic name not starting with
-// '/' drops that topic. Only a file that cannot be read as a whole (missing, broken YAML, or not a
-// map) throws std::runtime_error naming the path and the reason.
+// `reasons`: a bad QoS field leaves the rest of its topic in effect, a topic or service name not
+// starting with '/' drops that entry. Only a file that cannot be read as a whole (missing, broken
+// YAML, or not a map) throws std::runtime_error naming the path and the reason.
 BridgeConfig parse_bridge_config_file(const std::string & path, std::vector<std::string> & reasons);
 
 // The bridge static config read when AGNOCAST_BRIDGE_STATIC_CONFIG is not set, next to the
