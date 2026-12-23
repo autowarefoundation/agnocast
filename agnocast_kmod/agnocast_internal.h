@@ -309,6 +309,8 @@ struct entry_node
   // When subscriber releases the reference, the bit is cleared.
   DECLARE_BITMAP(referencing_subscribers, MAX_TOPIC_LOCAL_ID);
 };
+// One is allocated per retained message: past 2048 bytes, each would take a 4 KiB object.
+static_assert(sizeof(struct entry_node) <= 2048, "entry_node must fit in kmalloc-2k");
 
 struct bridge_info
 {
