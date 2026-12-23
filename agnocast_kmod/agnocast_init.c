@@ -55,6 +55,9 @@ static int exit_worker_thread(void * data)
 
       agnocast_process_exit_cleanup(pid);
     }
+
+    // After the drain, so that it also covers the processes just marked exited.
+    agnocast_remove_exited_process_info_of_dead_pid_ns();
   }
 
   return 0;
