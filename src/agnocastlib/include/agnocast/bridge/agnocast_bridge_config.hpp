@@ -114,6 +114,9 @@ struct StaticGroupPeers
 // an A2R writer offers the strongest. The Agnocast side reaches all of them: as deep as the
 // deepest, and transient local if any is (R2A) or if the ROS 2 side is (A2R, to take the history it
 // offers).
+// The copied fields are fixed when the parts are made: an endpoint that comes later with another
+// QoS does not change them, and only the depth of the Agnocast side is raised. Write reliability,
+// durability and depth for a ROS 2 side that does not depend on which endpoint comes first.
 BridgePartQos static_part_qos(
   const BridgeQosOverride & written, bool is_r2a, const StaticGroupPeers & peers);
 
