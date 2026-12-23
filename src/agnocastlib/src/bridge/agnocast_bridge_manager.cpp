@@ -104,6 +104,9 @@ void BridgeManager::worker_loop()
   // Also the maintenance polling interval, not just a safety net for the CV: the
   // sweep below must run periodically (bridge teardown, the ROS 2 side of the bridges) even
   // while no message arrives. Do not drop it in favour of a plain wait().
+  // Known limit: a ROS 2 subscriber that joins a topic with no other ROS 2 subscriber is noticed
+  // only by the next sweep, and may miss up to about the first second of messages. A
+  // transient-local one gets the latest messages then, as many as the depth.
   constexpr auto WORKER_TIMEOUT = std::chrono::milliseconds(1000);
 
   while (!shutdown_requested_) {
