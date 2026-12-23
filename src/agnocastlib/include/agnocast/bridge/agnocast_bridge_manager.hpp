@@ -311,8 +311,7 @@ private:
   // follow the ROS 2 endpoints outside the bridge, and writes their numbers to the kernel module.
   // Throws if a depth cannot be raised or the numbers cannot be written. `parts_made`: this sync
   // made parts of the topic, whose ROS 2 endpoints the ROS 2 graph may not have yet.
-  // `hold_counts` leaves the numbers of ROS 2 subscribers as they are, but for the transient-local
-  // groups, whose publishers count them only once their writer has matched them.
+  // `hold_counts` leaves the numbers of ROS 2 subscribers as they are.
   void sync_ros2_side(const std::string & topic_name, bool parts_made, bool hold_counts);
   // sync_ros2_side(), with a failure noted for a later try and logged instead of thrown.
   void try_sync_ros2_side(const std::string & topic_name, bool parts_made, bool hold_counts);

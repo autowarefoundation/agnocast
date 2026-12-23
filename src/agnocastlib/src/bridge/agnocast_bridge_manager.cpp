@@ -28,6 +28,7 @@
 #include <set>
 #include <stdexcept>
 #include <string>
+#include <system_error>
 #include <vector>
 
 namespace agnocast
@@ -112,6 +113,7 @@ void BridgeManager::worker_loop()
 
   while (!shutdown_requested_) {
     std::deque<BridgeMsg> batch;
+    bool graph_changed = false;
     {
       std::unique_lock<std::mutex> lk(pending_msgs_mtx_);
       pending_msgs_cv_.wait_until(lk, next_sweep, [this]() {
@@ -119,14 +121,17 @@ void BridgeManager::worker_loop()
                ros2_graph_changed_;
       });
       batch.swap(pending_msgs_);
+      graph_changed = ros2_graph_changed_;
       ros2_graph_changed_ = false;
     }
 
+    // Before the sweep too, which does not update the counts this compares with: one left stale
+    // would hide a later subscriber.
+    if (graph_changed && !shutdown_requested_.load(std::memory_order_relaxed)) {
+      start_waiting_a2r_receivers();
+    }
     // Woken by the ROS 2 graph only. The sweep keeps its time, however often the graph changes.
     if (batch.empty() && std::chrono::steady_clock::now() < next_sweep) {
-      if (!shutdown_requested_.load(std::memory_order_relaxed)) {
-        start_waiting_a2r_receivers();
-      }
       continue;
     }
 
@@ -234,7 +239,16 @@ void BridgeManager::start_ros_execution()
 void BridgeManager::start_worker_thread()
 {
   worker_thread_ = std::thread([this]() { this->worker_loop(); });
-  graph_watch_thread_ = std::thread([this]() { this->graph_watch_loop(); });
+  // It only makes an A2R receiver start sooner, so the manager goes on without it.
+  try {
+    graph_watch_thread_ = std::thread([this]() { this->graph_watch_loop(); });
+  } catch (const std::system_error & e) {
+    RCLCPP_WARN(
+      logger_,
+      "Failed to start the thread that waits for a change of the ROS 2 graph: %s. A new ROS 2 "
+      "subscriber may miss up to 1 s of messages",
+      e.what());
+  }
 }
 
 void BridgeManager::parse_and_enqueue(const void * data, std::size_t size)
@@ -1286,8 +1300,7 @@ void BridgeManager::sync_ros2_side(
       }
       continue;
     }
-    const uint32_t counted_peer_num =
-      hold_counts && !part.qos.agnocast.qos_is_transient_local ? part.ros2_peer_num : ros2_peer_num;
+    const uint32_t counted_peer_num = hold_counts ? part.ros2_peer_num : ros2_peer_num;
     if (!part.receiver) {
       if (retry_due(part.receiver_retry)) {
         start_a2r_receiver(key, part, depth, counted_peer_num);

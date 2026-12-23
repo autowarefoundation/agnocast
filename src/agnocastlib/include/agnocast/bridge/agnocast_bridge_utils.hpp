@@ -178,7 +178,8 @@ std::shared_ptr<rclcpp::GenericSubscription> create_generic_subscription_cached(
 // The topics of `stopped`, those with an A2R receiver that waits for a ROS 2 subscriber, that have
 // subscribers and another number of them than at the last call, so that a topic whose subscribers
 // the receiver cannot serve is not looked at closer each time. `last_counts` keeps the numbers
-// between the calls, for the topics of `stopped` only.
+// between the calls, for the topics of `stopped` only. A subscriber that takes the place of another
+// between two calls leaves the number as it was, and is found only by the next sweep.
 std::vector<std::string> topics_with_new_subscribers(
   const std::set<std::string> & stopped,
   const std::function<size_t(const std::string &)> & count_subscribers,
