@@ -10,9 +10,8 @@ int main(int argc, char * argv[])
 {
   try {
     rclcpp::init(argc, argv);
-    rclcpp::NodeOptions options;
 
-    auto node = std::make_shared<ThreadConfiguratorNode>(options);
+    auto node = std::make_shared<ThreadConfiguratorNode>();
     agnocast_cie_thread_configurator::spin_with_domain_nodes(node, node->get_domain_nodes());
 
     node->stop();
