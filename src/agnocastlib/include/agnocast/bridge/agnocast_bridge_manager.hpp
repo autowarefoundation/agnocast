@@ -40,7 +40,7 @@ struct RequestTopicView
   // The QoS of the strongest Agnocast service: the deepest depth, and reliable if any is.
   rclcpp::QoS server_qos = rclcpp::ServicesQoS();
   // The sum of the Agnocast clients' depths (0 if none), capped as every depth the bridge writes:
-  // the ROS 2 client of an A2R bridge carries the requests of all of them.
+  // the Agnocast service of an A2R bridge takes the requests of all of them.
   uint32_t client_depth_sum = 0;
   // The bridge's own request subscriber (an A2R bridge's Agnocast service) and request publisher
   // (an R2A bridge's Agnocast client): the newest, as ids only grow. -1 if none.
@@ -188,16 +188,11 @@ private:
   struct A2RService
   {
     std::string type;
-    // The ROS 2 client (vendor_rclcpp::GenericClient), deep enough for all the Agnocast clients'
-    // requests: made again deeper when their depths add up to more, and taken once matched with
-    // the ROS 2 service (see A2RClientSlot).
-    std::shared_ptr<A2RClientSlot> client_slot;
+    // The ROS 2 client (vendor_rclcpp::GenericClient), made once at BRIDGE_QOS_DEPTH_MAX: it
+    // carries the requests of all the Agnocast clients, and a DDS client's depth cannot change.
+    std::shared_ptr<void> client;
     rclcpp::CallbackGroup::SharedPtr client_group;
-    // The group of a deeper client not taken yet.
-    rclcpp::CallbackGroup::SharedPtr next_client_group;
-    uint32_t client_depth = 0;
-    RetryState client_retry;
-    std::shared_ptr<void> server;  // Holds `client_slot`.
+    std::shared_ptr<void> server;  // Holds `client`.
     rclcpp::CallbackGroup::SharedPtr server_group;
     RetryState server_retry;
     // The depth of the Agnocast service's request subscriber in the kernel module.
@@ -314,12 +309,13 @@ private:
     const PartQos & qos);
   // Makes or drops the A2R receivers of the topic, raises the depths of its bridge endpoints to
   // follow the ROS 2 endpoints outside the bridge, and writes their numbers to the kernel module.
-  // Throws if a depth cannot be raised or the numbers cannot be written.
+  // Throws if a depth cannot be raised or the numbers cannot be written. `parts_made`: this sync
+  // made parts of the topic, whose ROS 2 endpoints the ROS 2 graph may not have yet.
   // `hold_counts` leaves the numbers of ROS 2 subscribers as they are, but for the transient-local
   // groups, whose publishers count them only once their writer has matched them.
-  void sync_ros2_side(const std::string & topic_name, bool hold_counts);
+  void sync_ros2_side(const std::string & topic_name, bool parts_made, bool hold_counts);
   // sync_ros2_side(), with a failure noted for a later try and logged instead of thrown.
-  void try_sync_ros2_side(const std::string & topic_name, bool hold_counts);
+  void try_sync_ros2_side(const std::string & topic_name, bool parts_made, bool hold_counts);
   // Syncs the ROS 2 side of the topics that have an A2R receiver not made yet or paused and got
   // ROS 2 subscribers. The rest of a change of the graph is left to sync_pubsub_bridges(), and so
   // are the counts: a subscriber just found in the graph may not be matched with the bridge's
@@ -366,9 +362,8 @@ private:
   // Adds the Agnocast service of each A2R service once a ROS 2 service of the name exists and
   // pauses it while none does, and drops the whole bridge once the Agnocast clients are gone or an
   // Agnocast service took the name.
+  void learn_services_from_kmod();
   void sync_a2r_services();
-  void sync_a2r_client_depth(
-    const std::string & service_name, A2RService & part, const RequestTopicView & view);
   void drop_a2r_server(A2RService & part);
   std::map<std::string, A2RService>::iterator drop_a2r_service(
     std::map<std::string, A2RService>::iterator it);

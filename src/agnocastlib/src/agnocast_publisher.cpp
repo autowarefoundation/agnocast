@@ -52,7 +52,7 @@ void decrement_borrowed_publisher_num()
 
 topic_local_id_t initialize_publisher(
   const std::string & topic_name, const std::string & node_name, const rclcpp::QoS & qos,
-  const bool is_bridge, const std::string & type_name)
+  const bool is_bridge, const std::string & type_name, const std::string & service_registration)
 {
   validate_ld_preload();
 
@@ -66,7 +66,8 @@ topic_local_id_t initialize_publisher(
   union ioctl_add_publisher_args pub_args = {};
   pub_args.topic_name = {topic_name.c_str(), topic_name.size()};
   pub_args.node_name = {node_name.c_str(), node_name.size()};
-  const std::string kmod_type_name = type_name_for_kmod(topic_name, type_name);
+  const std::string kmod_type_name =
+    type_name_for_kmod(topic_name, type_name.empty() ? service_registration : type_name);
   pub_args.type_name = {kmod_type_name.c_str(), kmod_type_name.size()};
   pub_args.qos_depth = qos.depth();
   pub_args.qos_is_transient_local = qos.durability() == rclcpp::DurabilityPolicy::TransientLocal;
@@ -164,7 +165,8 @@ void PublisherBase::init_base(
 
   const bool is_bridge = (role == PublisherRole::BridgeInternal);
   const std::string node_name = node->get_fully_qualified_name();
-  id_ = initialize_publisher(topic_name_, node_name, actual_qos_, is_bridge, type_name);
+  id_ = initialize_publisher(
+    topic_name_, node_name, actual_qos_, is_bridge, type_name, options.service_registration);
   generate_gid();
 
   if (role == PublisherRole::Default) {

@@ -19,7 +19,6 @@ endif()
 # find dependencies
 find_package(ament_cmake REQUIRED)
 find_package(rclcpp REQUIRED)
-find_package(rclcpp_components REQUIRED)
 find_package(rcl_yaml_param_parser REQUIRED)
 find_package(yaml_cpp_vendor REQUIRED)
 find_package(rcpputils REQUIRED)
@@ -43,7 +42,6 @@ find_package(tf2_msgs REQUIRED)
 find_package(geometry_msgs REQUIRED)
 find_package(diagnostic_msgs REQUIRED)
 find_package(diagnostic_updater REQUIRED)
-find_package(glog REQUIRED)
 find_package(rosidl_typesupport_introspection_cpp REQUIRED)
 
 add_library(agnocast SHARED
@@ -92,53 +90,11 @@ target_link_libraries(agnocast
 
 target_include_directories(agnocast PUBLIC
   $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>
-  $<INSTALL_INTERFACE:include>
+  $<INSTALL_INTERFACE:include/${PROJECT_NAME}>
   ${agnocast_ioctl_wrapper_INCLUDE_DIRS}
   ${rcl_yaml_param_parser_INCLUDE_DIRS}
   ${tracetools_INCLUDE_DIRS}
   ${LTTNGUST_INCLUDE_DIRS}
-)
-
-add_executable(agnocast_component_container src/agnocast_component_container.cpp)
-
-target_link_libraries(agnocast_component_container
-  agnocast
-  glog::glog
-)
-
-target_link_libraries(agnocast_component_container
-  ${rclcpp_TARGETS}
-  ${rclcpp_components_TARGETS}
-)
-
-add_executable(agnocast_component_container_mt src/agnocast_component_container_mt.cpp)
-
-target_link_libraries(agnocast_component_container_mt
-  agnocast
-  glog::glog
-)
-
-target_link_libraries(agnocast_component_container_mt
-  ${rclcpp_TARGETS}
-  ${rclcpp_components_TARGETS}
-)
-
-add_executable(agnocast_component_container_cie src/agnocast_component_container_cie.cpp)
-
-target_link_libraries(agnocast_component_container_cie
-  agnocast
-  glog::glog
-)
-
-target_link_libraries(agnocast_component_container_cie
-  ${rclcpp_TARGETS}
-  ${rclcpp_components_TARGETS}
-  ${agnocast_cie_thread_configurator_TARGETS}
-)
-
-install(
-  TARGETS agnocast_component_container agnocast_component_container_mt agnocast_component_container_cie
-  DESTINATION lib/${PROJECT_NAME}
 )
 
 install(TARGETS agnocast
@@ -146,12 +102,12 @@ install(TARGETS agnocast
   LIBRARY DESTINATION lib
   ARCHIVE DESTINATION lib
   RUNTIME DESTINATION bin
-  INCLUDES DESTINATION include
+  INCLUDES DESTINATION include/${PROJECT_NAME}
 )
 
 install(
   DIRECTORY include/
-  DESTINATION include
+  DESTINATION include/${PROJECT_NAME}
 )
 
 find_package(Python3 REQUIRED)
@@ -480,6 +436,6 @@ if(BUILD_TESTING)
 endif()
 
 ament_export_targets(export_${PROJECT_NAME} HAS_LIBRARY_TARGET)
-ament_export_include_directories(include)
+ament_export_include_directories("include/${PROJECT_NAME}")
 ament_export_dependencies(agnocast_cie_thread_configurator agnocast_cie_config_msgs agnocast_ioctl_wrapper message_filters tf2 tf2_ros tf2_msgs geometry_msgs diagnostic_msgs diagnostic_updater)
 ament_package()

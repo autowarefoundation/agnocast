@@ -29,7 +29,7 @@ void release_subscriber_reference(const std::string &, const topic_local_id_t, c
 
 topic_local_id_t initialize_publisher(
   const std::string &, const std::string &, const rclcpp::QoS & qos, const bool,
-  const std::string &)
+  const std::string &, const std::string &)
 {
   initialize_publisher_mock_last_qos_depth = qos.depth();
   return 0;  // Dummy value

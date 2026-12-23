@@ -41,14 +41,6 @@ BridgeMode get_bridge_mode()
   if (val == "on") {
     return BridgeMode::On;
   }
-  if (val == "1" || val == "standard") {
-    RCLCPP_WARN_ONCE(logger, "AGNOCAST_BRIDGE_MODE=%s is deprecated. Fallback to ON.", env_val);
-    return BridgeMode::On;
-  }
-  if (val == "2" || val == "performance") {
-    RCLCPP_WARN_ONCE(logger, "AGNOCAST_BRIDGE_MODE=%s is deprecated. Fallback to ON.", env_val);
-    return BridgeMode::On;
-  }
 
   RCLCPP_WARN_ONCE(logger, "Unknown AGNOCAST_BRIDGE_MODE: %s. Fallback to ON.", env_val);
   return BridgeMode::On;
@@ -447,6 +439,42 @@ std::pair<BridgeMsg, std::string> BridgeRegistrationMsgBuilder::build_message()
   service_.direction = direction_;
   msg.payload.service = service_;
   return {msg, failed_ ? std::move(reason_) : std::string{}};
+}
+
+std::string encode_service_registration(
+  const std::string & service_type,
+  const std::optional<std::pair<std::string, std::string>> & shadow_node_identity)
+{
+  std::string text = service_type;
+  if (shadow_node_identity.has_value()) {
+    text += ' ' + shadow_node_identity->first + ' ' + shadow_node_identity->second;
+  }
+  return text.size() < TYPE_NAME_BUFFER_SIZE ? text : std::string{};
+}
+
+bool decode_service_registration(
+  const std::string & text, std::string & service_type,
+  std::optional<std::pair<std::string, std::string>> & shadow_node_identity)
+{
+  // Leaves the outputs as they were unless `text` is one.
+  if (text.empty()) {
+    return false;
+  }
+  const auto first = text.find(' ');
+  if (first == std::string::npos) {
+    service_type = text;
+    shadow_node_identity.reset();
+    return true;
+  }
+  const auto second = text.find(' ', first + 1);
+  if (
+    first == 0 || second == std::string::npos || second == first + 1 || second + 1 == text.size() ||
+    text.find(' ', second + 1) != std::string::npos) {
+    return false;
+  }
+  service_type = text.substr(0, first);
+  shadow_node_identity.emplace(text.substr(first + 1, second - first - 1), text.substr(second + 1));
+  return true;
 }
 
 void register_service_bridge(
