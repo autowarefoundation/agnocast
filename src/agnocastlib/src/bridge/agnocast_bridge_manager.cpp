@@ -1639,12 +1639,19 @@ void BridgeManager::show_service(const BridgeMsgServicePayload & payload, const 
   }
 }
 
-bool BridgeManager::has_ros2_service_peer(const std::string & service_name, const bool is_r2a)
+bool BridgeManager::has_ros2_service_peer(
+  const std::string & service_name, const bool is_r2a,
+  std::optional<std::map<std::string, std::vector<std::string>>> & ros2_topics)
 {
   // A failed graph query must not end the worker thread, and with it the manager. Only a bridge not
   // yet made asks, so nothing is dropped, and the next check asks again.
   try {
-    return has_ros2_service_endpoint(*container_node_, service_name, is_r2a, is_r2a);
+    if (!ros2_topics) {
+      ros2_topics.emplace();  // stays empty if the listing throws: not tried again in this check
+      ros2_topics = container_node_->get_node_graph_interface()->get_topic_names_and_types(true);
+    }
+    return ros2_topics->count(ros2_service_request_topic(service_name)) > 0 &&
+           has_ros2_service_endpoint(*container_node_, service_name, is_r2a, is_r2a);
   } catch (const std::exception & e) {
     RCLCPP_WARN_THROTTLE(
       logger_, *clock_, LIST_FAILURE_WARN_INTERVAL_MS, "Failed to look up the ROS 2 %s of '%s': %s",
@@ -1699,6 +1706,7 @@ void BridgeManager::sync_r2a_services()
   }
   service_gossip_due_ = false;
   last_r2a_service_waiting_check_ = now;
+  std::optional<std::map<std::string, std::vector<std::string>>> ros2_topics;
   std::vector<BridgeMsgServicePayload> seen;
   for (auto it = waiting_r2a_services_.begin(); it != waiting_r2a_services_.end();) {
     const auto view = view_request_topic(it->first);
@@ -1706,7 +1714,9 @@ void BridgeManager::sync_r2a_services()
       it = waiting_r2a_services_.erase(it);
       continue;
     }
-    if (service_gossip_peers_.has(it->first, true) || has_ros2_service_peer(it->first, true)) {
+    if (
+      service_gossip_peers_.has(it->first, true) ||
+      has_ros2_service_peer(it->first, true, ros2_topics)) {
       seen.push_back(it->second);
     }
     ++it;
@@ -2020,6 +2030,7 @@ void BridgeManager::sync_a2r_services()
   // The names not bridged: bridge those whose Agnocast service went away, and forget those whose
   // Agnocast clients are gone. One the static config makes wait is bridged once a ROS 2 service of
   // the name exists, the R2A bridge of another IPC namespace's included.
+  std::optional<std::map<std::string, std::vector<std::string>>> ros2_topics;
   for (auto it = a2r_client_types_.begin(); it != a2r_client_types_.end();) {
     if (a2r_services_.count(it->first) > 0) {
       ++it;
@@ -2034,7 +2045,7 @@ void BridgeManager::sync_a2r_services()
     if (view.ok) {
       // With an Agnocast service of the name there is no bridge to make, so nothing is asked.
       const bool peer_seen = view.servers == 0 && !config_.creates_service_up_front(it->first) &&
-                             has_ros2_service_peer(it->first, false);
+                             has_ros2_service_peer(it->first, false, ros2_topics);
       show_a2r_client(it->first, it->second, peer_seen);
     }
     ++it;

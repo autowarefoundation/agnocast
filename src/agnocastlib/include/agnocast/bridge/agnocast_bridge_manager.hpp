@@ -337,8 +337,12 @@ private:
   void show_service(const BridgeMsgServicePayload & payload, bool peer_seen = false);
   // Whether the ROS 2 peer that a waiting service bridge waits for is there: for R2A a client
   // outside the bridges, for A2R a service but the bridge's own. A failed ask is logged and taken
-  // as none.
-  bool has_ros2_service_peer(const std::string & service_name, bool is_r2a);
+  // as none. `ros2_topics` holds the ROS 2 topics by their DDS names: listed by the first call and
+  // shared by the calls of one check, so that only the services with an endpoint are asked about
+  // one by one.
+  bool has_ros2_service_peer(
+    const std::string & service_name, bool is_r2a,
+    std::optional<std::map<std::string, std::vector<std::string>>> & ros2_topics);
   // Drops the R2A services whose Agnocast service is gone, tries the failed ones again, and makes
   // the waiting ones that have seen a peer.
   void sync_r2a_services();

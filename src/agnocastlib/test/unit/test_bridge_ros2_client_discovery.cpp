@@ -158,7 +158,7 @@ protected:
   // absence from has_ros2_service_endpoint() is a real exclusion.
   bool in_graph(const std::string & service, const bool client) const
   {
-    const std::string topic = "rq" + service + "Request";
+    const std::string topic = agnocast::ros2_service_request_topic(service);
     const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(10);
     while ((client ? self_->get_publishers_info_by_topic(topic, true)
                    : self_->get_subscriptions_info_by_topic(topic, true))
@@ -204,6 +204,24 @@ TEST_F(HasRos2ServiceEndpointTest, services_of_every_node_but_self)
   EXPECT_FALSE(has(OWN_SERVICE_OF_SELF, false, false));
   // A service is not a client.
   EXPECT_FALSE(has(PLAIN_SERVICE, true, false));
+}
+
+// The bridge manager asks about a service only when its request topic is in the list of the topics.
+TEST_F(HasRos2ServiceEndpointTest, request_topic_is_in_the_topic_list)
+{
+  const auto listed = [this](const std::string & service) {
+    const auto topics = self_->get_node_graph_interface()->get_topic_names_and_types(true);
+    return topics.count(agnocast::ros2_service_request_topic(service)) > 0;
+  };
+  const auto handle = [](const std::shared_ptr<Srv::Request>, std::shared_ptr<Srv::Response>) {};
+  auto client = plain_->create_client<Srv>(PLAIN_CLIENT);
+  auto service = plain_->create_service<Srv>(PLAIN_SERVICE, handle);
+
+  ASSERT_TRUE(shows_up(PLAIN_CLIENT, true, true));
+  ASSERT_TRUE(shows_up(PLAIN_SERVICE, false, false));
+  EXPECT_TRUE(listed(PLAIN_CLIENT));
+  EXPECT_TRUE(listed(PLAIN_SERVICE));
+  EXPECT_FALSE(listed("/agnocast_service_endpoint_test/nobody"));
 }
 
 // ROS 2 allows two nodes of one name, and a query by node name answers for one of them only when

@@ -81,6 +81,9 @@ int get_agnocast_subscriber_count(const std::string & topic_name);
 #if RCLCPP_VERSION_MAJOR < 28
 std::set<std::string> collect_external_ros2_client_service_names(rclcpp::Node * node);
 #endif
+// The DDS topic that carries the requests of the ROS 2 service `service_name`, under the name the
+// DDS-based RMWs give it: its clients publish it and its services subscribe to it.
+std::string ros2_service_request_topic(const std::string & service_name);
 // Whether a ROS 2 node other than `self` holds an endpoint of `service_name`: a client with
 // `client`, else a service. With `skip_bridges`, the nodes of every bridge manager (named with
 // BRIDGE_NODE_NAME_PREFIX) are left out as well. Throws when the graph cannot be asked.
