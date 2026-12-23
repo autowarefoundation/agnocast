@@ -88,6 +88,9 @@ private:
   // The R2A parts of a group, made once the topic has Agnocast subscribers of the application of
   // the group's QoS, without waiting for a ROS 2 publisher. The ROS 2 reader takes the group's QoS,
   // and the sender, the bridge's Agnocast publisher, reaches only the group's subscribers.
+  // The sender keeps the group's depth of messages of all the ROS 2 publishers together, not of
+  // each as in ROS 2: a transient-local subscriber that comes later gets the latest of them all,
+  // including those of a publisher that is gone.
   struct R2APart
   {
     std::string message_type;
