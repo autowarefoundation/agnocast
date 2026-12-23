@@ -739,9 +739,9 @@ void agnocast_remove_exited_process_info_of_dead_pid_ns(void)
 
 static void wake_exit_worker(void)
 {
-  // The worker clears the flag under this lock, so either the flag stays set or the sweep that
-  // follows the clear sees this exit.
   raw_spin_lock(&pid_queue_lock);
+  // Pairs with smp_load_acquire() in the exit worker. The worker clears the flag under this lock,
+  // so either the flag stays set or the sweep that follows the clear sees this exit.
   smp_store_release(&has_new_pid, 1);
   raw_spin_unlock(&pid_queue_lock);
   swake_up_one(&worker_wait);
