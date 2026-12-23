@@ -21,12 +21,11 @@
   <buildtool_depend>ament_cmake</buildtool_depend>
 
   <depend>ament_index_cpp</depend>
-  <depend>libgoogle-glog-dev</depend>
   <depend>liblttng-ust-dev</depend>
   <depend>message_filters</depend>
   <depend>rcl_yaml_param_parser</depend>
+  <depend>yaml_cpp_vendor</depend>
   <depend>rclcpp</depend>
-  <depend>rclcpp_components</depend>
   <depend>rcpputils</depend>
   <depend>rmw</depend>
   <depend>rosgraph_msgs</depend>

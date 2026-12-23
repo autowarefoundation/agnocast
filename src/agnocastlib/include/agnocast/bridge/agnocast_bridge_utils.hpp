@@ -43,6 +43,10 @@ struct BridgeGroup
   }
 };
 
+// The head of every bridge manager's node name (get_bridge_node_name()), with or without
+// AGNOCAST_BRIDGE_NODE_NAME_SUFFIX: the ROS 2 endpoints of the bridges are told apart by it.
+inline constexpr const char * BRIDGE_NODE_NAME_PREFIX = "agnocast_bridge_node_";
+
 BridgeMode get_bridge_mode();
 // The type name an endpoint registers with the kmod: empty when it does not fit the kmod's buffer.
 std::string type_name_for_kmod(const std::string & topic_name, const std::string & type_name);
@@ -85,6 +89,19 @@ std::pair<std::string, std::string> split_full_node_name(const std::string & fqn
 void register_service_bridge(
   const std::string & service_type, const std::string & service_name, BridgeDirection direction,
   const std::optional<std::pair<std::string, std::string>> & shadow_node_identity);
+
+// The registration of an Agnocast service or client with the bridge, as kept in the kernel module
+// for the type of its request topic: the service type, then for a service with a shadow node its
+// namespace and name, each after a space (no type or ROS name holds one). Empty when it does not
+// fit a type name. Set only where the registration is sent: by a Default role, with the bridge
+// mode On.
+std::string encode_service_registration(
+  const std::string & service_type,
+  const std::optional<std::pair<std::string, std::string>> & shadow_node_identity);
+// The reverse of encode_service_registration(); false if `text` is not one.
+bool decode_service_registration(
+  const std::string & text, std::string & service_type,
+  std::optional<std::pair<std::string, std::string>> & shadow_node_identity);
 
 /// @brief A builder class for creating bridge registration messages.
 ///

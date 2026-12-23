@@ -97,6 +97,7 @@ static inline void agnocast_eventfd_put(struct eventfd_ctx * ctx)
 // The KUnit build fakes other containers' PID namespaces, without references.
 #ifdef KUNIT_BUILD
 struct pid_namespace * agnocast_current_pid_ns(void);
+bool agnocast_pid_ns_init_exited(struct pid_namespace * ns);
 static inline struct pid_namespace * agnocast_get_pid_ns(struct pid_namespace * ns)
 {
   return ns;
@@ -116,6 +117,16 @@ static inline struct pid_namespace * agnocast_get_pid_ns(struct pid_namespace * 
 static inline void agnocast_put_pid_ns(struct pid_namespace * ns)
 {
   put_pid_ns(ns);
+}
+// Its init has started exiting, after which the kernel kills its other processes.
+static inline bool agnocast_pid_ns_init_exited(struct pid_namespace * ns)
+{
+  bool exited = true;
+  rcu_read_lock();
+  struct task_struct * init = pid_task(find_pid_ns(1, ns), PIDTYPE_PID);
+  if (init) exited = atomic_read(&init->signal->live) == 0;
+  rcu_read_unlock();
+  return exited;
 }
 #endif
 
@@ -347,8 +358,9 @@ struct agnocast_ns
   // then sees it once it has the lock, and looks the namespace up again.
   bool dead;
   // This namespace's process_info entries that have not exited yet, the unlink daemon's included.
-  // An exited entry stays in proc_info_htable until the unlink daemon drains it, but does not keep
-  // the namespace: only a live unlink daemon can drain it, and that daemon is counted here.
+  // An exited entry stays in proc_info_htable until the unlink daemon drains it or its PID
+  // namespace's init exits, but does not keep the namespace: the daemon is counted here, and the
+  // exit worker recreates the state to remove it.
   uint32_t alive_proc_num;
   // This namespace's entries in discovery_agent_htable.
   uint32_t agent_num;
@@ -494,3 +506,4 @@ extern int has_new_pid;
 extern struct tracepoint * tp_sched_process_exit;
 
 void agnocast_process_exit(void * data, struct task_struct * task);
+void agnocast_remove_exited_process_info_of_dead_pid_ns(void);
