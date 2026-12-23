@@ -3,16 +3,34 @@
 
 #include "std_msgs/msg/string.hpp"
 
+#include <dlfcn.h>
 #include <gtest/gtest.h>
 #include <rcutils/logging.h>
+#include <rmw/rmw.h>
 
 #include <cstdarg>
 #include <cstdio>
 #include <memory>
+#include <new>
 #include <string>
 
 // Defined in test_mocked_agnocast.cpp (same compilation unit / test target).
 extern int publish_core_mock_called_count;
+
+static bool g_rmw_deserialize_throws = false;
+
+// Takes the place of the RMW's in this test binary, and passes the call on unless told to throw.
+extern "C" rmw_ret_t rmw_deserialize(
+  const rmw_serialized_message_t * serialized_message,
+  const rosidl_message_type_support_t * type_support, void * ros_message)
+{
+  if (g_rmw_deserialize_throws) {
+    throw std::bad_alloc();
+  }
+  static const auto original =
+    reinterpret_cast<decltype(&rmw_deserialize)>(dlsym(RTLD_NEXT, "rmw_deserialize"));
+  return original(serialized_message, type_support, ros_message);
+}
 
 namespace
 {
@@ -134,4 +152,25 @@ TEST_F(GenericPublisherUnitTest, publish_zero_size_skips_publish_core)
 
   EXPECT_EQ(publish_core_mock_called_count, 0);
   EXPECT_NE(g_captured_log.find("size of zero"), std::string::npos);
+}
+
+// ---------------------------------------------------------------------------
+// Test 5: exception while deserializing → the loan is cancelled and the exception
+// reaches the caller; the next message is published
+// ---------------------------------------------------------------------------
+TEST_F(GenericPublisherUnitTest, publish_cancels_the_loan_when_deserializing_throws)
+{
+  publish_core_mock_called_count = 0;
+  const auto msg = make_valid_serialized_message();
+
+  g_rmw_deserialize_throws = true;
+  EXPECT_THROW(pub_->publish(msg), std::bad_alloc);
+  g_rmw_deserialize_throws = false;
+
+  EXPECT_EQ(publish_core_mock_called_count, 0);
+  EXPECT_EQ(agnocast::agnocast_get_borrowed_publisher_num(), 0u);
+
+  pub_->publish(msg);
+
+  EXPECT_EQ(publish_core_mock_called_count, 1);
 }

@@ -11,6 +11,7 @@
 #include <algorithm>
 #include <array>
 #include <cctype>
+#include <chrono>
 #include <cstdarg>
 #include <cstdio>
 #include <cstdlib>
@@ -19,6 +20,7 @@
 #include <set>
 #include <stdexcept>
 #include <string>
+#include <utility>
 
 namespace agnocast
 {
@@ -272,6 +274,39 @@ std::set<std::string> collect_external_ros2_client_service_names(rclcpp::Node * 
 }
 #endif
 
+// The node name that rmw_dds_common gives an endpoint whose node is not known.
+constexpr const char * UNKNOWN_NODE_NAME = "_NODE_NAME_UNKNOWN_";
+
+std::string ros2_service_request_topic(const std::string & service_name)
+{
+  return "rq" + service_name + "Request";
+}
+
+bool has_ros2_service_endpoint(
+  const rclcpp::Node & self, const std::string & service_name, const bool client,
+  const bool skip_bridges)
+{
+  // Asked by the service's request topic. Asking node by node instead would miss the endpoints of a
+  // node that shares its name with another one, and rclcpp has a query by service only
+  // since 30.1.3.
+  const std::string request_topic = ros2_service_request_topic(service_name);
+  const auto infos = client ? self.get_publishers_info_by_topic(request_topic, true)
+                            : self.get_subscriptions_info_by_topic(request_topic, true);
+  const std::string self_name = self.get_name();
+  const std::string self_ns = self.get_namespace();
+  return std::any_of(infos.begin(), infos.end(), [&](const rclcpp::TopicEndpointInfo & info) {
+    // An endpoint can be discovered a little before the node that holds it. Until its node is
+    // known, it cannot be told from the bridges' own, so it is not counted yet.
+    if (info.node_name() == UNKNOWN_NODE_NAME) {
+      return false;
+    }
+    if (info.node_name() == self_name && info.node_namespace() == self_ns) {
+      return false;
+    }
+    return !skip_bridges || info.node_name().rfind(BRIDGE_NODE_NAME_PREFIX, 0) != 0;
+  });
+}
+
 rclcpp::QoS get_service_qos(const std::string & service_name)
 {
   const std::string request_topic_name = create_service_request_topic_name(service_name);
@@ -484,6 +519,44 @@ void register_service_bridge(
   }
   send_service_bridge_registration_by_type_name(
     service_type, service_name, direction, shadow_node_identity);
+}
+
+BridgeRelay drop_on_exception(
+  BridgeRelay relay, const rclcpp::Logger & logger, const std::string & bridge_name)
+{
+  constexpr auto WARN_INTERVAL = std::chrono::seconds(1);
+  struct DropWarnState
+  {
+    std::chrono::steady_clock::time_point last_warn{};
+    size_t dropped = 0;
+  };
+
+  const auto state = std::make_shared<DropWarnState>();
+  return [relay = std::move(relay), logger, bridge_name, WARN_INTERVAL,
+          state](const rclcpp::SerializedMessage & msg) {
+    std::string error;
+    try {
+      relay(msg);
+      return;
+    } catch (const std::exception & e) {
+      error = e.what();
+    } catch (...) {
+      error = "unknown exception";
+    }
+
+    state->dropped++;
+    const auto now = std::chrono::steady_clock::now();
+    if (
+      state->last_warn != std::chrono::steady_clock::time_point{} &&
+      now - state->last_warn < WARN_INTERVAL) {
+      return;
+    }
+    RCLCPP_WARN(
+      logger, "%s dropped %zu messages it failed to pass on: %s", bridge_name.c_str(),
+      state->dropped, error.c_str());
+    state->last_warn = now;
+    state->dropped = 0;
+  };
 }
 
 }  // namespace agnocast

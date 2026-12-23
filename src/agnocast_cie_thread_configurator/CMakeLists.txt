@@ -40,7 +40,6 @@ add_executable(
   thread_configurator_node
   src/main.cpp
   src/thread_configurator_node.cpp
-  src/prerun_node.cpp
 )
 target_link_libraries(thread_configurator_node
   ${rclcpp_TARGETS}

@@ -9,6 +9,7 @@
 #include <rclcpp/version.h>
 
 #include <cstring>
+#include <functional>
 #include <map>
 #include <memory>
 #include <optional>
@@ -81,6 +82,14 @@ int get_agnocast_subscriber_count(const std::string & topic_name);
 #if RCLCPP_VERSION_MAJOR < 28
 std::set<std::string> collect_external_ros2_client_service_names(rclcpp::Node * node);
 #endif
+// The DDS topic that carries the requests of the ROS 2 service `service_name`, under the name the
+// DDS-based RMWs give it: its clients publish it and its services subscribe to it.
+std::string ros2_service_request_topic(const std::string & service_name);
+// Whether a ROS 2 node other than `self` holds an endpoint of `service_name`: a client with
+// `client`, else a service. With `skip_bridges`, the nodes of every bridge manager (named with
+// BRIDGE_NODE_NAME_PREFIX) are left out as well. Throws when the graph cannot be asked.
+bool has_ros2_service_endpoint(
+  const rclcpp::Node & self, const std::string & service_name, bool client, bool skip_bridges);
 rclcpp::QoS get_service_qos(const std::string & service_name);
 bool is_agnocast_service_alive(const std::string & service_name, std::string & reason);
 std::pair<std::string, std::string> split_full_node_name(const std::string & fqn);
@@ -172,5 +181,15 @@ std::shared_ptr<rclcpp::GenericSubscription> create_generic_subscription_cached(
   topics->add_subscription(subscription, options.callback_group);
   return subscription;
 }
+
+using BridgeRelay = std::function<void(const rclcpp::SerializedMessage &)>;
+
+// Wraps the relay of a topic bridge so that a message it throws on, as rclcpp's publish() does on a
+// middleware error, is dropped. The executor's child threads catch nothing, so the exception would
+// end the bridge manager, and every bridge with it. One warning a second at most tells how many
+// were dropped. `bridge_name` names the bridge in it. The state is not locked: the wrapped relay
+// must be called from a mutually exclusive callback group.
+BridgeRelay drop_on_exception(
+  BridgeRelay relay, const rclcpp::Logger & logger, const std::string & bridge_name);
 
 }  // namespace agnocast
