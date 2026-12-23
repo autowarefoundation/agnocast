@@ -1245,6 +1245,8 @@ static int is_entry_deliverable(
   // A bridge subscriber does not take the messages of a publisher removed by its owner but kept for
   // a subscriber's reference: the bridge no longer lists it, so they would reach ROS 2 from a
   // publisher that is not there. An exited one's are left out below for everyone.
+  // An Agnocast subscriber may still take them, so the last messages of such a publisher may reach
+  // Agnocast subscribers and not ROS 2.
   if (sub_info->is_bridge && pub_info->removed) return 0;
 
   const struct process_info * proc_info = agnocast_find_process_info(ns, pub_info->pid);
