@@ -44,12 +44,17 @@ protected:
     spin_thread_ = std::thread([this]() { executor_->spin(); });
   }
 
-  void TearDown() override
+  void stop_executor()
   {
     executor_->cancel();
     if (spin_thread_.joinable()) {
       spin_thread_.join();
     }
+  }
+
+  void TearDown() override
+  {
+    stop_executor();
     callback_groups_.clear();
     if (rclcpp::ok()) {
       rclcpp::shutdown();
@@ -122,6 +127,9 @@ TEST_F(ClientTest, WaitForServiceReturnsOnShutdown)
   // Give wait_for_service() a moment to start blocking.
   std::this_thread::sleep_for(100ms);
 
+  // If shutdown() races with the executor picking up the client's callback group, rclcpp throws in
+  // the spin thread.
+  stop_executor();
   rclcpp::shutdown();
 
   ASSERT_EQ(future.wait_for(1s), std::future_status::ready)
