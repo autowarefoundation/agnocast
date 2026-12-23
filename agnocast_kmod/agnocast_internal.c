@@ -888,7 +888,8 @@ void agnocast_process_exit_cleanup(const pid_t pid)
   if (proc_info->role == PROCESS_ROLE_UNLINK_DAEMON) {
     agnocast_remove_process_info(ns, proc_info);
   } else {
-    // This proc_info will be removed from proc_info_htable later by the unlink daemon.
+    // Removed later by the unlink daemon, or by the exit worker once its PID namespace's init
+    // exits.
     mark_process_exited(ns, proc_info);
   }
 

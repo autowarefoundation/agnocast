@@ -349,8 +349,9 @@ struct agnocast_ns
   // then sees it once it has the lock, and looks the namespace up again.
   bool dead;
   // This namespace's process_info entries that have not exited yet, the unlink daemon's included.
-  // An exited entry stays in proc_info_htable until the unlink daemon drains it, but does not keep
-  // the namespace: only a live unlink daemon can drain it, and that daemon is counted here.
+  // An exited entry stays in proc_info_htable until the unlink daemon drains it or its PID
+  // namespace's init exits, but does not keep the namespace: the daemon is counted here, and the
+  // exit worker recreates the state to remove it.
   uint32_t alive_proc_num;
   // This namespace's entries in discovery_agent_htable.
   uint32_t agent_num;
