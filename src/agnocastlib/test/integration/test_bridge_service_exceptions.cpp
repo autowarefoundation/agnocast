@@ -101,10 +101,11 @@ protected:
     rclcpp::shutdown();
   }
 
-  rclcpp::CallbackGroup::SharedPtr create_group(const std::shared_ptr<rclcpp::Node> & node)
+  rclcpp::CallbackGroup::SharedPtr create_group(
+    const std::shared_ptr<rclcpp::Node> & node,
+    rclcpp::CallbackGroupType type = rclcpp::CallbackGroupType::Reentrant)
   {
-    callback_groups_.push_back(
-      node->create_callback_group(rclcpp::CallbackGroupType::Reentrant, false));
+    callback_groups_.push_back(node->create_callback_group(type, false));
     return callback_groups_.back();
   }
 
@@ -169,9 +170,11 @@ TEST_F(BridgeServiceExceptionsTest, A2RKeepsRunningWhenCopyingTheResponseThrows)
     ROS2_SERVICE_QOS, create_group(app_node_));
   const auto ros2_client = agnocast::BridgeLoader::create_a2r_service_ros2_client(
     bridge_node_, SERVICE_NAME, SERVICE_TYPE, rclcpp::ServicesQoS(), create_group(bridge_node_));
+  // Mutually exclusive, as in the bridge manager: the server's callback and its timer share a queue
+  // without a lock.
   const auto bridge = agnocast::BridgeLoader::create_a2r_service_agnocast_server(
     bridge_node_, SERVICE_NAME, SERVICE_TYPE, rclcpp::ServicesQoS(), ros2_client,
-    create_group(bridge_node_));
+    create_group(bridge_node_, rclcpp::CallbackGroupType::MutuallyExclusive));
   auto client = agnocast::create_client<SetBool>(
     app_node_.get(), SERVICE_NAME, rclcpp::ServicesQoS(), create_group(app_node_));
   spin();
