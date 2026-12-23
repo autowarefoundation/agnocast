@@ -9,6 +9,7 @@
 #include <rclcpp/version.h>
 
 #include <cstring>
+#include <functional>
 #include <map>
 #include <memory>
 #include <optional>
@@ -180,5 +181,15 @@ std::shared_ptr<rclcpp::GenericSubscription> create_generic_subscription_cached(
   topics->add_subscription(subscription, options.callback_group);
   return subscription;
 }
+
+using BridgeRelay = std::function<void(const rclcpp::SerializedMessage &)>;
+
+// Wraps the relay of a topic bridge so that a message it throws on, as rclcpp's publish() does on a
+// middleware error, is dropped. The executor's child threads catch nothing, so the exception would
+// end the bridge manager, and every bridge with it. One warning a second at most tells how many
+// were dropped. `bridge_name` names the bridge in it. The state is not locked: the wrapped relay
+// must be called from a mutually exclusive callback group.
+BridgeRelay drop_on_exception(
+  BridgeRelay relay, const rclcpp::Logger & logger, const std::string & bridge_name);
 
 }  // namespace agnocast
