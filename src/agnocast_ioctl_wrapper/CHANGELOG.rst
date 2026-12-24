@@ -2,6 +2,19 @@
 Changelog for package agnocast_ioctl_wrapper
 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 
+Forthcoming
+-----------
+* fix(agnocast_kmod): lower MAX_TOPIC_LOCAL_ID to 15936 so that a message entry fits in kmalloc-2k (`#1791 <https://github.com/tier4/agnocast/issues/1791>`_)
+* fix: install headers into per-package include directories (`#1731 <https://github.com/tier4/agnocast/issues/1731>`_)
+* fix(agnocast_kmod, agnocastlib)[needs minor version update]: keep each publisher's history in a transient-local bridge receiver and count its ROS 2 subscribers once its writer has matched them (`#1767 <https://github.com/tier4/agnocast/issues/1767>`_)
+* feat(agnocast_kmod, agnocastlib)[needs minor version update]: follow the other side's depth in the service bridges and bridge the parameter services up front (`#1752 <https://github.com/tier4/agnocast/issues/1752>`_)
+* feat(agnocast_kmod, agnocastlib)[needs minor version update]: follow the ROS 2 side's depth and keep each publisher's history in the bridge (`#1750 <https://github.com/tier4/agnocast/issues/1750>`_)
+* feat(agnocast_kmod, agnocastlib)[needs minor version update]: bridge each QoS group of a topic apart (`#1749 <https://github.com/tier4/agnocast/issues/1749>`_)
+* feat(agnocast_kmod, agnocastlib)[needs minor version update]: add an ioctl that lists a topic's endpoints (`#1742 <https://github.com/tier4/agnocast/issues/1742>`_)
+* refactor: replace ament_target_dependencies with target_link_libraries (`#1730 <https://github.com/tier4/agnocast/issues/1730>`_)
+* fix(agnocast_kmod): raise MAX_TOPIC_LOCAL_ID, MAX_TOPIC_NUM and MAX_NODE_NUM (`#1710 <https://github.com/tier4/agnocast/issues/1710>`_)
+* Implement agnocast_ioctl_abi.h for shared ioctl definitions (`#1654 <https://github.com/tier4/agnocast/issues/1654>`_)
+
 2.4.2 (2026-11-11)
 ------------------
 * fix(agnocast_kmod): raise MAX_TOPIC_NUM to 4096 (`#1693 <https://github.com/tier4/agnocast/issues/1693>`_)

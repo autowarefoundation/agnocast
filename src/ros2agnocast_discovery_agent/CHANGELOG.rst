@@ -2,6 +2,12 @@
 Changelog for package ros2agnocast_discovery_agent
 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 
+Forthcoming
+-----------
+* refactor(ros2agnocast_discovery_agent, ros2agnocast, agnocastlib)[needs major version update]: stop forcing bridges from the domain bridge config and generate plugins for the R2A services only (`#1753 <https://github.com/tier4/agnocast/issues/1753>`_)
+* style: adopt Ruff for Python linting and formatting (`#1729 <https://github.com/tier4/agnocast/issues/1729>`_)
+* fix(ros2agnocast_discovery_agent): call logger.warning (`#1717 <https://github.com/tier4/agnocast/issues/1717>`_)
+
 2.4.2 (2026-11-11)
 ------------------
 

@@ -2,6 +2,19 @@
 Changelog for package agnocast_e2e_test
 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 
+Forthcoming
+-----------
+* feat(agnocastlib): add a static bridge config to make topics wait for the other side and to set their ROS 2 QoS (`#1756 <https://github.com/tier4/agnocast/issues/1756>`_)
+* feat(agnocast_kmod, agnocastlib)[needs minor version update]: follow the other side's depth in the service bridges and bridge the parameter services up front (`#1752 <https://github.com/tier4/agnocast/issues/1752>`_)
+* feat(agnocastlib): add set_callback_group_name for stable callback group IDs (`#1759 <https://github.com/tier4/agnocast/issues/1759>`_)
+* feat(agnocast_kmod, agnocastlib)[needs minor version update]: bridge each QoS group of a topic apart (`#1749 <https://github.com/tier4/agnocast/issues/1749>`_)
+* refactor: replace ament_target_dependencies with target_link_libraries (`#1730 <https://github.com/tier4/agnocast/issues/1730>`_)
+* style: adopt Ruff for Python linting and formatting (`#1729 <https://github.com/tier4/agnocast/issues/1729>`_)
+* fix(agnocast_cie_thread_configurator): spin one executor per rclcpp context (`#1718 <https://github.com/tier4/agnocast/issues/1718>`_)
+* ci: speed-up kmod-integration-test by splitting the tests and applying ccache (`#1690 <https://github.com/tier4/agnocast/issues/1690>`_)
+* fix(cie): avoid data race on node_wrappers\_ in the callback group monitor (`#1713 <https://github.com/tier4/agnocast/issues/1713>`_)
+* feat(e2e_tests): enhance 2to2 test script with parallel execution and cleanup handling (`#1695 <https://github.com/tier4/agnocast/issues/1695>`_)
+
 2.4.2 (2026-11-11)
 ------------------
 * fix(cie): retry child cancellation until executor thread exits (`#1684 <https://github.com/tier4/agnocast/issues/1684>`_)

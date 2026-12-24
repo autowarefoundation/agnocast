@@ -2,6 +2,11 @@
 Changelog for package agnocast_sample_application
 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 
+Forthcoming
+-----------
+* fix(agnocast_sample_application): create the client before spinning the executor (`#1773 <https://github.com/tier4/agnocast/issues/1773>`_)
+* refactor: replace ament_target_dependencies with target_link_libraries (`#1730 <https://github.com/tier4/agnocast/issues/1730>`_)
+
 2.4.2 (2026-11-11)
 ------------------
 

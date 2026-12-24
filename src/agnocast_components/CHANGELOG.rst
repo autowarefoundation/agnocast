@@ -2,6 +2,13 @@
 Changelog for package agnocast_components
 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 
+Forthcoming
+-----------
+* fix(agnocastlib): report each callback group whose child thread the CIE cannot make (`#1760 <https://github.com/tier4/agnocast/issues/1760>`_)
+* fix(agnocastlib, agnocast_components): keep the component container and the agnocast-only CIE running when a child thread cannot be made (`#1757 <https://github.com/tier4/agnocast/issues/1757>`_)
+* refactor: replace ament_target_dependencies with target_link_libraries (`#1730 <https://github.com/tier4/agnocast/issues/1730>`_)
+* fix(cie): avoid data race on node_wrappers\_ in the callback group monitor (`#1713 <https://github.com/tier4/agnocast/issues/1713>`_)
+
 2.4.2 (2026-11-11)
 ------------------
 * fix(agnocast_components): fire Agnocast timers in timer-only callback groups (`#1672 <https://github.com/tier4/agnocast/issues/1672>`_)

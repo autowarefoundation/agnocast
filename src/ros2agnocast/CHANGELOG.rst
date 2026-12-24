@@ -2,6 +2,18 @@
 Changelog for package ros2agnocast
 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 
+Forthcoming
+-----------
+* fix(agnocastlib, ros2agnocast): keep the bridge manager running when a service bridge callback throws (`#1787 <https://github.com/tier4/agnocast/issues/1787>`_)
+* refactor(ros2agnocast_discovery_agent, ros2agnocast, agnocastlib)[needs major version update]: stop forcing bridges from the domain bridge config and generate plugins for the R2A services only (`#1753 <https://github.com/tier4/agnocast/issues/1753>`_)
+* fix(ros2agnocast, agnocastlib): hide the bridges' ROS 2 endpoints in topic info_agnocast, and warn less about the requests an A2R service bridge drops (`#1770 <https://github.com/tier4/agnocast/issues/1770>`_)
+* feat(agnocast_kmod, agnocastlib)[needs minor version update]: follow the other side's depth in the service bridges and bridge the parameter services up front (`#1752 <https://github.com/tier4/agnocast/issues/1752>`_)
+* feat(agnocastlib): bridge the services up front (`#1751 <https://github.com/tier4/agnocast/issues/1751>`_)
+* refactor(agnocastlib, ros2agnocast)[needs major version update]: look up the typesupport library once for the bridge's ROS 2 endpoints and bridge the topics without plugins (`#1754 <https://github.com/tier4/agnocast/issues/1754>`_)
+* refactor: replace ament_target_dependencies with target_link_libraries (`#1730 <https://github.com/tier4/agnocast/issues/1730>`_)
+* style: adopt Ruff for Python linting and formatting (`#1729 <https://github.com/tier4/agnocast/issues/1729>`_)
+* fix(ros2agnocast): check only the current ROS domain's bridge daemon (`#1676 <https://github.com/tier4/agnocast/issues/1676>`_)
+
 2.4.2 (2026-11-11)
 ------------------
 
