@@ -1,3 +1,9 @@
+agnocast-heaphook-v3.0.0 (3.0.0-1) resolute; urgency=medium
+
+  * build(agnocast): prepare Debian packages for Ubuntu 26.04 (#1745 <https://github.com/tier4/agnocast/issues/1745>)
+
+ -- Koichi Imai <kotty.0704@gmail.com>  Thu, 24 Dec 2026 11:55:34 +0900
+
 agnocast-heaphook-v2.4.2 (2.4.2-1) noble; urgency=medium
 
  -- Koichi Imai <kotty.0704@gmail.com>  Wed, 11 Nov 2026 18:36:25 +0900

@@ -25,7 +25,7 @@ override_dh_auto_install:
 		*) echo "Unsupported Ubuntu release: $$suite" >&2; exit 1 ;; \
 	esac; \
 	install -D -m 0755 target/release/libagnocast_heaphook.so \
-		debian/agnocast-heaphook-v2.4.2/opt/ros/$$ROS_DISTRO/lib/libagnocast_heaphook.so
+		debian/agnocast-heaphook-v3.0.0/opt/ros/$$ROS_DISTRO/lib/libagnocast_heaphook.so
 
 override_dh_auto_test:
 	# Skipping tests during package build
