@@ -2,8 +2,8 @@
 Changelog for package ros2agnocast
 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 
-Forthcoming
------------
+3.0.0 (2026-12-24)
+------------------
 * fix(agnocastlib, ros2agnocast): keep the bridge manager running when a service bridge callback throws (`#1787 <https://github.com/tier4/agnocast/issues/1787>`_)
 * refactor(ros2agnocast_discovery_agent, ros2agnocast, agnocastlib)[needs major version update]: stop forcing bridges from the domain bridge config and generate plugins for the R2A services only (`#1753 <https://github.com/tier4/agnocast/issues/1753>`_)
 * fix(ros2agnocast, agnocastlib): hide the bridges' ROS 2 endpoints in topic info_agnocast, and warn less about the requests an A2R service bridge drops (`#1770 <https://github.com/tier4/agnocast/issues/1770>`_)

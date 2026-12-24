@@ -2,8 +2,8 @@
 Changelog for package agnocast_e2e_test
 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 
-Forthcoming
------------
+3.0.0 (2026-12-24)
+------------------
 * feat(agnocastlib): add a static bridge config to make topics wait for the other side and to set their ROS 2 QoS (`#1756 <https://github.com/tier4/agnocast/issues/1756>`_)
 * feat(agnocast_kmod, agnocastlib)[needs minor version update]: follow the other side's depth in the service bridges and bridge the parameter services up front (`#1752 <https://github.com/tier4/agnocast/issues/1752>`_)
 * feat(agnocastlib): add set_callback_group_name for stable callback group IDs (`#1759 <https://github.com/tier4/agnocast/issues/1759>`_)

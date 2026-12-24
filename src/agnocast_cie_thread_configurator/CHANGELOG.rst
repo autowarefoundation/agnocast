@@ -2,8 +2,8 @@
 Changelog for package agnocast_cie_thread_configurator
 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 
-Forthcoming
------------
+3.0.0 (2026-12-24)
+------------------
 * fix(agnocast_cie_thread_configurator): make prerun:=true work without domains in the launch file (`#1792 <https://github.com/tier4/agnocast/issues/1792>`_)
 * refactor(agnocast_cie_thread_configurator)[needs major version update]: remove deprecated CLI arguments (`#1782 <https://github.com/tier4/agnocast/issues/1782>`_)
 * fix: install headers into per-package include directories (`#1731 <https://github.com/tier4/agnocast/issues/1731>`_)

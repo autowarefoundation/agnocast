@@ -2,8 +2,8 @@
 Changelog for package agnocast_ioctl_wrapper
 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 
-Forthcoming
------------
+3.0.0 (2026-12-24)
+------------------
 * fix(agnocast_kmod): lower MAX_TOPIC_LOCAL_ID to 15936 so that a message entry fits in kmalloc-2k (`#1791 <https://github.com/tier4/agnocast/issues/1791>`_)
 * fix: install headers into per-package include directories (`#1731 <https://github.com/tier4/agnocast/issues/1731>`_)
 * fix(agnocast_kmod, agnocastlib)[needs minor version update]: keep each publisher's history in a transient-local bridge receiver and count its ROS 2 subscribers once its writer has matched them (`#1767 <https://github.com/tier4/agnocast/issues/1767>`_)

@@ -2,8 +2,8 @@
 Changelog for package agnocastlib
 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 
-Forthcoming
------------
+3.0.0 (2026-12-24)
+------------------
 * fix(agnocastlib, ros2agnocast): keep the bridge manager running when a service bridge callback throws (`#1787 <https://github.com/tier4/agnocast/issues/1787>`_)
 * docs(agnocastlib): note that a new ROS 2 subscriber may miss the first second of messages (`#1790 <https://github.com/tier4/agnocast/issues/1790>`_)
 * fix(agnocastlib): keep the bridge manager running when passing on a message throws (`#1786 <https://github.com/tier4/agnocast/issues/1786>`_)

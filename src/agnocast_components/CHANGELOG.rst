@@ -2,8 +2,8 @@
 Changelog for package agnocast_components
 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 
-Forthcoming
------------
+3.0.0 (2026-12-24)
+------------------
 * fix(agnocastlib): report each callback group whose child thread the CIE cannot make (`#1760 <https://github.com/tier4/agnocast/issues/1760>`_)
 * fix(agnocastlib, agnocast_components): keep the component container and the agnocast-only CIE running when a child thread cannot be made (`#1757 <https://github.com/tier4/agnocast/issues/1757>`_)
 * refactor: replace ament_target_dependencies with target_link_libraries (`#1730 <https://github.com/tier4/agnocast/issues/1730>`_)
