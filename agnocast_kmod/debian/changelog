@@ -1,3 +1,24 @@
+agnocast-kmod-v3.0.0 (3.0.0-1) resolute; urgency=medium
+
+  * fix(agnocast_kmod): lower MAX_TOPIC_LOCAL_ID to 15936 so that a message entry fits in kmalloc-2k (#1791 <https://github.com/tier4/agnocast/issues/1791>)
+  * docs(agnocastlib, agnocast_kmod): note the known limits of the bridge in comments (#1785 <https://github.com/tier4/agnocast/issues/1785>)
+  * fix(agnocast_kmod): remove a PID namespace's exited entries once its init exits (#1774 <https://github.com/tier4/agnocast/issues/1774>)
+  * fix(agnocast_kmod, agnocastlib)[needs minor version update]: keep each publisher's history in a transient-local bridge receiver and count its ROS 2 subscribers once its writer has matched them (#1767 <https://github.com/tier4/agnocast/issues/1767>)
+  * fix(agnocast_kmod): give the unlink daemon only its own PID namespace's exited pids (#1768 <https://github.com/tier4/agnocast/issues/1768>)
+  * feat(agnocast_kmod, agnocastlib)[needs minor version update]: follow the other side's depth in the service bridges and bridge the parameter services up front (#1752 <https://github.com/tier4/agnocast/issues/1752>)
+  * fix(agnocast_kmod): leave removed and exited publishers out of the publisher count and info (#1761 <https://github.com/tier4/agnocast/issues/1761>)
+  * feat(agnocast_kmod, agnocastlib)[needs minor version update]: follow the ROS 2 side's depth and keep each publisher's history in the bridge (#1750 <https://github.com/tier4/agnocast/issues/1750>)
+  * feat(agnocast_kmod, agnocastlib)[needs minor version update]: bridge each QoS group of a topic apart (#1749 <https://github.com/tier4/agnocast/issues/1749>)
+  * perf(agnocast_kmod): collect receive window in a single reverse walk (#1726 <https://github.com/tier4/agnocast/issues/1726>)
+  * feat(agnocast_kmod, agnocastlib)[needs minor version update]: add an ioctl that lists a topic's endpoints (#1742 <https://github.com/tier4/agnocast/issues/1742>)
+  * fix(agnocast_kmod): give each IPC namespace its own lock (#1706 <https://github.com/tier4/agnocast/issues/1706>)
+  * refactor(agnocast_kmod): keep topic, bridge and domain-rule tables per IPC namespace (#1705 <https://github.com/tier4/agnocast/issues/1705>)
+  * fix(agnocast_kmod): raise MAX_TOPIC_LOCAL_ID, MAX_TOPIC_NUM and MAX_NODE_NUM (#1710 <https://github.com/tier4/agnocast/issues/1710>)
+  * Implement agnocast_ioctl_abi.h for shared ioctl definitions (#1654 <https://github.com/tier4/agnocast/issues/1654>)
+  * fix(agnocast_kmod): size the topic list scratch to the actual topic count (#1711 <https://github.com/tier4/agnocast/issues/1711>)
+
+ -- Koichi Imai <kotty.0704@gmail.com>  Thu, 24 Dec 2026 11:55:34 +0900
+
 agnocast-kmod-v2.4.2 (2.4.2-1) noble; urgency=medium
 
   * fix(agnocast_kmod): raise MAX_TOPIC_NUM to 4096 (#1693 <https://github.com/tier4/agnocast/issues/1693>)

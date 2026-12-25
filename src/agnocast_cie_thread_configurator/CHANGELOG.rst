@@ -2,6 +2,14 @@
 Changelog for package agnocast_cie_thread_configurator
 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 
+3.0.0 (2026-12-24)
+------------------
+* fix(agnocast_cie_thread_configurator): make prerun:=true work without domains in the launch file (`#1792 <https://github.com/tier4/agnocast/issues/1792>`_)
+* refactor(agnocast_cie_thread_configurator)[needs major version update]: remove deprecated CLI arguments (`#1782 <https://github.com/tier4/agnocast/issues/1782>`_)
+* fix: install headers into per-package include directories (`#1731 <https://github.com/tier4/agnocast/issues/1731>`_)
+* refactor: replace ament_target_dependencies with target_link_libraries (`#1730 <https://github.com/tier4/agnocast/issues/1730>`_)
+* fix(agnocast_cie_thread_configurator): spin one executor per rclcpp context (`#1718 <https://github.com/tier4/agnocast/issues/1718>`_)
+
 2.4.2 (2026-11-11)
 ------------------
 * fix(agnocast_cie_thread_configurator): restrict who can run the setcap'd node and drop capabilities in --prerun (`#1664 <https://github.com/tier4/agnocast/issues/1664>`_)
