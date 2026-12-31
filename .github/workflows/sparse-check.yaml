@@ -18,7 +18,7 @@ jobs:
         id: check_changes
         run: |
           set -e
-          if git diff --name-only ${{ github.event.pull_request.base.sha }} ${{ github.event.pull_request.head.sha }} | grep '^agnocast_kmod/'; then
+          if git diff --name-only ${{ github.event.pull_request.base.sha }} ${{ github.event.pull_request.head.sha }} | grep -E '^(agnocast_kmod/|src/agnocast_ioctl_wrapper/include/)'; then
             echo "kmod_changed=true" >> $GITHUB_OUTPUT
           else
             echo "kmod_changed=false" >> $GITHUB_OUTPUT
@@ -27,6 +27,8 @@ jobs:
       - name: Install sparse
         if: steps.check_changes.outputs.kmod_changed == 'true'
         run: |
+          # Nothing here installs from Chrome's repo, and its broken index makes apt-get update exit 100.
+          grep -rl 'dl\.google\.com' /etc/apt/sources.list.d/ 2>/dev/null | sudo xargs -r rm -f || true
           sudo apt-get update
           sudo apt-get install -y sparse
 

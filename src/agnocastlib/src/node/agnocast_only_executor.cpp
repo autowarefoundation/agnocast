@@ -142,11 +142,22 @@ void AgnocastOnlyExecutor::execute_agnocast_executable(AgnocastExecutable & agno
 
 void AgnocastOnlyExecutor::cancel()
 {
-  cancel_requested_.store(true);
-  spinning_.store(false);
+  // Write before the flag store. A spin() that returns on the flag then leaves the wakeup in the
+  // eventfd, and consume_shutdown_event() in the next spin() removes it. cancel() does not clear
+  // spinning_, so a cancel() that ends after its spin() returned cannot stop the next spin().
   uint64_t val = 1;
   if (write(shutdown_event_fd_, &val, sizeof(val)) == -1) {
     RCLCPP_WARN(logger, "Failed to write to shutdown eventfd: %s", strerror(errno));
+  }
+  cancel_requested_.store(true);
+}
+
+// NOLINTNEXTLINE(readability-make-member-function-const): read() changes the eventfd state
+void AgnocastOnlyExecutor::consume_shutdown_event()
+{
+  uint64_t val = 0;
+  if (read(shutdown_event_fd_, &val, sizeof(val)) == -1 && errno != EAGAIN) {
+    RCLCPP_WARN(logger, "Failed to read shutdown eventfd: %s", strerror(errno));
   }
 }
 
@@ -173,6 +184,7 @@ void AgnocastOnlyExecutor::add_callback_group(
     exit(EXIT_FAILURE);
   }
 
+#ifndef TRACETOOLS_DISABLED
   const auto group_type_enum = group_ptr->type();
   const char * group_type_str = (group_type_enum == rclcpp::CallbackGroupType::MutuallyExclusive)
                                   ? "mutually_exclusive"
@@ -182,6 +194,7 @@ void AgnocastOnlyExecutor::add_callback_group(
     agnocast_add_callback_group, static_cast<const void *>(this),
     static_cast<const void *>(node_ptr.get()), static_cast<const void *>(group_ptr.get()),
     group_type_str);
+#endif
 
   EpollUpdateDispatcher::get_instance().request_update(epoll_update_tracker_.id());
 }
@@ -277,6 +290,7 @@ void AgnocastOnlyExecutor::add_callback_groups_from_nodes_associated_to_executor
           !group_ptr->get_associated_with_executor_atomic().exchange(true)) {
           weak_groups_to_nodes_associated_with_executor_.insert({group_ptr, node});
 
+#ifndef TRACETOOLS_DISABLED
           const auto group_type_enum = group_ptr->type();
           const char * group_type_str =
             (group_type_enum == rclcpp::CallbackGroupType::MutuallyExclusive) ? "mutually_exclusive"
@@ -286,6 +300,7 @@ void AgnocastOnlyExecutor::add_callback_groups_from_nodes_associated_to_executor
             agnocast_add_callback_group, static_cast<const void *>(this),
             static_cast<const void *>(node.get()), static_cast<const void *>(group_ptr.get()),
             group_type_str);
+#endif
         }
       });
     }
@@ -314,6 +329,7 @@ void AgnocastOnlyExecutor::add_node(
         !group_ptr->get_associated_with_executor_atomic().exchange(true)) {
         weak_groups_to_nodes_associated_with_executor_.insert({group_ptr, node_ptr});
 
+#ifndef TRACETOOLS_DISABLED
         const auto group_type_enum = group_ptr->type();
         const char * group_type_str =
           (group_type_enum == rclcpp::CallbackGroupType::MutuallyExclusive) ? "mutually_exclusive"
@@ -323,6 +339,7 @@ void AgnocastOnlyExecutor::add_node(
           agnocast_add_callback_group, static_cast<const void *>(this),
           static_cast<const void *>(node_ptr.get()), static_cast<const void *>(group_ptr.get()),
           group_type_str);
+#endif
       }
     });
   weak_nodes_.push_back(node_ptr);

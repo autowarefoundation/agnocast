@@ -5,8 +5,8 @@ on:
     types: [opened, labeled, unlabeled, synchronize]
 
 jobs:
-  check-label:
-    runs-on: ubuntu-latest
+  check-run-build-test-label:
+    runs-on: ubuntu-24.04
     steps:
       - name: Check for run-build-test label
         uses: actions/github-script@v7

@@ -1,8 +1,10 @@
 #include "agnocast/bridge/agnocast_bridge_loader.hpp"
 
+#include "agnocast/agnocast.hpp"
 #include "agnocast/agnocast_client.hpp"
 #include "agnocast/agnocast_service.hpp"
 #include "agnocast/bridge/agnocast_bridge_node.hpp"
+#include "agnocast/bridge/agnocast_bridge_utils.hpp"
 #include "agnocast/vendor/rclcpp/generic_client.hpp"
 #include "agnocast/vendor/rclcpp/generic_service.hpp"
 #include "rclcpp/version.h"
@@ -12,8 +14,15 @@
 #include <dlfcn.h>
 
 #include <algorithm>
+#include <chrono>
 #include <cstdlib>
+#include <deque>
+#include <exception>
 #include <sstream>
+#include <string>
+#include <type_traits>
+#include <utility>
+#include <vector>
 
 namespace agnocast
 {
@@ -21,9 +30,32 @@ namespace agnocast
 namespace
 {
 
+/// @brief Wraps a callback of a service bridge so that an exception it throws is logged and goes no
+/// further. The executor's child threads catch nothing, so the exception would end the bridge
+/// manager, and every bridge with it. The caller of the service gets no response.
+template <typename Func>
+auto log_exceptions(const char * action, const std::string & service_name, Func && callback)
+{
+  return [action, service_name, callback = std::forward<Func>(callback)](const auto &... args)
+           -> std::enable_if_t<std::is_invocable_v<const std::decay_t<Func> &, decltype(args)...>> {
+    try {
+      callback(args...);
+    } catch (const std::exception & e) {
+      RCLCPP_ERROR(
+        logger, "Failed to %s in service bridge for '%s': %s; dropping it", action,
+        service_name.c_str(), e.what());
+    } catch (...) {
+      RCLCPP_ERROR(
+        logger, "Failed to %s in service bridge for '%s': unknown exception; dropping it", action,
+        service_name.c_str());
+    }
+  };
+}
+
 /// @brief Returns a function that copies a ROS 2 message into Agnocast shared memory via CDR
 /// serialization/deserialization. The function returns a bool indicating whether the copy was
-/// successful.
+/// successful. An exception counts as a failure too, so that the caller cancels the destination
+/// message: a type-erased loan dropped unpublished ends the process.
 ///
 /// The caller must ensure that the destination memory block is initialized with the introspection
 /// init function.
@@ -34,7 +66,7 @@ std::function<bool(const ipc_shared_ptr<void> &, const std::shared_ptr<void> &)>
   static const std::string ts_identifier = "rosidl_typesupport_cpp";
 
   std::shared_ptr<rcpputils::SharedLibrary> ts_lib =
-    rclcpp::get_typesupport_library(message_type, ts_identifier);
+    get_typesupport_library_cached(message_type, ts_identifier);
 
 #if RCLCPP_VERSION_MAJOR >= 28
   const rosidl_message_type_support_t * ts_handle =
@@ -49,15 +81,23 @@ std::function<bool(const ipc_shared_ptr<void> &, const std::shared_ptr<void> &)>
            const ipc_shared_ptr<void> & agno_msg, const std::shared_ptr<void> & ros_msg) {
     (void)ts_lib;
 
-    rclcpp::SerializedMessage serialized;
-    if (
-      rmw_serialize(ros_msg.get(), ts_handle, &serialized.get_rcl_serialized_message()) !=
-      RMW_RET_OK) {
+    try {
+      rclcpp::SerializedMessage serialized;
+      if (
+        rmw_serialize(ros_msg.get(), ts_handle, &serialized.get_rcl_serialized_message()) !=
+        RMW_RET_OK) {
+        return false;
+      }
+      if (
+        rmw_deserialize(&serialized.get_rcl_serialized_message(), ts_handle, agno_msg.get()) !=
+        RMW_RET_OK) {
+        return false;
+      }
+    } catch (const std::exception & e) {
+      RCLCPP_ERROR(logger, "Exception while copying a message: %s", e.what());
       return false;
-    }
-    if (
-      rmw_deserialize(&serialized.get_rcl_serialized_message(), ts_handle, agno_msg.get()) !=
-      RMW_RET_OK) {
+    } catch (...) {
+      RCLCPP_ERROR(logger, "Unknown exception while copying a message");
       return false;
     }
     return true;
@@ -66,7 +106,8 @@ std::function<bool(const ipc_shared_ptr<void> &, const std::shared_ptr<void> &)>
 
 }  // namespace
 
-BridgeLoader::BridgeLoader(const rclcpp::Logger & logger) : logger_(logger)
+BridgeLoader::BridgeLoader(const rclcpp::Logger & logger)
+: logger_(logger), library_paths_(generate_library_paths())
 {
 }
 
@@ -78,40 +119,6 @@ BridgeLoader::~BridgeLoader()
     }
   }
   loaded_libraries_.clear();
-}
-
-PubsubBridgeResult BridgeLoader::create_r2a_pubsub_bridge(
-  rclcpp::Node::SharedPtr node, const std::string & topic_name, const std::string & message_type,
-  const rclcpp::QoS & qos)
-{
-  void * symbol = get_bridge_factory_symbol(message_type, "create_r2a_pubsub_bridge", false);
-  if (symbol == nullptr) {
-    // Fall back to the generic bridge, which is independent of plugins.
-    RCLCPP_DEBUG(
-      logger_, "No plugin found for topic '%s' (type: %s). Using generic bridge.",
-      topic_name.c_str(), message_type.c_str());
-    return create_r2a_pubsub_bridge_generic(node, topic_name, message_type, qos);
-  }
-
-  auto factory = reinterpret_cast<R2APubsubBridgeFactory>(symbol);
-  return factory(std::move(node), topic_name, qos);
-}
-
-PubsubBridgeResult BridgeLoader::create_a2r_pubsub_bridge(
-  rclcpp::Node::SharedPtr node, const std::string & topic_name, const std::string & message_type,
-  const rclcpp::QoS & qos)
-{
-  void * symbol = get_bridge_factory_symbol(message_type, "create_a2r_pubsub_bridge", false);
-  if (symbol == nullptr) {
-    // Fall back to the generic bridge, which is independent of plugins.
-    RCLCPP_DEBUG(
-      logger_, "No plugin found for topic '%s' (type: %s). Using generic bridge.",
-      topic_name.c_str(), message_type.c_str());
-    return create_a2r_pubsub_bridge_generic(node, topic_name, message_type, qos);
-  }
-
-  auto factory = reinterpret_cast<A2RPubsubBridgeFactory>(symbol);
-  return factory(std::move(node), topic_name, qos);
 }
 
 ServiceBridgeEntity BridgeLoader::create_r2a_service_bridge(
@@ -128,23 +135,6 @@ ServiceBridgeEntity BridgeLoader::create_r2a_service_bridge(
   }
 
   auto factory = reinterpret_cast<R2AServiceBridgeFactory>(symbol);
-  return factory(std::move(node), service_name, qos);
-}
-
-ServiceBridgeEntity BridgeLoader::create_a2r_service_bridge(
-  rclcpp::Node::SharedPtr node, const std::string & service_name, const std::string & service_type,
-  const rclcpp::QoS & qos)
-{
-  void * symbol = get_bridge_factory_symbol(service_type, "create_a2r_service_bridge", true);
-  if (symbol == nullptr) {
-    // Fall back to the generic bridge, which is independent of plugins.
-    RCLCPP_DEBUG(
-      logger_, "No plugin found for service '%s' (type: %s). Using generic bridge.",
-      service_name.c_str(), service_type.c_str());
-    return create_a2r_service_bridge_generic(node, service_name, service_type, qos);
-  }
-
-  auto factory = reinterpret_cast<A2RServiceBridgeFactory>(symbol);
   return factory(std::move(node), service_name, qos);
 }
 
@@ -225,14 +215,13 @@ void * BridgeLoader::get_bridge_factory_symbol(
 {
   const char * type_label = is_service ? "service" : "message";
   std::string snake_type = convert_type_to_snake_case(type_name);
-  std::vector<std::string> lib_paths = generate_library_paths();
 
   std::string last_dlopen_error;
-  void * handle = load_library_from_paths(lib_paths, last_dlopen_error);
+  void * handle = load_library_from_paths(library_paths_, last_dlopen_error);
   if (handle == nullptr) {
-    if (!lib_paths.empty()) {
+    if (!library_paths_.empty()) {
       std::string tried_paths;
-      for (const auto & path : lib_paths) {
+      for (const auto & path : library_paths_) {
         tried_paths += "\n  - " + path;
       }
       RCLCPP_WARN(
@@ -258,178 +247,256 @@ void * BridgeLoader::get_bridge_factory_symbol(
   return symbol;
 }
 
-PubsubBridgeResult BridgeLoader::create_r2a_pubsub_bridge_generic(
-  const rclcpp::Node::SharedPtr & node, const std::string & topic_name,
-  const std::string & message_type, const rclcpp::QoS & qos)
+ServiceBridgeEntity BridgeLoader::create_r2a_service_bridge_in_groups(
+  const rclcpp::Node::SharedPtr & node, const std::string & service_name,
+  const std::string & service_type, const rclcpp::QoS & qos,
+  const rclcpp::CallbackGroup::SharedPtr & srv_cb_group,
+  const rclcpp::CallbackGroup::SharedPtr & client_cb_group)
 {
-  auto agno_pub = std::make_shared<agnocast::GenericPublisher>(
-    node.get(), topic_name, message_type,
-    rclcpp::QoS(agnocast::DEFAULT_QOS_DEPTH).transient_local(), agnocast::PublisherOptions{},
-    agnocast::PublisherRole::BridgeInternal);
-
-  // auto_add=false: the bridge manager adds this group to the executor explicitly, after the
-  // subscription is created, so it is never classified before its subscription exists. Do not drop
-  // the false here; with the default (true) the manager's explicit add_callback_group would abort.
-  auto cb_group = node->create_callback_group(rclcpp::CallbackGroupType::MutuallyExclusive, false);
-  rclcpp::SubscriptionOptions opts;
-  opts.ignore_local_publications = true;
-  opts.callback_group = cb_group;
-
-  // Compatibility note:
-  // - Humble expects the callback taking std::shared_ptr<SerializedMessage>.
-  // - Jazzy treats the callback as AnySubscriptionCallback, but if we receive the message as
-  //   std::shared_ptr<SerializedMessage>, rclcpp deep-copies the message.
-  // Keep the Humble/Jazzy split here for performance optimization.
-  auto sub = node->create_generic_subscription(
-    topic_name, message_type, qos,
-#if RCLCPP_VERSION_MAJOR >= 28
-    [agno_pub](const rclcpp::SerializedMessage & serialized_msg) {
-      agno_pub->publish(serialized_msg);
-    },
-#else
-    [agno_pub](const std::shared_ptr<rclcpp::SerializedMessage> & serialized_msg) {
-      agno_pub->publish(*serialized_msg);
-    },
-#endif
-    opts);
-
-  PubsubBridgeResult result;
-  result.entity_handle = sub;
-  result.callback_group = cb_group;
-  return result;
-}
-
-PubsubBridgeResult BridgeLoader::create_a2r_pubsub_bridge_generic(
-  const rclcpp::Node::SharedPtr & node, const std::string & topic_name,
-  const std::string & message_type, const rclcpp::QoS & qos)
-{
-  auto ros_pub = node->create_generic_publisher(
-    topic_name, message_type,
-    rclcpp::QoS(agnocast::DEFAULT_QOS_DEPTH).reliable().transient_local());
-
-  // auto_add=false: the bridge manager adds this group to the executor explicitly, after the
-  // subscription is created, so it is never classified before its subscription exists. Do not drop
-  // the false here; with the default (true) the manager's explicit add_callback_group would abort.
-  auto cb_group = node->create_callback_group(rclcpp::CallbackGroupType::MutuallyExclusive, false);
-  agnocast::SubscriptionOptions sub_opts;
-  sub_opts.ignore_local_publications = true;
-  sub_opts.callback_group = cb_group;
-
-  auto agno_sub = std::make_shared<agnocast::GenericSubscription>(
-    node.get(), topic_name, message_type, qos,
-    [ros_pub](const rclcpp::SerializedMessage & serialized_msg) {
-      ros_pub->publish(serialized_msg);
-    },
-    sub_opts, agnocast::SubscriptionRole::BridgeInternal);
-
-  return {agno_sub, cb_group};
+  return create_r2a_service_bridge_generic(
+    node, service_name, service_type, qos, srv_cb_group, client_cb_group);
 }
 
 ServiceBridgeEntity BridgeLoader::create_r2a_service_bridge_generic(
   const rclcpp::Node::SharedPtr & node, const std::string & service_name,
-  const std::string & service_type, const rclcpp::QoS & qos)
+  const std::string & service_type, const rclcpp::QoS & qos,
+  rclcpp::CallbackGroup::SharedPtr srv_cb_group, rclcpp::CallbackGroup::SharedPtr client_cb_group)
 {
   const std::string request_type = service_type + "_Request";
 
-  // auto_add=false: ServiceBridgeItem::start_r2a_bridge adds these groups to the executor
-  // explicitly, after the entities are created. Do not drop the false here; with the default (true)
-  // the node auto-registers them and that explicit add_callback_group would abort the process.
-  auto srv_cb_group = node->create_callback_group(rclcpp::CallbackGroupType::Reentrant, false);
-  auto client_cb_group = node->create_callback_group(rclcpp::CallbackGroupType::Reentrant, false);
+  // auto_add=false: the bridge manager (show_service) adds these groups to the executor explicitly,
+  // after the entities are created. Do not drop the false here; with the default (true) the node
+  // auto-registers them and that explicit add_callback_group would abort the process.
+  if (!srv_cb_group) {
+    srv_cb_group = node->create_callback_group(rclcpp::CallbackGroupType::Reentrant, false);
+  }
+  if (!client_cb_group) {
+    client_cb_group = node->create_callback_group(rclcpp::CallbackGroupType::Reentrant, false);
+  }
 
   auto agno_client = std::make_shared<agnocast::GenericClient>(
-    node.get(), service_name, service_type, qos, client_cb_group, ClientRole::AgnocastOnly);
+    node.get(), service_name, service_type, qos, client_cb_group, ClientRole::BridgeInternal);
 
   auto ros_srv = agnocast::vendor_rclcpp::GenericService::create_generic_service(
     node.get(), service_name, service_type,
-    [agno_client = std::move(agno_client), request_copier = get_copier(request_type)](
-      const std::shared_ptr<agnocast::vendor_rclcpp::GenericService> & service_handle,
-      const std::shared_ptr<rmw_request_id_t> & request_header,
-      const std::shared_ptr<void> & ros_req) {
-      ipc_shared_ptr<void> agno_req = agno_client->borrow_loaned_request();
+    log_exceptions(
+      "pass on a request", service_name,
+      [agno_client = std::move(agno_client), request_copier = get_copier(request_type),
+       service_name](
+        const std::shared_ptr<agnocast::vendor_rclcpp::GenericService> & service_handle,
+        const std::shared_ptr<rmw_request_id_t> & request_header,
+        const std::shared_ptr<void> & ros_req) {
+        ipc_shared_ptr<void> agno_req = agno_client->borrow_loaned_request();
 
-      // Copy the ROS 2 request into Agnocast shared memory (ipc_shared_ptr).
-      if (!request_copier(agno_req, ros_req)) {
-        RCLCPP_ERROR(
-          logger,
-          "Serialization error occurred in generic R2A service bridge for '%s'; dropping request",
-          service_handle->get_service_name());
-        agno_client->cancel_request(std::move(agno_req));
-        return;
-      }
+        // Copy the ROS 2 request into Agnocast shared memory (ipc_shared_ptr).
+        if (!request_copier(agno_req, ros_req)) {
+          RCLCPP_ERROR(
+            logger,
+            "Serialization error occurred in generic R2A service bridge for '%s'; dropping request",
+            service_handle->get_service_name());
+          agno_client->cancel_request(std::move(agno_req));
+          return;
+        }
 
-      agno_client->async_send_request(
-        std::move(agno_req),
-        [service_handle, request_header](const agnocast::GenericClient::SharedFuture & future) {
-          const auto & agno_res = future.get();
+        // The client keeps this callback until the response comes, so it must not keep the service:
+        // the service keeps the client, and a request that never gets a response would keep both.
+        agno_client->async_send_request(
+          std::move(agno_req),
+          log_exceptions(
+            "return a response", service_name,
+            [weak_service = std::weak_ptr<agnocast::vendor_rclcpp::GenericService>(service_handle),
+             request_header](const agnocast::GenericClient::SharedFuture & future) {
+              auto service_handle = weak_service.lock();
+              if (!service_handle) {
+                return;
+              }
+              const auto & agno_res = future.get();
 
-          // Reuse Agnocast response payload directly as ROS response buffer.
-          auto borrowed_ros_res = std::shared_ptr<void>(agno_res.get(), [](void *) { /* no-op */ });
-          service_handle->send_response(*request_header, borrowed_ros_res);
-        });
-    },
+              // Reuse Agnocast response payload directly as ROS response buffer.
+              auto borrowed_ros_res =
+                std::shared_ptr<void>(agno_res.get(), [](void *) { /* no-op */ });
+              service_handle->send_response(*request_header, borrowed_ros_res);
+            }));
+      }),
     qos, srv_cb_group);
 
   return {ros_srv, srv_cb_group, client_cb_group};
   // NOLINTNEXTLINE(clang-analyzer-cplusplus.NewDeleteLeaks)
 }
 
-ServiceBridgeEntity BridgeLoader::create_a2r_service_bridge_generic(
+std::shared_ptr<void> BridgeLoader::create_a2r_service_ros2_client(
   const rclcpp::Node::SharedPtr & node, const std::string & service_name,
-  const std::string & service_type, const rclcpp::QoS & qos)
+  const std::string & service_type, const rclcpp::QoS & qos,
+  const rclcpp::CallbackGroup::SharedPtr & client_cb_group)
 {
+  return agnocast::vendor_rclcpp::GenericClient::create_generic_client(
+    node.get(), service_name, service_type, qos, client_cb_group);
+}
+
+std::shared_ptr<void> BridgeLoader::create_a2r_service_agnocast_server(
+  const rclcpp::Node::SharedPtr & node, const std::string & service_name,
+  const std::string & service_type, const rclcpp::QoS & qos,
+  const std::shared_ptr<void> & ros2_client, const rclcpp::CallbackGroup::SharedPtr & srv_cb_group,
+  const std::shared_ptr<std::atomic<bool>> & drop_requests)
+{
+  const auto ros_client =
+    std::static_pointer_cast<agnocast::vendor_rclcpp::GenericClient>(ros2_client);
+  constexpr size_t kMaxPendingRequests = 10;
+  constexpr auto kDrainInterval = std::chrono::milliseconds(200);
+
+  // A ROS 2 service that goes away drops its requests as well, silently. Until the bridge manager
+  // stops the bridge on its next sync, the requests over the limit are dropped here, and one
+  // warning a second at most tells how many, for this bridge.
+  constexpr auto kDropWarnInterval = std::chrono::seconds(1);
+  struct DropWarnState
+  {
+    std::chrono::steady_clock::time_point last_warn{};
+    size_t dropped = 0;
+  };
+  // Used only on the service's thread.
+  auto drop_warn = std::make_shared<DropWarnState>();
+
+  auto add_request = [drop_warn, kDropWarnInterval](
+                       const std::shared_ptr<agnocast::GenericService> & service_handle,
+                       const std::shared_ptr<std::deque<ipc_shared_ptr<void>>> & requests,
+                       ipc_shared_ptr<void> && agno_req) {
+    if (requests->size() < kMaxPendingRequests) {
+      requests->push_back(std::move(agno_req));
+      return;
+    }
+    requests->pop_front();
+    requests->push_back(std::move(agno_req));
+    drop_warn->dropped++;
+    const auto now = std::chrono::steady_clock::now();
+    if (
+      drop_warn->last_warn != std::chrono::steady_clock::time_point{} &&
+      now - drop_warn->last_warn < kDropWarnInterval) {
+      return;
+    }
+    RCLCPP_WARN(
+      logger,
+      "A2R service bridge for '%s' dropped %zu requests, the oldest of more than %zu held while "
+      "the ROS 2 service is not ready (their callers get no response)",
+      service_handle->get_service_name(), drop_warn->dropped, kMaxPendingRequests);
+    drop_warn->last_warn = now;
+    drop_warn->dropped = 0;
+  };
+
+  // The ROS 2 service went away: the requests held for it, here and in the ROS 2 client, get no
+  // response. Done on the service's thread, before it takes or sends another request, so that none
+  // is sent after the drop and none that came after it is dropped.
+  auto drop_if_asked = [drop_requests, service_name](
+                         const std::shared_ptr<agnocast::vendor_rclcpp::GenericClient> & ros_client,
+                         const std::shared_ptr<std::deque<ipc_shared_ptr<void>>> & requests) {
+    if (drop_requests && drop_requests->exchange(false)) {
+      const size_t held = requests->size();
+      requests->clear();
+      const size_t waiting = ros_client->prune_pending_requests();
+      if (held + waiting > 0) {
+        RCLCPP_INFO(
+          logger,
+          "A2R service bridge for '%s' dropped %zu requests held and %zu waiting for a "
+          "response",
+          service_name.c_str(), held, waiting);
+      }
+    }
+  };
+
+  auto send_requests =
+    [drop_if_asked](
+      const std::shared_ptr<agnocast::GenericService> & service_handle,
+      const std::shared_ptr<agnocast::vendor_rclcpp::GenericClient> & ros_client,
+      const std::function<bool(const ipc_shared_ptr<void> &, const std::shared_ptr<void> &)> &
+        res_copier,
+      const std::shared_ptr<std::deque<ipc_shared_ptr<void>>> & requests) {
+      drop_if_asked(ros_client, requests);
+      if (requests->empty()) {
+        return;
+      }
+
+      try {
+        if (!ros_client->service_is_ready()) {
+          return;
+        }
+      } catch (const std::exception & e) {
+        RCLCPP_WARN(
+          logger, "service_is_ready() failed in A2R service bridge for '%s': %s",
+          service_handle->get_service_name(), e.what());
+        return;
+      }
+
+      while (!requests->empty()) {
+        ipc_shared_ptr<void> agno_req = std::move(requests->front());
+        requests->pop_front();
+        const void * ros_req_ptr = agno_req.get();
+
+        // This try/catch prevents exceptions from async_send_request() from escaping the spin
+        // thread and terminating the process.
+        try {
+          ros_client->async_send_request(
+            // Runs when the response arrives, out of this try.
+            ros_req_ptr,
+            log_exceptions(
+              "return a response", service_handle->get_service_name(),
+              [service_handle, agno_req,
+               res_copier](const agnocast::vendor_rclcpp::GenericClient::SharedFuture & future) {
+                const auto & ros_res = future.get();
+                auto agno_res = service_handle->borrow_loaned_response(agno_req);
+
+                if (!res_copier(agno_res, ros_res)) {
+                  RCLCPP_ERROR(
+                    logger,
+                    "Serialization error occurred in generic A2R service bridge for '%s'; dropping "
+                    "response (caller's future will not be resolved)",
+                    service_handle->get_service_name());
+                  auto agno_req_movable = agno_req;  // Resort to pointer copying to move from the
+                                                     // const lambda capture.
+                  service_handle->cancel_response(std::move(agno_req_movable), std::move(agno_res));
+                  return;
+                }
+
+                auto agno_req_movable = agno_req;  // Resort to pointer copying to move from the
+                                                   // const lambda capture.
+                service_handle->send_response(std::move(agno_req_movable), std::move(agno_res));
+              }));
+        } catch (const std::exception & e) {
+          RCLCPP_WARN(
+            logger, "async_send_request() failed in A2R service bridge for '%s': %s; retrying",
+            service_handle->get_service_name(), e.what());
+          requests->push_front(std::move(agno_req));
+          break;
+        }
+      }
+    };
+
   const std::string response_type = service_type + "_Response";
 
-  // auto_add=false: the bridge manager adds these groups to the executor explicitly, after the
-  // agnocast entities below are created, so they are never classified before their agnocast
-  // subscriptions (created internally by the client/service) exist.
-  auto srv_cbg = node->create_callback_group(rclcpp::CallbackGroupType::Reentrant, false);
-  auto client_cbg = node->create_callback_group(rclcpp::CallbackGroupType::Reentrant, false);
+  auto response_copier = get_copier(response_type);
 
-  auto ros_client = agnocast::vendor_rclcpp::GenericClient::create_generic_client(
-    node.get(), service_name, service_type, qos, client_cbg);
+  // buffer to hold requests before the ROS 2 service becomes ready.
+  auto pending_requests = std::make_shared<std::deque<ipc_shared_ptr<void>>>();
 
   auto agno_srv = std::make_shared<agnocast::GenericService>(
     node.get(), service_name, service_type,
-    [ros_client = std::move(ros_client), response_copier = get_copier(response_type)](
-      std::shared_ptr<agnocast::GenericService> service_handle, ipc_shared_ptr<void> && agno_req) {
-      const void * ros_req_ptr = agno_req.get();
-
-      // This try/catch prevents exceptions from async_send_request() from escaping the spin thread
-      // and terminating the process.
-      try {
-        ros_client->async_send_request(
-          ros_req_ptr,
-          [service_handle = std::move(service_handle), agno_req = std::move(agno_req),
-           &response_copier](const agnocast::vendor_rclcpp::GenericClient::SharedFuture & future) {
-            const auto & ros_res = future.get();
-            auto agno_res = service_handle->borrow_loaned_response(agno_req);
-
-            if (!response_copier(agno_res, ros_res)) {
-              RCLCPP_ERROR(
-                logger,
-                "Serialization error occurred in generic A2R service bridge for '%s'; dropping "
-                "response",
-                service_handle->get_service_name());
-              auto agno_req_movable = agno_req;  // Resort to pointer copying to move from the const
-                                                 // lambda capture.
-              service_handle->cancel_response(std::move(agno_req_movable), std::move(agno_res));
-              return;
-            }
-
-            auto agno_req_movable = agno_req;  // Resort to pointer copying to move from the const
-                                               // lambda capture.
-            service_handle->send_response(std::move(agno_req_movable), std::move(agno_res));
-          });
-      } catch (const std::exception & e) {
-        RCLCPP_ERROR(
-          logger, "Failed to forward request in A2R service bridge for '%s': %s; dropping request",
-          service_handle->get_service_name(), e.what());
-      }
+    [drop_if_asked, add_request, send_requests, response_copier, ros_client, pending_requests](
+      const std::shared_ptr<agnocast::GenericService> & service_handle,
+      ipc_shared_ptr<void> && agno_req) {
+      drop_if_asked(ros_client, pending_requests);
+      add_request(service_handle, pending_requests, std::move(agno_req));
+      send_requests(service_handle, ros_client, response_copier, pending_requests);
     },
-    qos, srv_cbg, agnocast::ServiceRole::AgnocastOnly);
+    qos, srv_cb_group, agnocast::ServiceRole::BridgeInternal);
 
-  return {agno_srv, srv_cbg, client_cbg};
+  auto drain_requests_timer = agnocast::create_timer(
+    node, std::make_shared<rclcpp::Clock>(RCL_STEADY_TIME), rclcpp::Duration(kDrainInterval),
+    [send_requests, response_copier, agno_srv, ros_client, pending_requests]() {
+      send_requests(agno_srv, ros_client, response_copier, pending_requests);
+    },
+    srv_cb_group);
+
+  // drain_requests_timer owns both the Agnocast service and the ROS 2 client,
+  // so it represents this A2R service bridge entity.
+  return drain_requests_timer;
   // NOLINTNEXTLINE(clang-analyzer-cplusplus.NewDeleteLeaks)
 }
 

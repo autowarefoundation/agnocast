@@ -44,21 +44,21 @@ def _check_version_compatibility(kmod_version, agnocastlib_version, heaphook_ver
     heaphook_ver = _parse_semver(extract_version(heaphook_version))
     kmod_ver = _parse_semver(extract_version(kmod_version))
 
-    if lib_ver and heaphook_ver:
-        if lib_ver != heaphook_ver:
-            warnings.append(
-                'Agnocast Heaphook and Agnocastlib versions must match exactly '
-                '(major.minor.patch). '
-                f'heaphook={extract_version(heaphook_version)}, '
-                f'agnocastlib={extract_version(agnocastlib_version)}')
+    if lib_ver and heaphook_ver and lib_ver != heaphook_ver:
+        warnings.append(
+            'Agnocast Heaphook and Agnocastlib versions must match exactly '
+            '(major.minor.patch). '
+            f'heaphook={extract_version(heaphook_version)}, '
+            f'agnocastlib={extract_version(agnocastlib_version)}'
+        )
 
-    if lib_ver and kmod_ver:
-        if lib_ver[:2] != kmod_ver[:2]:
-            warnings.append(
-                'Agnocast Kernel Module and Agnocastlib must share the same '
-                'major.minor version. '
-                f'kmod={extract_version(kmod_version)}, '
-                f'agnocastlib={extract_version(agnocastlib_version)}')
+    if lib_ver and kmod_ver and lib_ver[:2] != kmod_ver[:2]:
+        warnings.append(
+            'Agnocast Kernel Module and Agnocastlib must share the same '
+            'major.minor version. '
+            f'kmod={extract_version(kmod_version)}, '
+            f'agnocastlib={extract_version(agnocastlib_version)}'
+        )
 
     return warnings
 
@@ -81,8 +81,7 @@ class VersionVerb(VerbExtension):
         print(f'ros2agnocast:      {ros2agnocast_version}')
 
         # Version compatibility checks (same rules as agnocastlib's is_version_consistent)
-        warnings = _check_version_compatibility(
-            kmod_version, agnocastlib_version, heaphook_version)
+        warnings = _check_version_compatibility(kmod_version, agnocastlib_version, heaphook_version)
         for w in warnings:
             print(f'\nWARN: {w}')
 
@@ -148,13 +147,8 @@ class VersionVerb(VerbExtension):
                     lib_path = entry
                 else:
                     # Bare soname (e.g., "libagnocast_heaphook.so") — resolve via
-                    # the dynamic linker search path.
-                    resolved = ctypes.util.find_library('agnocast_heaphook')
-                    if resolved:
-                        lib_path = resolved
-                    else:
-                        # find_library returns the soname; try loading directly
-                        lib_path = entry
+                    # the dynamic linker search path; fall back to the soname itself.
+                    lib_path = ctypes.util.find_library('agnocast_heaphook') or entry
                 break
 
         if lib_path is None:
@@ -193,6 +187,7 @@ class VersionVerb(VerbExtension):
     def _get_ros2agnocast_version(self):
         try:
             from importlib.metadata import version
+
             return version('ros2agnocast')
         except Exception:
             return '(not available)'

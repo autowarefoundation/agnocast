@@ -384,20 +384,21 @@ TEST_F(AsyncParametersClientTest, EmptyRemoteNodeNameTargetsSelf)
   auto server_params_client = std::make_shared<agnocast::AsyncParametersClient>(server_node.get());
   ASSERT_TRUE(server_params_client->wait_for_service(1s));
 
-  {
-    // Act
-    auto future = server_params_client->get_parameters({"enable_partial_load"});
+  // Act
+  auto future = server_params_client->get_parameters({"enable_partial_load"});
 
-    // Assert: the future completes and the server node's own parameter is retrieved successfully.
-    ASSERT_TRUE(resolved(future));
+  // Assert: the future completes and the server node's own parameter is retrieved successfully.
+  ASSERT_TRUE(resolved(future));
 
-    const auto & parameters = future.get();
-    ASSERT_EQ(1, parameters.size());
-    EXPECT_EQ("enable_partial_load", parameters[0].get_name());
-    EXPECT_TRUE(parameters[0].as_bool());
-  }
-  // Ensure that `future` is destroyed before `server_params_client` is destroyed; otherwise,
-  // AGNOCAST_RELEASE_SUB_REF_CMD will be invoked with an already removed subscriber.
+  // The client's internal response callback releases the response after the future is ready, so
+  // stop the spin thread before `server_params_client` is destroyed.
+  executor_->cancel();
+  spin_thread_.join();
+
+  const auto & parameters = future.get();
+  ASSERT_EQ(1, parameters.size());
+  EXPECT_EQ("enable_partial_load", parameters[0].get_name());
+  EXPECT_TRUE(parameters[0].as_bool());
 }
 
 TEST_F(AsyncParametersClientTest, WaitForServiceTimesOutWhenParameterServicesNotAvailable)

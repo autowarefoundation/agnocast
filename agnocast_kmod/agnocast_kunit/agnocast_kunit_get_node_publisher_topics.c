@@ -2,82 +2,130 @@
 #include "agnocast_kunit_get_node_publisher_topics.h"
 
 #include "../agnocast.h"
+#include "agnocast_kunit_helpers.h"
 
 #include <kunit/test.h>
+#include <linux/delay.h>
+
+#define KUNIT_PUB_SHM_BUF_SIZE 4
 
 static const char * TOPIC_NAME = "/kunit_test_topic";
 static const char * NODE_NAME = "/kunit_test_node";
 static const char * NODE_NAME_WITH_SUFFIX = "/kunit_test_node_extra";
+static const char * SUB_NODE_NAME = "/kunit_test_sub_node";
 static const pid_t PID = 1000;
+static const pid_t SUB_PID = 1002;
 static const uint32_t QOS_DEPTH = 1;
 static const bool IS_BRIDGE = false;
 
-static void setup_process(struct kunit * test, const pid_t pid)
-{
-  union ioctl_add_process_args add_process_args;
-  int ret = agnocast_ioctl_add_process(pid, current->nsproxy->ipc_ns, false, 0, &add_process_args);
-  KUNIT_ASSERT_EQ(test, ret, 0);
-}
-
 void test_case_get_node_pub_topics_exact_match(struct kunit * test)
 {
-  union ioctl_add_publisher_args add_pub_args;
-  union ioctl_node_info_args node_info_args = {0};
+  char buf[1][TOPIC_NAME_BUFFER_SIZE];
+  uint32_t topic_num = UINT_MAX;
   int ret;
 
-  setup_process(test, PID);
+  agnocast_kunit_setup_process(test, PID, 0);
+  agnocast_kunit_setup_publisher(test, TOPIC_NAME, NODE_NAME, PID, QOS_DEPTH, false, IS_BRIDGE);
 
-  ret = agnocast_ioctl_add_publisher(
-    TOPIC_NAME, current->nsproxy->ipc_ns, NODE_NAME, PID, QOS_DEPTH, false, IS_BRIDGE,
-    &add_pub_args);
-  KUNIT_ASSERT_EQ(test, ret, 0);
-
-  // copy_to_user inside ioctl_get_node_publisher_topics returns -EFAULT in KUnit (kernel thread)
-  // context, but reaching it confirms that the node name match was found.
-  node_info_args.topic_name_buffer_size = MAX_TOPIC_NUM;
-  ret =
-    agnocast_ioctl_get_node_publisher_topics(current->nsproxy->ipc_ns, NODE_NAME, &node_info_args);
-  KUNIT_EXPECT_TRUE(test, ret == -EFAULT || (ret == 0 && node_info_args.ret_topic_num == 1));
+  ret = agnocast_ioctl_get_node_publisher_topics(
+    current->nsproxy->ipc_ns, NODE_NAME, (char *)buf, ARRAY_SIZE(buf), &topic_num);
+  KUNIT_EXPECT_EQ(test, ret, 0);
+  KUNIT_EXPECT_EQ(test, topic_num, 1);
+  KUNIT_EXPECT_STREQ(test, buf[0], TOPIC_NAME);
 }
 
 void test_case_get_node_pub_topics_prefix_no_match(struct kunit * test)
 {
-  union ioctl_add_publisher_args add_pub_args;
-  union ioctl_node_info_args node_info_args = {0};
+  char buf[1][TOPIC_NAME_BUFFER_SIZE];
+  uint32_t topic_num = UINT_MAX;
   int ret;
 
-  setup_process(test, PID);
+  agnocast_kunit_setup_process(test, PID, 0);
+  agnocast_kunit_setup_publisher(
+    test, TOPIC_NAME, NODE_NAME_WITH_SUFFIX, PID, QOS_DEPTH, false, IS_BRIDGE);
 
-  ret = agnocast_ioctl_add_publisher(
-    TOPIC_NAME, current->nsproxy->ipc_ns, NODE_NAME_WITH_SUFFIX, PID, QOS_DEPTH, false, IS_BRIDGE,
-    &add_pub_args);
-  KUNIT_ASSERT_EQ(test, ret, 0);
-
-  node_info_args.topic_name_buffer_size = MAX_TOPIC_NUM;
-  ret =
-    agnocast_ioctl_get_node_publisher_topics(current->nsproxy->ipc_ns, NODE_NAME, &node_info_args);
+  ret = agnocast_ioctl_get_node_publisher_topics(
+    current->nsproxy->ipc_ns, NODE_NAME, (char *)buf, ARRAY_SIZE(buf), &topic_num);
   KUNIT_EXPECT_EQ(test, ret, 0);
   KUNIT_EXPECT_EQ_MSG(
-    test, node_info_args.ret_topic_num, (uint32_t)0,
-    "Prefix of node name should not match (strcmp, not strncmp)");
+    test, topic_num, (uint32_t)0, "Prefix of node name should not match (strcmp, not strncmp)");
 }
 
 void test_case_get_node_pub_topics_buffer_size_exceeded(struct kunit * test)
 {
-  union ioctl_add_publisher_args add_pub_args;
-  union ioctl_node_info_args node_info_args = {0};
+  char buf[1][TOPIC_NAME_BUFFER_SIZE];
+  uint32_t topic_num = UINT_MAX;
   int ret;
 
-  setup_process(test, PID);
+  agnocast_kunit_setup_process(test, PID, 0);
+  agnocast_kunit_setup_publisher(test, TOPIC_NAME, NODE_NAME, PID, QOS_DEPTH, false, IS_BRIDGE);
 
-  ret = agnocast_ioctl_add_publisher(
-    TOPIC_NAME, current->nsproxy->ipc_ns, NODE_NAME, PID, QOS_DEPTH, false, IS_BRIDGE,
-    &add_pub_args);
-  KUNIT_ASSERT_EQ(test, ret, 0);
-
-  // Set topic_name_buffer_size to 0 so the buffer cannot hold any entry.
-  node_info_args.topic_name_buffer_size = 0;
-  ret =
-    agnocast_ioctl_get_node_publisher_topics(current->nsproxy->ipc_ns, NODE_NAME, &node_info_args);
+  ret = agnocast_ioctl_get_node_publisher_topics(
+    current->nsproxy->ipc_ns, NODE_NAME, (char *)buf, 0, &topic_num);
   KUNIT_EXPECT_EQ(test, ret, -ENOBUFS);
+  KUNIT_EXPECT_EQ(test, topic_num, UINT_MAX);
+}
+
+// A publisher of NODE_NAME whose message a subscriber of another node still references, kept in the
+// kmod for it: the subscriber receives the message and holds it.
+static topic_local_id_t setup_publisher_kept_for_a_reference(struct kunit * test)
+{
+  const uint64_t addr = agnocast_kunit_setup_process(test, PID, 0);
+  const topic_local_id_t pub =
+    agnocast_kunit_setup_publisher(test, TOPIC_NAME, NODE_NAME, PID, QOS_DEPTH, false, IS_BRIDGE);
+  agnocast_kunit_setup_process(test, SUB_PID, 0);
+  const topic_local_id_t sub = agnocast_kunit_setup_subscriber(
+    test, TOPIC_NAME, SUB_NODE_NAME, SUB_PID, QOS_DEPTH, false, true, false, false, IS_BRIDGE, -1);
+
+  union ioctl_publish_msg_args publish_ret;
+  KUNIT_ASSERT_EQ(
+    test, agnocast_ioctl_publish_msg(TOPIC_NAME, current->nsproxy->ipc_ns, pub, addr, &publish_ret),
+    0);
+  struct publisher_shm_info pub_shm_infos[KUNIT_PUB_SHM_BUF_SIZE] = {0};
+  union ioctl_receive_msg_args receive_ret = {0};
+  KUNIT_ASSERT_EQ(
+    test,
+    agnocast_ioctl_receive_msg(
+      TOPIC_NAME, current->nsproxy->ipc_ns, sub, pub_shm_infos, KUNIT_PUB_SHM_BUF_SIZE,
+      &receive_ret),
+    0);
+  KUNIT_ASSERT_EQ(test, receive_ret.ret_entry_num, 1);
+  return pub;
+}
+
+// A publisher its owner removed is not listed for its node, though kept for a subscriber's
+// reference.
+void test_case_get_node_pub_topics_removed_publisher_kept_for_a_reference(struct kunit * test)
+{
+  char buf[1][TOPIC_NAME_BUFFER_SIZE];
+  uint32_t topic_num = UINT_MAX;
+
+  const topic_local_id_t pub = setup_publisher_kept_for_a_reference(test);
+  KUNIT_ASSERT_EQ(
+    test, agnocast_ioctl_remove_publisher(TOPIC_NAME, current->nsproxy->ipc_ns, pub), 0);
+
+  const int ret = agnocast_ioctl_get_node_publisher_topics(
+    current->nsproxy->ipc_ns, NODE_NAME, (char *)buf, ARRAY_SIZE(buf), &topic_num);
+  KUNIT_EXPECT_EQ(test, ret, 0);
+  KUNIT_EXPECT_EQ(test, topic_num, (uint32_t)0);
+}
+
+// A publisher whose process exited is not listed for its node, though kept for a subscriber's
+// reference.
+void test_case_get_node_pub_topics_exited_publisher_kept_for_a_reference(struct kunit * test)
+{
+  char buf[1][TOPIC_NAME_BUFFER_SIZE];
+  uint32_t topic_num = UINT_MAX;
+
+  const topic_local_id_t pub = setup_publisher_kept_for_a_reference(test);
+  agnocast_enqueue_exit_pid(PID);
+  msleep(20);  // for exit_worker_thread to handle the exit
+  KUNIT_ASSERT_TRUE(test, agnocast_is_proc_exited(PID));
+  KUNIT_ASSERT_TRUE(
+    test, agnocast_is_in_publisher_htable(TOPIC_NAME, current->nsproxy->ipc_ns, pub));
+
+  const int ret = agnocast_ioctl_get_node_publisher_topics(
+    current->nsproxy->ipc_ns, NODE_NAME, (char *)buf, ARRAY_SIZE(buf), &topic_num);
+  KUNIT_EXPECT_EQ(test, ret, 0);
+  KUNIT_EXPECT_EQ(test, topic_num, (uint32_t)0);
 }

@@ -2,6 +2,7 @@
 #include "agnocast_kunit_add_publisher.h"
 
 #include "../agnocast.h"
+#include "agnocast_kunit_helpers.h"
 
 #include <kunit/test.h>
 
@@ -14,6 +15,9 @@ static const bool is_bridge = false;
 
 void test_case_add_publisher_normal(struct kunit * test)
 {
+  // The process is registered before its publishers, as initialize_agnocast() does.
+  agnocast_kunit_setup_process(test, publisher_pid, 0);
+
   union ioctl_get_publisher_num_args get_publisher_num_args;
   int ret =
     agnocast_ioctl_get_publisher_num(topic_name, current->nsproxy->ipc_ns, &get_publisher_num_args);
@@ -23,7 +27,7 @@ void test_case_add_publisher_normal(struct kunit * test)
 
   union ioctl_add_publisher_args add_publisher_args;
   int ret1 = agnocast_ioctl_add_publisher(
-    topic_name, current->nsproxy->ipc_ns, node_name, publisher_pid, qos_depth,
+    topic_name, current->nsproxy->ipc_ns, node_name, "", publisher_pid, qos_depth,
     qos_is_transient_local, is_bridge, &add_publisher_args);
 
   KUNIT_EXPECT_EQ(test, ret1, 0);
@@ -41,6 +45,9 @@ void test_case_add_publisher_normal(struct kunit * test)
 
 void test_case_add_publisher_many(struct kunit * test)
 {
+  // The process is registered before its publishers, as initialize_agnocast() does.
+  agnocast_kunit_setup_process(test, publisher_pid, 0);
+
   union ioctl_get_publisher_num_args get_publisher_num_args;
   int ret =
     agnocast_ioctl_get_publisher_num(topic_name, current->nsproxy->ipc_ns, &get_publisher_num_args);
@@ -53,7 +60,7 @@ void test_case_add_publisher_many(struct kunit * test)
   union ioctl_add_publisher_args add_publisher_args;
   for (int i = 0; i < publisher_num; i++) {
     ret1 = agnocast_ioctl_add_publisher(
-      topic_name, current->nsproxy->ipc_ns, node_name, publisher_pid, qos_depth,
+      topic_name, current->nsproxy->ipc_ns, node_name, "", publisher_pid, qos_depth,
       qos_is_transient_local, is_bridge, &add_publisher_args);
   }
 
@@ -69,6 +76,9 @@ void test_case_add_publisher_many(struct kunit * test)
 
 void test_case_add_publisher_too_many(struct kunit * test)
 {
+  // The process is registered before its publishers, as initialize_agnocast() does.
+  agnocast_kunit_setup_process(test, publisher_pid, 0);
+
   union ioctl_get_publisher_num_args get_publisher_num_args;
   int ret =
     agnocast_ioctl_get_publisher_num(topic_name, current->nsproxy->ipc_ns, &get_publisher_num_args);
@@ -81,7 +91,7 @@ void test_case_add_publisher_too_many(struct kunit * test)
   for (int i = 0; i < publisher_num; i++) {
     union ioctl_add_publisher_args add_publisher_args;
     ret1 = agnocast_ioctl_add_publisher(
-      topic_name, current->nsproxy->ipc_ns, node_name, publisher_pid, qos_depth,
+      topic_name, current->nsproxy->ipc_ns, node_name, "", publisher_pid, qos_depth,
       qos_is_transient_local, is_bridge, &add_publisher_args);
   }
 

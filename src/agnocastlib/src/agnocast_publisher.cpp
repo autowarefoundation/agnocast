@@ -1,9 +1,9 @@
 #include "agnocast/agnocast_publisher.hpp"
 
 #include "agnocast/bridge/agnocast_bridge_node.hpp"
+#include "agnocast/internal/qos_parameters.hpp"
 #include "agnocast/internal/type_registry_writer.hpp"
 #include "agnocast/node/agnocast_node.hpp"
-#include "rclcpp/detail/qos_parameters.hpp"
 
 #include <rclcpp/typesupport_helpers.hpp>
 #include <rosidl_runtime_cpp/message_initialization.hpp>
@@ -52,7 +52,7 @@ void decrement_borrowed_publisher_num()
 
 topic_local_id_t initialize_publisher(
   const std::string & topic_name, const std::string & node_name, const rclcpp::QoS & qos,
-  const bool is_bridge, const std::string & type_name)
+  const bool is_bridge, const std::string & type_name, const std::string & service_registration)
 {
   validate_ld_preload();
 
@@ -66,6 +66,9 @@ topic_local_id_t initialize_publisher(
   union ioctl_add_publisher_args pub_args = {};
   pub_args.topic_name = {topic_name.c_str(), topic_name.size()};
   pub_args.node_name = {node_name.c_str(), node_name.size()};
+  const std::string kmod_type_name =
+    type_name_for_kmod(topic_name, type_name.empty() ? service_registration : type_name);
+  pub_args.type_name = {kmod_type_name.c_str(), kmod_type_name.size()};
   pub_args.qos_depth = qos.depth();
   pub_args.qos_is_transient_local = qos.durability() == rclcpp::DurabilityPolicy::TransientLocal;
   pub_args.is_bridge = is_bridge;
@@ -98,32 +101,40 @@ union ioctl_publish_msg_args publish_core(
   return publish_msg_args;
 }
 
-uint32_t get_subscription_count_core(const std::string & topic_name)
+namespace
+{
+uint32_t query_subscription_count(
+  const std::string & topic_name, const bool for_publisher, const topic_local_id_t publisher_id)
 {
   union ioctl_get_subscriber_num_args args = {};
   args.topic_name = {topic_name.c_str(), topic_name.size()};
+  args.for_publisher = for_publisher;
+  args.publisher_id = publisher_id;
   if (ioctl(agnocast_fd, AGNOCAST_GET_SUBSCRIBER_NUM_CMD, &args) < 0) {
     RCLCPP_ERROR(logger, "AGNOCAST_GET_SUBSCRIBER_NUM_CMD failed: %s", strerror(errno));
     close(agnocast_fd);
     exit(EXIT_FAILURE);
   }
 
-  uint32_t inter_count = args.ret_other_process_subscriber_num;
-  // If an A2R bridge exists, exclude the agnocast subscriber created by the bridge
-  if (args.ret_a2r_bridge_exist && inter_count > 0) {
-    inter_count--;
-  }
+  // The kmod leaves the bridge's subscribers out, and the bridge manager writes only the ROS 2
+  // subscribers outside the bridge.
+  return args.ret_other_process_subscriber_num + args.ret_same_process_subscriber_num +
+         args.ret_ros2_subscriber_num;
+}
+}  // namespace
 
-  uint32_t ros2_count = args.ret_ros2_subscriber_num;
-  // If an R2A bridge exists, exclude the ROS 2 subscriber created by the bridge
-  if (args.ret_r2a_bridge_exist && ros2_count > 0) {
-    ros2_count--;
-  }
-
-  return inter_count + ros2_count;
+uint32_t get_subscription_count_core(const std::string & topic_name)
+{
+  return query_subscription_count(topic_name, false, 0);
 }
 
-uint32_t get_intra_subscription_count_core(const std::string & topic_name)
+uint32_t get_subscription_count_core(
+  const std::string & topic_name, const topic_local_id_t publisher_id)
+{
+  return query_subscription_count(topic_name, true, publisher_id);
+}
+
+uint32_t get_same_process_subscription_count_core(const std::string & topic_name)
 {
   union ioctl_get_subscriber_num_args get_subscriber_count_args = {};
   get_subscriber_count_args.topic_name = {topic_name.c_str(), topic_name.size()};
@@ -137,53 +148,44 @@ uint32_t get_intra_subscription_count_core(const std::string & topic_name)
 }
 
 template <typename NodeT>
-rclcpp::QoS PublisherBase::init_base(
+void PublisherBase::init_base(
   NodeT * node, const std::string & topic_name, const std::string & type_name,
   const rclcpp::QoS & qos, const PublisherOptions & options, const PublisherRole role)
 {
-  if (options.do_always_ros2_publish) {
-    RCLCPP_ERROR(
-      logger,
-      "The 'do_always_ros2_publish' option is deprecated. "
-      "Use the AGNOCAST_BRIDGE_MODE environment variable instead.");
-  }
-
   topic_name_ = node->get_node_topics_interface()->resolve_topic_name(topic_name);
 
   auto node_parameters = node->get_node_parameters_interface();
-  const rclcpp::QoS actual_qos = !options.qos_overriding_options.get_policy_kinds().empty()
-                                   ? rclcpp::detail::declare_qos_parameters(
-                                       options.qos_overriding_options, node_parameters, topic_name_,
-                                       qos, rclcpp::detail::PublisherQosParametersTraits{})
-                                   : qos;
+  actual_qos_ = !options.qos_overriding_options.get_policy_kinds().empty()
+                  ? internal::declare_qos_parameters(
+                      options.qos_overriding_options, node_parameters, topic_name_, qos,
+                      internal::QosOverrideEntity::Publisher)
+                  : qos;
 
-  validate_publisher_qos(actual_qos);
+  validate_publisher_qos(actual_qos_);
 
   const bool is_bridge = (role == PublisherRole::BridgeInternal);
   const std::string node_name = node->get_fully_qualified_name();
-  id_ = initialize_publisher(topic_name_, node_name, actual_qos, is_bridge, type_name);
+  id_ = initialize_publisher(
+    topic_name_, node_name, actual_qos_, is_bridge, type_name, options.service_registration);
   generate_gid();
 
   if (role == PublisherRole::Default) {
     if (!type_name.empty()) {
-      register_pubsub_bridge_by_type_name(
-        topic_name_, id_, type_name, BridgeDirection::AGNOCAST_TO_ROS2);
+      notify_bridge_of_pubsub();
     } else {
       RCLCPP_ERROR(
         logger,
-        "A2R bridge registration is skipped because the type_name is empty (topic: '%s'). "
+        "The A2R bridge does not use this publisher, as its type name is empty (topic: '%s'). "
         "Please make sure to specify the valid message type in normal use case.",
         topic_name_.c_str());
     }
   }
-
-  return actual_qos;
 }
 
-template rclcpp::QoS PublisherBase::init_base<rclcpp::Node>(
+template void PublisherBase::init_base<rclcpp::Node>(
   rclcpp::Node *, const std::string &, const std::string &, const rclcpp::QoS &,
   const PublisherOptions &, PublisherRole);
-template rclcpp::QoS PublisherBase::init_base<agnocast::Node>(
+template void PublisherBase::init_base<agnocast::Node>(
   agnocast::Node *, const std::string &, const std::string &, const rclcpp::QoS &,
   const PublisherOptions &, PublisherRole);
 
@@ -238,31 +240,40 @@ TypeErasedPublisher::TypeErasedPublisher(
   rclcpp::Node * node, const std::string & topic_name, const std::string & topic_type,
   const rclcpp::QoS & qos, const agnocast::PublisherOptions & options, const PublisherRole role)
 {
-  const rclcpp::QoS actual_qos = this->init_base(node, topic_name, topic_type, qos, options, role);
+  this->init_base(node, topic_name, topic_type, qos, options, role);
 
   TRACEPOINT(
     agnocast_publisher_init, static_cast<const void *>(this),
     static_cast<const void *>(node->get_node_base_interface()->get_shared_rcl_node_handle().get()),
-    topic_name_.c_str(), actual_qos.depth());
+    topic_name_.c_str(), actual_qos_.depth());
 }
 
 TypeErasedPublisher::TypeErasedPublisher(
   agnocast::Node * node, const std::string & topic_name, const std::string & topic_type,
   const rclcpp::QoS & qos, const agnocast::PublisherOptions & options, const PublisherRole role)
 {
-  const rclcpp::QoS actual_qos = this->init_base(node, topic_name, topic_type, qos, options, role);
+  this->init_base(node, topic_name, topic_type, qos, options, role);
 
   TRACEPOINT(
     agnocast_publisher_init, static_cast<const void *>(this),
     static_cast<const void *>(get_node_base_address(node)), topic_name_.c_str(),
-    actual_qos.depth());
+    actual_qos_.depth());
 }
 
 ipc_shared_ptr<void> TypeErasedPublisher::borrow_loaned_message(size_t size)
 {
   increment_borrowed_publisher_num();
-  void * ptr = ::operator new(size);
-  return ipc_shared_ptr<void>(ptr, topic_name_, id_);
+  // A failed allocation must not leave the calling thread in shared-memory mode.
+  // The loan's control block can also throw after storage has been allocated.
+  void * ptr = nullptr;
+  try {
+    ptr = ::operator new(size);
+    return ipc_shared_ptr<void>(ptr, topic_name_, id_);
+  } catch (...) {
+    decrement_borrowed_publisher_num();
+    ::operator delete(ptr);
+    throw;
+  }
 }
 
 void GenericPublisher::load_type_support(const std::string & topic_type)
@@ -271,9 +282,9 @@ void GenericPublisher::load_type_support(const std::string & topic_type)
   // fail to load or an invalid message type name is provided. These
   // exceptions are not handled here, causing the constructor to exit
   // immediately.
-  ts_lib_ = rclcpp::get_typesupport_library(topic_type, "rosidl_typesupport_cpp");
+  ts_lib_ = get_typesupport_library_cached(topic_type, "rosidl_typesupport_cpp");
   ts_lib_introspection_ =
-    rclcpp::get_typesupport_library(topic_type, "rosidl_typesupport_introspection_cpp");
+    get_typesupport_library_cached(topic_type, "rosidl_typesupport_introspection_cpp");
 #if RCLCPP_VERSION_MAJOR >= 28
   type_support_handle_ =
     rclcpp::get_message_typesupport_handle(topic_type, "rosidl_typesupport_cpp", *ts_lib_);
@@ -325,14 +336,27 @@ void GenericPublisher::publish(const rclcpp::SerializedMessage & serialized_msg)
   ipc_shared_ptr<void> message = borrow_loaned_message(members_->size_of_);
   void * ptr = message.get();
 
-  // Invoke the constructor of the message type at ptr.
-  // Type-specific initialization is unnecessary because the message object
-  // will be immediately populated with data by rmw_deserialize.
-  // Perform minimal initialization only.
-  members_->init_function(ptr, rosidl_runtime_cpp::MessageInitialization::SKIP);
+  // A type-erased loan dropped unpublished ends the process, so an exception cancels it first.
+  bool constructed = false;
+  rmw_ret_t ret = RMW_RET_ERROR;
+  try {
+    // Invoke the constructor of the message type at ptr.
+    // Type-specific initialization is unnecessary because the message object
+    // will be immediately populated with data by rmw_deserialize.
+    // Perform minimal initialization only.
+    members_->init_function(ptr, rosidl_runtime_cpp::MessageInitialization::SKIP);
+    constructed = true;
 
-  const rmw_ret_t ret =
-    rmw_deserialize(&serialized_msg.get_rcl_serialized_message(), type_support_handle_, ptr);
+    ret = rmw_deserialize(&serialized_msg.get_rcl_serialized_message(), type_support_handle_, ptr);
+  } catch (...) {
+    cancel_message(std::move(message), [this, constructed](void * release_ptr) {
+      if (constructed) {
+        members_->fini_function(release_ptr);
+      }
+      ::operator delete(release_ptr);
+    });
+    throw;
+  }
 
   auto deleter = [this](void * release_ptr) {
     members_->fini_function(release_ptr);

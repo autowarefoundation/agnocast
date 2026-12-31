@@ -2,7 +2,7 @@
 <?xml-model href="http://download.ros.org/schema/package_format3.xsd" schematypens="http://www.w3.org/2001/XMLSchema"?>
 <package format="3">
   <name>agnocast_ioctl_wrapper</name>
-  <version>2.3.5</version>
+  <version>3.0.0</version>
   <description>
     The wrapper of ioctl for command line tool extension for Agnocast.
   </description>
@@ -20,8 +20,6 @@
   <author email="kawaguchitnon@icloud.com">Tetsuhiro Kawaguchi</author>
 
   <buildtool_depend>ament_cmake</buildtool_depend>
-
-  <depend>rclcpp</depend>
 
   <!-- Uncomment when agnocast_kmod is released from PPA -->
   <!-- <exec_depend>agnocast_kmod</exec_depend> -->

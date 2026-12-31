@@ -1,4 +1,5 @@
 #include "agnocast/bridge/agnocast_bridge_node.hpp"
+#include "agnocast/internal/qos_parameters.hpp"
 #include "agnocast/internal/type_registry_writer.hpp"
 #include "agnocast/node/agnocast_node.hpp"
 #include "rclcpp/typesupport_helpers.hpp"
@@ -27,7 +28,8 @@ SubscriptionBase::SubscriptionBase(
 
 void SubscriptionBase::initialize(
   const rclcpp::QoS & qos, const bool is_take_sub, const bool ignore_local_publications,
-  SubscriptionRole role, const std::string & node_name, const std::string & type_name)
+  SubscriptionRole role, const std::string & node_name, const std::string & type_name,
+  const std::string & service_registration)
 {
   // Announce to the per-IPC-namespace discovery agent before the kmod call so
   // the registry line is in place whenever a later snapshot sees the
@@ -51,6 +53,9 @@ void SubscriptionBase::initialize(
   union ioctl_add_subscriber_args add_subscriber_args = {};
   add_subscriber_args.topic_name = {topic_name_.c_str(), topic_name_.size()};
   add_subscriber_args.node_name = {node_name.c_str(), node_name.size()};
+  const std::string kmod_type_name =
+    type_name_for_kmod(topic_name_, type_name.empty() ? service_registration : type_name);
+  add_subscriber_args.type_name = {kmod_type_name.c_str(), kmod_type_name.size()};
   add_subscriber_args.qos_depth = static_cast<uint32_t>(qos.depth());
   add_subscriber_args.qos_is_transient_local =
     qos.durability() == rclcpp::DurabilityPolicy::TransientLocal;
@@ -58,6 +63,9 @@ void SubscriptionBase::initialize(
   add_subscriber_args.is_take_sub = is_take_sub;
   add_subscriber_args.ignore_local_publications = ignore_local_publications;
   add_subscriber_args.is_bridge = (role == SubscriptionRole::BridgeInternal);
+  // The bridge manager makes a receiver paused, so that nothing reaches it before it is routed.
+  add_subscriber_args.paused =
+    role == SubscriptionRole::BridgeInternal && take_next_bridge_subscription_paused();
   add_subscriber_args.eventfd = efd;
   if (ioctl(agnocast_fd, AGNOCAST_ADD_SUBSCRIBER_CMD, &add_subscriber_args) < 0) {
     RCLCPP_ERROR(logger, "AGNOCAST_ADD_SUBSCRIBER_CMD failed: %s", strerror(errno));
@@ -73,12 +81,11 @@ void SubscriptionBase::initialize(
 
   if (role == SubscriptionRole::Default) {
     if (!type_name.empty()) {
-      register_pubsub_bridge_by_type_name(
-        topic_name_, id_, type_name, BridgeDirection::ROS2_TO_AGNOCAST);
+      notify_bridge_of_pubsub();
     } else {
       RCLCPP_ERROR(
         logger,
-        "R2A bridge registration is skipped because the type_name is empty (topic: '%s'). "
+        "The R2A bridge does not use this subscription, as its type name is empty (topic: '%s'). "
         "Please make sure to specify the valid message type in normal use case.",
         topic_name_.c_str());
     }
@@ -86,59 +93,64 @@ void SubscriptionBase::initialize(
 }
 
 template <typename NodeT>
-rclcpp::QoS SubscriptionBase::init_base(
+void SubscriptionBase::init_base(
   NodeT * node, const rclcpp::QoS & qos, const std::string & type_name, bool is_take_sub,
   const SubscriptionOptions & options, SubscriptionRole role)
 {
   const bool override_qos = !options.qos_overriding_options.get_policy_kinds().empty();
   rclcpp::node_interfaces::NodeParametersInterface::SharedPtr node_parameters =
     override_qos ? node->get_node_parameters_interface() : nullptr;
-  const rclcpp::QoS actual_qos = override_qos
-                                   ? rclcpp::detail::declare_qos_parameters(
-                                       options.qos_overriding_options, node_parameters, topic_name_,
-                                       qos, rclcpp::detail::SubscriptionQosParametersTraits{})
-                                   : qos;
+  actual_qos_ = override_qos ? internal::declare_qos_parameters(
+                                 options.qos_overriding_options, node_parameters, topic_name_, qos,
+                                 internal::QosOverrideEntity::Subscription)
+                             : qos;
 
-  validate_subscription_qos(actual_qos);
+  validate_subscription_qos(actual_qos_);
 
   const std::string node_name = node->get_fully_qualified_name();
   initialize(
-    actual_qos, is_take_sub, options.ignore_local_publications, role, node_name, type_name);
-
-  return actual_qos;
+    actual_qos_, is_take_sub, options.ignore_local_publications, role, node_name, type_name,
+    options.service_registration);
 }
 
-template rclcpp::QoS SubscriptionBase::init_base<rclcpp::Node>(
+template void SubscriptionBase::init_base<rclcpp::Node>(
   rclcpp::Node *, const rclcpp::QoS &, const std::string &, bool, const SubscriptionOptions &,
   SubscriptionRole);
 
-template rclcpp::QoS SubscriptionBase::init_base<agnocast::Node>(
+template void SubscriptionBase::init_base<agnocast::Node>(
   agnocast::Node *, const rclcpp::QoS &, const std::string &, bool, const SubscriptionOptions &,
   SubscriptionRole);
 
-uint32_t get_publisher_count_core(const std::string & topic_name)
+namespace
+{
+uint32_t query_publisher_count(
+  const std::string & topic_name, const bool for_subscriber, const topic_local_id_t subscriber_id)
 {
   union ioctl_get_publisher_num_args args = {};
   args.topic_name = {topic_name.c_str(), topic_name.size()};
+  args.for_subscriber = for_subscriber;
+  args.subscriber_id = subscriber_id;
   if (ioctl(agnocast_fd, AGNOCAST_GET_PUBLISHER_NUM_CMD, &args) < 0) {
     RCLCPP_ERROR(logger, "AGNOCAST_GET_PUBLISHER_NUM_CMD failed: %s", strerror(errno));
     close(agnocast_fd);
     exit(EXIT_FAILURE);
   }
 
-  uint32_t count = args.ret_publisher_num;
-  // If an R2A bridge exists, exclude the agnocast publisher created by the bridge
-  if (args.ret_r2a_bridge_exist && count > 0) {
-    count--;
-  }
+  // The kmod leaves the bridge's publishers out, and the bridge manager writes only the ROS 2
+  // publishers outside the bridge.
+  return args.ret_publisher_num + args.ret_ros2_publisher_num;
+}
+}  // namespace
 
-  uint32_t ros2_count = args.ret_ros2_publisher_num;
-  // If an A2R bridge exists, exclude the ROS 2 publisher created by the bridge
-  if (args.ret_a2r_bridge_exist && ros2_count > 0) {
-    ros2_count--;
-  }
+uint32_t get_publisher_count_core(const std::string & topic_name)
+{
+  return query_publisher_count(topic_name, false, 0);
+}
 
-  return count + ros2_count;
+uint32_t get_publisher_count_core(
+  const std::string & topic_name, const topic_local_id_t subscriber_id)
+{
+  return query_publisher_count(topic_name, true, subscriber_id);
 }
 
 void close_notify_eventfd(int notify_eventfd)
@@ -157,7 +169,7 @@ GenericSubscription::TypeSupportBundle GenericSubscription::load_typesupport_imp
   const std::string & topic_type)
 {
   TypeSupportBundle result;
-  result.library = rclcpp::get_typesupport_library(topic_type, "rosidl_typesupport_cpp");
+  result.library = get_typesupport_library_cached(topic_type, "rosidl_typesupport_cpp");
   // rclcpp::get_typesupport_handle() was deprecated in Jazzy (rclcpp 28) in favor of
   // rclcpp::get_message_typesupport_handle() to distinguish message handles from service handles.
 #if RCLCPP_VERSION_MAJOR >= 28

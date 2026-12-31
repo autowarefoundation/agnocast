@@ -1,6 +1,7 @@
 #include "agnocast/agnocast_utils.hpp"
 
 #include "agnocast/node/agnocast_node.hpp"
+#include "rclcpp/typesupport_helpers.hpp"
 
 #include <sys/stat.h>
 
@@ -8,7 +9,10 @@
 #include <cstdlib>
 #include <cstring>
 #include <limits>
+#include <map>
+#include <mutex>
 #include <system_error>
+#include <utility>
 
 namespace agnocast
 {
@@ -80,13 +84,24 @@ static std::string bridge_domain_suffix()
   return "_d" + std::to_string(domain_id);
 }
 
-std::string create_uds_addr_for_bridge()
+std::string create_uds_addr_for_bridge_request()
 {
   // Abstract-namespace UDS address is prefixed with '\0' and its length is
   // scoped by the socklen_t passed to bind()/sendto() (no trailing NUL).
   std::string addr;
   addr.push_back('\0');
   addr += "agnocast_bridge_manager_";
+  addr += std::to_string(get_self_ipc_ns_inode());
+  addr += bridge_domain_suffix();
+  return addr;
+}
+
+// Must stay in sync with _bridge_status_socket_addr() in agnocast_bridge_daemon_status.py
+std::string create_uds_addr_for_bridge_status()
+{
+  std::string addr;
+  addr.push_back('\0');
+  addr += "agnocast_bridge_status_";
   addr += std::to_string(get_self_ipc_ns_inode());
   addr += bridge_domain_suffix();
   return addr;
@@ -114,9 +129,11 @@ std::string create_service_request_topic_name(const std::string & service_name)
 }
 
 std::string create_service_response_topic_name(
-  const std::string & service_name, const std::string & client_node_name)
+  const std::string & service_name, const std::string & client_node_name,
+  const topic_local_id_t client_publisher_id)
 {
-  return "/AGNOCAST_SRV_RESPONSE" + service_name + "_SEP_" + client_node_name;
+  return "/AGNOCAST_SRV_RESPONSE" + service_name + "_SEP_" + client_node_name + "_SEP_" +
+         std::to_string(client_publisher_id);
 }
 
 uint64_t agnocast_get_timestamp()
@@ -134,6 +151,28 @@ const void * get_node_base_address(rclcpp::Node * node)
 {
   return static_cast<const void *>(
     node->get_node_base_interface()->get_shared_rcl_node_handle().get());
+}
+
+std::shared_ptr<rcpputils::SharedLibrary> get_typesupport_library_cached(
+  const std::string & type, const std::string & typesupport_identifier)
+{
+  static std::mutex mtx;
+  static std::map<std::pair<std::string, std::string>, std::shared_ptr<rcpputils::SharedLibrary>>
+    libraries;
+  const std::pair<std::string, std::string> key{
+    type.substr(0, type.find('/')), typesupport_identifier};
+  {
+    std::lock_guard<std::mutex> lock(mtx);
+    if (const auto it = libraries.find(key); it != libraries.end()) {
+      return it->second;
+    }
+  }
+  // Looked up outside the lock, as it walks every AMENT_PREFIX_PATH prefix: other threads making
+  // endpoints of other packages need not wait. Two threads looking up the same package both load
+  // it; the first one stored is kept. Throws as rclcpp does for an unknown type.
+  auto library = rclcpp::get_typesupport_library(type, typesupport_identifier);
+  std::lock_guard<std::mutex> lock(mtx);
+  return libraries.try_emplace(key, std::move(library)).first->second;
 }
 
 }  // namespace agnocast

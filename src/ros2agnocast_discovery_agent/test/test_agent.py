@@ -11,27 +11,38 @@ from types import SimpleNamespace
 from unittest.mock import MagicMock
 
 import pytest
-
 from rclpy.executors import ExternalShutdownException
 
 from ros2agnocast_discovery_agent.agent import (
-    DiscoveryAgent,
     EXIT_WHEN_IDLE_ENV,
     EXIT_WHEN_IDLE_FLAG,
-    IdleExitTracker,
     NODE_NAME_BUFFER_SIZE,
+    DiscoveryAgent,
     TopicInfoRet,
     _exit_when_idle_enabled,
     _ioctl_to_endpoint,
     _read_host_uuid,
     read_local_topics,
 )
+from ros2agnocast_discovery_msgs.msg import AgnocastDaemonState
 
 
-def _make_info(node_name: str, qos_depth: int = 10,
-               qos_is_transient_local: bool = False,
-               qos_is_reliable: bool = True,
-               is_bridge: bool = False) -> TopicInfoRet:
+def _make_mock_logger() -> MagicMock:
+    """Mock only the logger methods that the agent calls.
+
+    rclpy in ROS 2 Lyrical has no ``warn()``. With this spec, a ``warn()`` call raises
+    AttributeError on every distro.
+    """
+    return MagicMock(spec=['debug', 'info', 'warning', 'error'])
+
+
+def _make_info(
+    node_name: str,
+    qos_depth: int = 10,
+    qos_is_transient_local: bool = False,
+    qos_is_reliable: bool = True,
+    is_bridge: bool = False,
+) -> TopicInfoRet:
     info = TopicInfoRet()
     encoded = node_name.encode('utf-8')
     info.node_name = encoded + b'\x00' * (NODE_NAME_BUFFER_SIZE - len(encoded))
@@ -98,7 +109,8 @@ def _make_mock_lib(topic_to_endpoints: dict, topic_domains: dict | None = None) 
         name_storage.append(buf)
 
     char_pp = (ctypes.POINTER(ctypes.c_char) * len(name_storage))(
-        *(ctypes.cast(b, ctypes.POINTER(ctypes.c_char)) for b in name_storage))
+        *(ctypes.cast(b, ctypes.POINTER(ctypes.c_char)) for b in name_storage)
+    )
 
     # Keep the domain arrays alive for the duration of the call (the wrapper would
     # own this memory; here the mock does).
@@ -107,7 +119,8 @@ def _make_mock_lib(topic_to_endpoints: dict, topic_domains: dict | None = None) 
     def get_topics(count_ptr, domain_ids_out):
         count_ptr._obj.value = len(topic_names)
         arr = (ctypes.c_uint32 * len(topic_names))(
-            *(topic_domains.get(name, 0) for name in topic_names))
+            *(topic_domains.get(name, 0) for name in topic_names)
+        )
         domain_storage.append(arr)
         domain_ids_out[0] = ctypes.cast(arr, ctypes.POINTER(ctypes.c_uint32))
         return char_pp
@@ -125,6 +138,7 @@ def _make_mock_lib(topic_to_endpoints: dict, topic_domains: dict | None = None) 
                 return ctypes.POINTER(TopicInfoRet)()
             arr = (TopicInfoRet * len(infos))(*infos)
             return ctypes.cast(arr, ctypes.POINTER(TopicInfoRet))
+
         return getter
 
     lib.get_agnocast_pub_nodes = MagicMock(side_effect=make_endpoints_getter('pub'))
@@ -138,12 +152,14 @@ def test_read_local_topics_combines_pub_and_sub():
     pub_info = _make_info('/talker_node', qos_depth=3)
     sub_info = _make_info('/listener_node', qos_depth=5)
 
-    lib = _make_mock_lib({
-        '/chatter': {
-            'pub': [pub_info],
-            'sub': [sub_info],
-        },
-    })
+    lib = _make_mock_lib(
+        {
+            '/chatter': {
+                'pub': [pub_info],
+                'sub': [sub_info],
+            },
+        }
+    )
 
     topics = read_local_topics(lib)
     assert len(topics) == 1
@@ -163,8 +179,8 @@ def test_read_local_topics_stamps_domain_id():
     """The real domain_id from the ioctl is stamped onto the gossip topic."""
     pub_info = _make_info('/talker_node')
     lib = _make_mock_lib(
-        {'/chatter': {'pub': [pub_info], 'sub': []}},
-        topic_domains={'/chatter': 7})
+        {'/chatter': {'pub': [pub_info], 'sub': []}}, topic_domains={'/chatter': 7}
+    )
 
     topics = read_local_topics(lib)
     assert len(topics) == 1
@@ -181,7 +197,8 @@ def test_read_local_topics_filters_by_own_domain():
             '/chatter': {'pub': [_make_info('/talker_d1')], 'sub': []},
             '/mrm': {'pub': [_make_info('/talker_d3')], 'sub': []},
         },
-        topic_domains={'/chatter': 1, '/mrm': 3})
+        topic_domains={'/chatter': 1, '/mrm': 3},
+    )
 
     topics = read_local_topics(lib, own_domain_id=1)
     assert [t.topic_name for t in topics] == ['/chatter']
@@ -239,9 +256,11 @@ def test_read_local_topics_returns_empty_when_no_topics():
 
 def test_read_local_topics_handles_topic_without_subscribers():
     pub_info = _make_info('/orphan_pub_node')
-    lib = _make_mock_lib({
-        '/orphan_topic': {'pub': [pub_info], 'sub': []},
-    })
+    lib = _make_mock_lib(
+        {
+            '/orphan_topic': {'pub': [pub_info], 'sub': []},
+        }
+    )
     topics = read_local_topics(lib)
     assert len(topics) == 1
     assert topics[0].topic_name == '/orphan_topic'
@@ -256,6 +275,7 @@ def test_read_host_uuid_returns_uuid_string():
     # Either a valid UUID from /proc/sys/kernel/random/boot_id or a random
     # fallback; both should parse as UUIDs.
     import uuid
+
     uuid.UUID(host_uuid)
 
 
@@ -266,20 +286,21 @@ def test_read_host_uuid_returns_uuid_string():
 
 def test_read_ros_domain_id_parses_env(monkeypatch):
     from ros2agnocast_discovery_agent.agent import _read_ros_domain_id
+
     monkeypatch.delenv('ROS_DOMAIN_ID', raising=False)
     assert _read_ros_domain_id() == 0
     monkeypatch.setenv('ROS_DOMAIN_ID', '7')
     assert _read_ros_domain_id() == 7
-    monkeypatch.setenv('ROS_DOMAIN_ID', '')   # unset-equivalent -> default 0
+    monkeypatch.setenv('ROS_DOMAIN_ID', '')  # unset-equivalent -> default 0
     assert _read_ros_domain_id() == 0
     monkeypatch.setenv('ROS_DOMAIN_ID', 'abc')  # unparsable -> default 0
     assert _read_ros_domain_id() == 0
     monkeypatch.setenv('ROS_DOMAIN_ID', '-5')  # negative would wrap in uint32 -> default 0
     assert _read_ros_domain_id() == 0
-    monkeypatch.setenv('ROS_DOMAIN_ID', str(2 ** 32))  # above uint32 max -> default 0
+    monkeypatch.setenv('ROS_DOMAIN_ID', str(2**32))  # above uint32 max -> default 0
     assert _read_ros_domain_id() == 0
-    monkeypatch.setenv('ROS_DOMAIN_ID', str(2 ** 32 - 1))  # uint32 max -> accepted as-is
-    assert _read_ros_domain_id() == 2 ** 32 - 1
+    monkeypatch.setenv('ROS_DOMAIN_ID', str(2**32 - 1))  # uint32 max -> accepted as-is
+    assert _read_ros_domain_id() == 2**32 - 1
 
 
 class _FakeSingletonLib:
@@ -302,6 +323,7 @@ def test_main_exits_cleanly_when_claim_is_lost(monkeypatch):
     so main must return 0 without spinning.
     """
     from ros2agnocast_discovery_agent import agent
+
     fake = _FakeSingletonLib(register_ret=1)
     monkeypatch.setattr(agent, '_load_ioctl_wrapper', lambda: fake)
 
@@ -317,6 +339,7 @@ def test_main_exits_cleanly_when_claim_is_lost(monkeypatch):
 def test_main_returns_error_when_claim_ioctl_fails(monkeypatch):
     """A register ioctl error (-1) propagates as a non-zero exit, not a silent 0."""
     from ros2agnocast_discovery_agent import agent
+
     fake = _FakeSingletonLib(register_ret=-1)
     monkeypatch.setattr(agent, '_load_ioctl_wrapper', lambda: fake)
     assert agent.main(argv=[]) == 1
@@ -325,6 +348,7 @@ def test_main_returns_error_when_claim_ioctl_fails(monkeypatch):
 def test_main_deprecated_alias_warns_and_delegates(monkeypatch, capsys):
     """The old `discovery_agent` name still runs the agent, but says it is deprecated."""
     from ros2agnocast_discovery_agent import agent
+
     fake = _FakeSingletonLib(register_ret=-1)
     monkeypatch.setattr(agent, '_load_ioctl_wrapper', lambda: fake)
     assert agent.main_deprecated_alias(argv=[]) == 1
@@ -337,6 +361,7 @@ def test_main_returns_error_when_wrapper_unavailable(monkeypatch):
 
     def _raise_oserror():
         raise OSError('libagnocast_ioctl_wrapper.so: cannot open shared object file')
+
     monkeypatch.setattr(agent, '_load_ioctl_wrapper', _raise_oserror)
     assert agent.main(argv=[]) == 1
 
@@ -346,20 +371,15 @@ def test_main_returns_error_when_wrapper_unavailable(monkeypatch):
 
 
 def _idle_gate_self(should_exit_ret, commit_ret):
-    """Build a duck-typed DiscoveryAgent for exercising _maybe_exit_when_idle without rclpy/kmod.
-
-    threshold=1 makes the idle tracker fire on the first idle tick, so one call reaches the gate.
-    """
+    """Build a duck-typed DiscoveryAgent for exercising _maybe_exit_when_idle without rclpy/kmod."""
     lib = MagicMock()
     lib.agnocast_discovery_agent_should_exit.return_value = should_exit_ret
     lib.agnocast_discovery_agent_commit_exit.return_value = commit_ret
-    return SimpleNamespace(
-        _lib=lib, _domain_id=0, _ipc_ns_inode=1,
-        _idle_tracker=IdleExitTracker(threshold=1), get_logger=lambda: MagicMock())
+    return SimpleNamespace(_lib=lib, _domain_id=0, _ipc_ns_inode=1, get_logger=_make_mock_logger)
 
 
 def test_idle_exit_commits_then_exits_when_domain_stays_empty():
-    """Grace period elapsed and the kmod commit succeeds -> the agent exits."""
+    """The domain is empty and the kmod commit succeeds -> the agent exits."""
     fake_self = _idle_gate_self(should_exit_ret=1, commit_ret=1)
     with pytest.raises(ExternalShutdownException):
         DiscoveryAgent._maybe_exit_when_idle(fake_self)
@@ -367,10 +387,16 @@ def test_idle_exit_commits_then_exits_when_domain_stays_empty():
 
 
 def test_idle_exit_vetoed_keeps_running_when_process_races_in():
-    """The commit is vetoed (a process started during the grace period) -> keep running."""
+    """The commit is vetoed (a process raced in after the idle poll) -> keep running."""
     fake_self = _idle_gate_self(should_exit_ret=1, commit_ret=0)
     DiscoveryAgent._maybe_exit_when_idle(fake_self)  # must not raise
     fake_self._lib.agnocast_discovery_agent_commit_exit.assert_called_once_with(0)
+
+
+def test_idle_exit_never_commits_while_domain_is_busy():
+    fake_self = _idle_gate_self(should_exit_ret=0, commit_ret=1)
+    DiscoveryAgent._maybe_exit_when_idle(fake_self)  # must not raise
+    fake_self._lib.agnocast_discovery_agent_commit_exit.assert_not_called()
 
 
 def test_idle_exit_never_commits_on_query_error():
@@ -380,28 +406,21 @@ def test_idle_exit_never_commits_on_query_error():
     fake_self._lib.agnocast_discovery_agent_commit_exit.assert_not_called()
 
 
-# --- idle-exit (opt-in auto-fork cleanup) -----------------------------------
+def test_dispatch_sends_nothing_when_no_request_is_produced(monkeypatch):
+    """Removing the remote-state early return must not turn every idle tick into a datagram."""
+    from ros2agnocast_discovery_agent import bridge_decider as bd
 
-def test_idle_exit_tracker_fires_after_threshold():
-    tracker = IdleExitTracker(threshold=3)
-    assert tracker.update(True) is False
-    assert tracker.update(True) is False
-    assert tracker.update(True) is True  # third consecutive idle tick
+    sent = []
+    monkeypatch.setattr(bd, 'dispatch_requests', lambda reqs, ns, logger=None: sent.append(reqs))
 
+    fake_self = SimpleNamespace(
+        _remote_states={},
+        _ipc_ns_inode=7,
+        get_logger=_make_mock_logger,
+    )
+    DiscoveryAgent._dispatch_bridge_requests(fake_self, AgnocastDaemonState())
 
-def test_idle_exit_tracker_resets_on_activity():
-    tracker = IdleExitTracker(threshold=3)
-    tracker.update(True)
-    tracker.update(True)
-    assert tracker.update(False) is False  # a busy tick resets the count
-    assert tracker.update(True) is False   # counting restarts from zero
-    assert tracker.update(True) is False
-    assert tracker.update(True) is True
-
-
-def test_idle_exit_tracker_threshold_floor():
-    # A non-positive threshold is clamped to 1, so a single idle tick fires.
-    assert IdleExitTracker(threshold=0).update(True) is True
+    assert sent == []
 
 
 def test_exit_when_idle_enabled_via_env(monkeypatch):
