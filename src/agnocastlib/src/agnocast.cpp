@@ -20,7 +20,6 @@
 #include <mutex>
 #include <span>
 #include <string_view>
-#include <vector>
 
 extern "C" {
 const char * agnocast_get_version()
@@ -33,8 +32,6 @@ namespace agnocast
 {
 
 int agnocast_fd = -1;
-std::vector<int> shm_fds;
-std::mutex shm_fds_mtx;
 std::mutex mmap_mtx;
 // mmap_mtx serves two distinct purposes. Both require it to be held across the whole
 // receive/take ioctl *and* the shared-memory mapping that follows it, so it must stay
@@ -86,16 +83,7 @@ void * map_area(
     return nullptr;
   }
 
-  {
-    std::lock_guard<std::mutex> lock(shm_fds_mtx);
-    shm_fds.push_back(shm_fd);
-  }
-
   auto cleanup_shm_fd = [&]() {
-    {
-      std::lock_guard<std::mutex> lock(shm_fds_mtx);
-      shm_fds.erase(std::remove(shm_fds.begin(), shm_fds.end(), shm_fd), shm_fds.end());
-    }
     close(shm_fd);
     if (writable) {
       shm_unlink(shm_name.c_str());
@@ -131,6 +119,8 @@ void * map_area(
     return nullptr;
   }
 
+  // The mapping holds its own file reference until it is unmapped.
+  close(shm_fd);
   return ret;
 }
 
@@ -656,29 +646,5 @@ struct initialize_agnocast_result initialize_agnocast(
   result.mempool_size = add_process_args.ret_shm_size;
   return result;
 }
-
-static void shutdown_agnocast()
-{
-  std::lock_guard<std::mutex> lock(shm_fds_mtx);
-  for (int fd : shm_fds) {
-    if (close(fd) == -1) {
-      perror("[ERROR] [Agnocast] close shm_fd failed");
-    }
-  }
-}
-
-class Cleanup
-{
-public:
-  Cleanup(const Cleanup &) = delete;
-  Cleanup & operator=(const Cleanup &) = delete;
-  Cleanup(Cleanup &&) = delete;
-  Cleanup & operator=(Cleanup &&) = delete;
-
-  Cleanup() = default;
-  ~Cleanup() { shutdown_agnocast(); }
-};
-
-static Cleanup cleanup;
 
 }  // namespace agnocast
