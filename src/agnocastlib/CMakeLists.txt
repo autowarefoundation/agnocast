@@ -160,11 +160,13 @@ if(BUILD_TESTING)
     test/unit/test_bridge_relay.cpp
     test/unit/test_bridge_ros2_client_discovery.cpp
     test/unit/test_bridge_source_endpoint.cpp
-    test/unit/test_agnocast_service_event_publisher.cpp)
+    test/unit/test_agnocast_service_event_publisher.cpp
+    test/unit/test_service_wire_type.cpp)
   target_include_directories(test_unit_${PROJECT_NAME} PRIVATE include src)
   target_link_libraries(test_unit_${PROJECT_NAME} agnocast)
   target_link_libraries(test_unit_${PROJECT_NAME}
     ${std_msgs_TARGETS}
+    ${std_srvs_TARGETS}
     ${diagnostic_msgs_TARGETS}
     ${diagnostic_updater_TARGETS}
     ${rosidl_typesupport_cpp_TARGETS}
