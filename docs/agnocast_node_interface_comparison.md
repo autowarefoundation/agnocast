@@ -12,8 +12,9 @@ Since `rclcpp::Node` is composed of ten modular node interfaces, this document o
 **Key Characteristics of agnocast::Node**:
 
 - `agnocast::Node` is a node implementation that bypasses the RMW layer entirely (e.g., it does not create a DDS participant)
-- A process must call `agnocast::init()`, not `rclcpp::init()`, before it creates an `agnocast::Node`
+- A process must call `agnocast::init()` before it creates an `agnocast::Node`. `rclcpp::init()` does not replace it
 - Nodes inheriting from `agnocast::Node` must be executed with Agnocast-only executors (i.e., `AgnocastOnlySingleThreadedExecutor`, `AgnocastOnlyMultiThreadedExecutor` or `AgnocastOnlyCallbackIsolatedExecutor`)
+- `agnocast::Node` and `rclcpp::Node` can be mixed in one process, as the exception to the previous point: call both `rclcpp::init()` and `agnocast::init()`, and run the nodes on `CallbackIsolatedAgnocastExecutor`. The process then has a DDS participant, so the performance benefit is limited
 - Loading `agnocast::Node` into a Component Container is intentionally not supported (see [Section 5](#5-composable-node-considerations))
 
 ---
@@ -411,7 +412,7 @@ Loading `agnocast::Node` into a Component Container is **intentionally not suppo
 - Run the node as a standalone process with an Agnocast-only executor. `agnocast_components_register_node()` generates the executable from a component.
 - If the node has to stay in a container, keep it an `rclcpp::Node` and apply Agnocast per topic.
 
-Nothing rejects such a node when it is loaded, and its publishers and subscriptions may appear to work. However, a container calls `rclcpp::init()` and not `agnocast::init()`, so:
+On Jazzy and later, the executors of `agnocast_component_container` and `agnocast_component_container_mt` throw when an `agnocast::Node` is added. In other cases the node may load, and its publishers and subscriptions may appear to work. However, a container calls `rclcpp::init()` and not `agnocast::init()`, so:
 
 - With `use_sim_time` set to `true`, or with an `agnocast::TransformListener` that spins its own thread (the default), **the whole container process exits**, including the other nodes in it.
 - `agnocast::ok()` always returns `false`, so `wait_for_service()` returns `false` immediately instead of waiting.
