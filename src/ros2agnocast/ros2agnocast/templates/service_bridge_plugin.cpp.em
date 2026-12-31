@@ -6,24 +6,28 @@
 #include "rclcpp/rclcpp.hpp"
 #include "rclcpp/version.h"
 
+#include <exception>
+#include <memory>
+#include <string>
 #include <utility>
 
 #include "@(header_path)"
 
-extern "C" PerformanceServiceBridgeResult create_r2a_service_bridge_@(snake_type_name)(
-  rclcpp::Node::SharedPtr node,
-  const std::string & service_name,
+extern "C" ServiceBridgeEntity create_r2a_service_bridge_@(snake_type_name)(
+  rclcpp::Node::SharedPtr node, const std::string & service_name,
   const rclcpp::QoS & qos /*QoS for the target Agnocast service*/)
 {
   using ServiceT = @(cpp_type);
+  using AgnoClient = agnocast::Client<ServiceT>;
 
-  auto srv_cb_group =
-    node->create_callback_group(rclcpp::CallbackGroupType::Reentrant);
-  auto client_cb_group =
-    node->create_callback_group(rclcpp::CallbackGroupType::Reentrant);
+  // auto_add=false: the bridge manager adds these groups to the executor explicitly, after the
+  // agnocast entities below are created, so they are never classified before their agnocast
+  // subscriptions (created internally by the client/service) exist.
+  auto srv_cb_group = node->create_callback_group(rclcpp::CallbackGroupType::Reentrant, false);
+  auto client_cb_group = node->create_callback_group(rclcpp::CallbackGroupType::Reentrant, false);
 
-  auto agno_client = agnocast::create_client<ServiceT>(
-    node.get(), service_name, qos, client_cb_group);
+  auto agno_client = std::make_shared<AgnoClient>(
+    node.get(), service_name, qos, client_cb_group, agnocast::ClientRole::BridgeInternal);
 
   auto ros_srv = node->create_service<ServiceT>(
     service_name,
@@ -31,17 +35,48 @@ extern "C" PerformanceServiceBridgeResult create_r2a_service_bridge_@(snake_type
       typename rclcpp::Service<ServiceT>::SharedPtr service_handle,
       std::shared_ptr<rmw_request_id_t> request_header,
       typename ServiceT::Request::SharedPtr ros_req) {
-      auto agno_req = agno_client->borrow_loaned_request();
-      *agno_req = *ros_req;
+      // An exception that got out of these callbacks would end the bridge manager, and every bridge
+      // with it.
+      try {
+        auto agno_req = agno_client->borrow_loaned_request();
+        *agno_req = *ros_req;
 
-      agno_client->async_send_request(
-        std::move(agno_req),
-        [service_handle, request_header](typename agnocast::Client<ServiceT>::SharedFuture future) {
-          auto agno_res = future.get();
-          typename ServiceT::Response ros_res;
-          ros_res = *agno_res;
-          service_handle->send_response(*request_header, ros_res);
-        });
+        // The client keeps this callback until the response comes, so it must not keep the service:
+        // the service keeps the client, and a request that never gets a response would keep both.
+        agno_client->async_send_request(
+          std::move(agno_req),
+          [weak_service = std::weak_ptr<rclcpp::Service<ServiceT>>(service_handle),
+           request_header](const typename agnocast::Client<ServiceT>::SharedFuture & future) {
+            auto service_handle = weak_service.lock();
+            if (!service_handle) {
+              return;
+            }
+            try {
+              const auto & agno_res = future.get();
+              service_handle->send_response(*request_header, *agno_res);
+            } catch (const std::exception & e) {
+              RCLCPP_ERROR(
+                agnocast::logger,
+                "Exception while returning a response in the R2A service bridge of '%s': %s",
+                service_handle->get_service_name(), e.what());
+            } catch (...) {
+              RCLCPP_ERROR(
+                agnocast::logger,
+                "Unknown exception while returning a response in the R2A service bridge of '%s'",
+                service_handle->get_service_name());
+            }
+          });
+      } catch (const std::exception & e) {
+        RCLCPP_ERROR(
+          agnocast::logger,
+          "Exception while passing on a request in the R2A service bridge of '%s': %s",
+          service_handle->get_service_name(), e.what());
+      } catch (...) {
+        RCLCPP_ERROR(
+          agnocast::logger,
+          "Unknown exception while passing on a request in the R2A service bridge of '%s'",
+          service_handle->get_service_name());
+      }
     },
 #if RCLCPP_VERSION_MAJOR >= 28
     qos, srv_cb_group);

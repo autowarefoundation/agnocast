@@ -88,7 +88,11 @@ void MultiThreadedAgnocastExecutor::spin()
     exit(EXIT_FAILURE);
   }
 
-  RCPPUTILS_SCOPE_EXIT(this->spinning.store(false););
+  RCPPUTILS_SCOPE_EXIT(this->cancel_requested_.store(false); this->spinning.store(false););
+
+  if (cancel_requested_.load()) {
+    return;
+  }
 
   std::vector<std::thread> threads;
 

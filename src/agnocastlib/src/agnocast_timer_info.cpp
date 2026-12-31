@@ -236,6 +236,11 @@ uint32_t allocate_timer_id()
   return timer_id;
 }
 
+void set_timer_info(TimerBase & timer, std::weak_ptr<TimerInfo> timer_info)
+{
+  timer.timer_info_ = std::move(timer_info);
+}
+
 void register_timer_info(
   uint32_t timer_id, const std::shared_ptr<TimerBase> & timer, std::chrono::nanoseconds period,
   const rclcpp::CallbackGroup::SharedPtr & callback_group, const rclcpp::Clock::SharedPtr & clock)
@@ -272,7 +277,7 @@ void register_timer_info(
     timer_info->timer_fd = create_timer_fd(timer_id, period, clock->get_clock_type());
   }
 
-  timer->set_timer_info(timer_info);
+  set_timer_info(*timer, timer_info);
 
   setup_time_jump_callback(timer_info, clock);
 
@@ -289,7 +294,7 @@ void register_timer_info(
     id2_timer_info[timer_id] = std::move(timer_info);
   }
 
-  EpollUpdateDispatcher::get_instance().request_update_all();
+  EpollUpdateDispatcher::get_instance().request_update_all(callback_group.get());
 }
 
 void handle_timer_event(TimerInfo & timer_info)
@@ -335,6 +340,28 @@ void unregister_timer_info(uint32_t timer_id)
   id2_timer_info.erase(timer_id);
 }
 
+bool group_has_agnocast_timer(const rclcpp::CallbackGroup::SharedPtr & group)
+{
+  std::lock_guard<std::mutex> lock(id2_timer_info_mtx);
+  return std::any_of(id2_timer_info.begin(), id2_timer_info.end(), [&group](const auto & entry) {
+    const auto & timer_info = entry.second;
+    return timer_info && timer_info->callback_group == group;
+  });
+}
+
+std::vector<int64_t> get_agnocast_timer_periods_by_group(
+  const rclcpp::CallbackGroup::SharedPtr & group)
+{
+  std::vector<int64_t> periods;
+  std::lock_guard<std::mutex> lock(id2_timer_info_mtx);
+  for (const auto & [id, timer_info] : id2_timer_info) {
+    if (timer_info && timer_info->callback_group == group) {
+      periods.push_back(timer_info->period_ns.load(std::memory_order_relaxed));
+    }
+  }
+  return periods;
+}
+
 void TimerInfo::set_period(std::chrono::nanoseconds new_period)
 {
   // rcl_timer_exchange_period semantics.
@@ -370,7 +397,9 @@ void TimerEventHandler::prepare_epoll(
       continue;
     }
 
-    if (!timer_info.timer.lock() || !validate_callback_group(timer_info.callback_group)) {
+    // Use expired() instead of lock(): a temporary shared_ptr could become the last
+    // owner and run ~TimerBase() under id2_timer_info_mtx, causing a self-deadlock.
+    if (timer_info.timer.expired() || !validate_callback_group(timer_info.callback_group)) {
       continue;
     }
 
@@ -436,6 +465,8 @@ void TimerEventHandler::handle(EpollEventLocalID event_local_id)
   const void * callable_ptr = callable.get();
   // Create a callable that handles the timer event
   *callable = [timer_info, callable_ptr]() {
+    // Only the tracepoints below use the capture, and they compile out with TRACETOOLS_DISABLED.
+    (void)callable_ptr;
     TRACEPOINT(agnocast_callable_start, callable_ptr);
     handle_timer_event(*timer_info);
     TRACEPOINT(agnocast_callable_end, callable_ptr);
@@ -464,7 +495,9 @@ void ClockEventHandler::prepare_epoll(
       continue;
     }
 
-    if (!timer_info.timer.lock() || !validate_callback_group(timer_info.callback_group)) {
+    // Use expired() instead of lock(): a temporary shared_ptr could become the last
+    // owner and run ~TimerBase() under id2_timer_info_mtx, causing a self-deadlock.
+    if (timer_info.timer.expired() || !validate_callback_group(timer_info.callback_group)) {
       continue;
     }
 
@@ -530,6 +563,8 @@ void ClockEventHandler::handle(EpollEventLocalID event_local_id)
   const void * callable_ptr = callable.get();
 
   *callable = [timer_info, callable_ptr]() {
+    // Only the tracepoints below use the capture, and they compile out with TRACETOOLS_DISABLED.
+    (void)callable_ptr;
     TRACEPOINT(agnocast_callable_start, callable_ptr);
     handle_timer_event(*timer_info);
     TRACEPOINT(agnocast_callable_end, callable_ptr);

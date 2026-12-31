@@ -2,6 +2,37 @@
 Changelog for package agnocast_ioctl_wrapper
 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 
+3.0.0 (2026-12-24)
+------------------
+* fix(agnocast_kmod): lower MAX_TOPIC_LOCAL_ID to 15936 so that a message entry fits in kmalloc-2k (`#1791 <https://github.com/tier4/agnocast/issues/1791>`_)
+* fix: install headers into per-package include directories (`#1731 <https://github.com/tier4/agnocast/issues/1731>`_)
+* fix(agnocast_kmod, agnocastlib)[needs minor version update]: keep each publisher's history in a transient-local bridge receiver and count its ROS 2 subscribers once its writer has matched them (`#1767 <https://github.com/tier4/agnocast/issues/1767>`_)
+* feat(agnocast_kmod, agnocastlib)[needs minor version update]: follow the other side's depth in the service bridges and bridge the parameter services up front (`#1752 <https://github.com/tier4/agnocast/issues/1752>`_)
+* feat(agnocast_kmod, agnocastlib)[needs minor version update]: follow the ROS 2 side's depth and keep each publisher's history in the bridge (`#1750 <https://github.com/tier4/agnocast/issues/1750>`_)
+* feat(agnocast_kmod, agnocastlib)[needs minor version update]: bridge each QoS group of a topic apart (`#1749 <https://github.com/tier4/agnocast/issues/1749>`_)
+* feat(agnocast_kmod, agnocastlib)[needs minor version update]: add an ioctl that lists a topic's endpoints (`#1742 <https://github.com/tier4/agnocast/issues/1742>`_)
+* refactor: replace ament_target_dependencies with target_link_libraries (`#1730 <https://github.com/tier4/agnocast/issues/1730>`_)
+* fix(agnocast_kmod): raise MAX_TOPIC_LOCAL_ID, MAX_TOPIC_NUM and MAX_NODE_NUM (`#1710 <https://github.com/tier4/agnocast/issues/1710>`_)
+* Implement agnocast_ioctl_abi.h for shared ioctl definitions (`#1654 <https://github.com/tier4/agnocast/issues/1654>`_)
+
+2.4.2 (2026-11-11)
+------------------
+* fix(agnocast_kmod): raise MAX_TOPIC_NUM to 4096 (`#1693 <https://github.com/tier4/agnocast/issues/1693>`_)
+
+2.4.1 (2026-09-25)
+------------------
+* fix(agnocast_kmod): skip response topics and raise the topic list limit (`#1617 <https://github.com/tier4/agnocast/issues/1617>`_)
+
+2.4.0 (2026-09-01)
+------------------
+* perf(agnocastlib)[need-minor-update]: exec the discovery agent directly instead of via ros2 run (`#1473 <https://github.com/tier4/agnocast/issues/1473>`_)
+* feat(agnocast_ioctl_wrapper, ros2agnocast_discovery_agent): register renamed domain bridge rules from the YAML remap field (`#1437 <https://github.com/tier4/agnocast/issues/1437>`_)
+* feat(agnocast_kmod)[needs minor version update]: support cross-domain topic rename in the domain bridge (`#1436 <https://github.com/tier4/agnocast/issues/1436>`_)
+* feat(agnocast_ioctl_wrapper, ros2agnocast_discovery_agent): claim the discovery-agent singleton via the kmod (`#1427 <https://github.com/tier4/agnocast/issues/1427>`_)
+* feat(agnocast_ioctl_wrapper, ros2agnocast_discovery_agent): register domain bridge rules from YAML (`#1418 <https://github.com/tier4/agnocast/issues/1418>`_)
+* feat(agnocast_ioctl_wrapper, ros2agnocast_discovery_agent): make cross-NS discovery and bridge decisions domain-aware (`#1410 <https://github.com/tier4/agnocast/issues/1410>`_)
+* feat(agnocast_kmod, agnocast_ioctl_wrapper)[needs minor version update]: make the kmod domain-aware (topic ioctls + bridge-manager spawn) (`#1409 <https://github.com/tier4/agnocast/issues/1409>`_)
+
 2.3.5 (2026-06-09)
 ------------------
 

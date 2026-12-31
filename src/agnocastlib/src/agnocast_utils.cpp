@@ -1,7 +1,7 @@
 #include "agnocast/agnocast_utils.hpp"
 
-#include "agnocast/agnocast_mq.hpp"
 #include "agnocast/node/agnocast_node.hpp"
+#include "rclcpp/typesupport_helpers.hpp"
 
 #include <sys/stat.h>
 
@@ -9,7 +9,10 @@
 #include <cstdlib>
 #include <cstring>
 #include <limits>
+#include <map>
+#include <mutex>
 #include <system_error>
+#include <utility>
 
 namespace agnocast
 {
@@ -51,47 +54,6 @@ void validate_ld_preload()
   }
 }
 
-static std::string create_mq_name(
-  const std::string & header, const std::string & topic_name, const topic_local_id_t id)
-{
-  if (topic_name.length() == 0 || topic_name[0] != '/') {
-    RCLCPP_ERROR(logger, "create_mq_name failed");
-    close(agnocast_fd);
-    exit(EXIT_FAILURE);
-  }
-
-  std::string mq_name = topic_name;
-  mq_name[0] = '@';
-  mq_name = header + mq_name + "@" + std::to_string(id);
-
-  // As a mq_name, '/' cannot be used
-  for (size_t i = 1; i < mq_name.size(); i++) {
-    if (mq_name[i] == '/') {
-      mq_name[i] = '_';
-    }
-  }
-
-  return mq_name;
-}
-
-std::string create_mq_name_for_agnocast_publish(
-  const std::string & topic_name, const topic_local_id_t id)
-{
-  return create_mq_name("/agnocast", topic_name, id);
-}
-
-// MQ-name suffix that scopes the per-IPC-namespace performance bridge by domain.
-// An unset OR empty ROS_DOMAIN_ID means "no domain" (no suffix), keeping this in
-// sync with the Python discovery agent (bridge_decider._bridge_mq_name).
-static std::string performance_domain_suffix()
-{
-  const char * domain_id = getenv("ROS_DOMAIN_ID");
-  if (domain_id == nullptr || *domain_id == '\0') {
-    return "";
-  }
-  return "_d" + std::string(domain_id);
-}
-
 uint32_t get_ros_domain_id()
 {
   const char * domain_id_env = getenv("ROS_DOMAIN_ID");
@@ -109,13 +71,40 @@ uint32_t get_ros_domain_id()
   return static_cast<uint32_t>(value);
 }
 
-std::string create_mq_name_for_bridge(const pid_t pid)
+// UDS-address suffix that scopes the per-IPC-namespace bridge listener by domain.
+// The kmod keys the bridge manager on the *parsed* domain, so this must use
+// get_ros_domain_id() and not the raw env string. Domain 0 takes no suffix,
+// matching the Python discovery agent (bridge_decider._bridge_uds_addr).
+static std::string bridge_domain_suffix()
 {
-  std::string name = "/agnocast_bridge_manager@" + std::to_string(pid);
-  if (pid == PERFORMANCE_BRIDGE_VIRTUAL_PID) {
-    name += performance_domain_suffix();
+  const uint32_t domain_id = get_ros_domain_id();
+  if (domain_id == 0) {
+    return "";
   }
-  return name;
+  return "_d" + std::to_string(domain_id);
+}
+
+std::string create_uds_addr_for_bridge_request()
+{
+  // Abstract-namespace UDS address is prefixed with '\0' and its length is
+  // scoped by the socklen_t passed to bind()/sendto() (no trailing NUL).
+  std::string addr;
+  addr.push_back('\0');
+  addr += "agnocast_bridge_manager_";
+  addr += std::to_string(get_self_ipc_ns_inode());
+  addr += bridge_domain_suffix();
+  return addr;
+}
+
+// Must stay in sync with _bridge_status_socket_addr() in agnocast_bridge_daemon_status.py
+std::string create_uds_addr_for_bridge_status()
+{
+  std::string addr;
+  addr.push_back('\0');
+  addr += "agnocast_bridge_status_";
+  addr += std::to_string(get_self_ipc_ns_inode());
+  addr += bridge_domain_suffix();
+  return addr;
 }
 
 uint64_t get_self_ipc_ns_inode()
@@ -140,9 +129,11 @@ std::string create_service_request_topic_name(const std::string & service_name)
 }
 
 std::string create_service_response_topic_name(
-  const std::string & service_name, const std::string & client_node_name)
+  const std::string & service_name, const std::string & client_node_name,
+  const topic_local_id_t client_publisher_id)
 {
-  return "/AGNOCAST_SRV_RESPONSE" + service_name + "_SEP_" + client_node_name;
+  return "/AGNOCAST_SRV_RESPONSE" + service_name + "_SEP_" + client_node_name + "_SEP_" +
+         std::to_string(client_publisher_id);
 }
 
 uint64_t agnocast_get_timestamp()
@@ -154,6 +145,34 @@ uint64_t agnocast_get_timestamp()
 const void * get_node_base_address(agnocast::Node * node)
 {
   return static_cast<const void *>(node->get_node_base_interface().get());
+}
+
+const void * get_node_base_address(rclcpp::Node * node)
+{
+  return static_cast<const void *>(
+    node->get_node_base_interface()->get_shared_rcl_node_handle().get());
+}
+
+std::shared_ptr<rcpputils::SharedLibrary> get_typesupport_library_cached(
+  const std::string & type, const std::string & typesupport_identifier)
+{
+  static std::mutex mtx;
+  static std::map<std::pair<std::string, std::string>, std::shared_ptr<rcpputils::SharedLibrary>>
+    libraries;
+  const std::pair<std::string, std::string> key{
+    type.substr(0, type.find('/')), typesupport_identifier};
+  {
+    std::lock_guard<std::mutex> lock(mtx);
+    if (const auto it = libraries.find(key); it != libraries.end()) {
+      return it->second;
+    }
+  }
+  // Looked up outside the lock, as it walks every AMENT_PREFIX_PATH prefix: other threads making
+  // endpoints of other packages need not wait. Two threads looking up the same package both load
+  // it; the first one stored is kept. Throws as rclcpp does for an unknown type.
+  auto library = rclcpp::get_typesupport_library(type, typesupport_identifier);
+  std::lock_guard<std::mutex> lock(mtx);
+  return libraries.try_emplace(key, std::move(library)).first->second;
 }
 
 }  // namespace agnocast

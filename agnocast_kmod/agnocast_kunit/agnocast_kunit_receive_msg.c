@@ -3,6 +3,7 @@
 
 #include "../agnocast.h"
 #include "../agnocast_memory_allocator.h"
+#include "agnocast_kunit_helpers.h"
 
 #include <kunit/test.h>
 #include <linux/delay.h>
@@ -14,46 +15,60 @@ static bool IS_RELIABLE = true;
 static bool IGNORE_LOCAL_PUBLICATIONS = false;
 static bool IS_BRIDGE = false;
 
-static topic_local_id_t subscriber_ids_buf[MAX_SUBSCRIBER_NUM];
-
 // Small buffer size for KUnit tests to avoid exceeding kernel stack frame limits.
 #define KUNIT_PUB_SHM_BUF_SIZE 4
+
+static void setup_subscriber_impl(
+  struct kunit * test, const pid_t subscriber_pid, const uint32_t qos_depth,
+  const bool is_transient_local, const uint32_t domain_id, const bool sub_is_bridge,
+  topic_local_id_t * subscriber_id)
+{
+  *subscriber_id = agnocast_kunit_setup_one_subscriber(
+    test, TOPIC_NAME, NODE_NAME, subscriber_pid, qos_depth, is_transient_local, IS_RELIABLE,
+    IS_TAKE_SUB, IGNORE_LOCAL_PUBLICATIONS, sub_is_bridge, -1, domain_id);
+}
 
 static void setup_one_subscriber(
   struct kunit * test, pid_t subscriber_pid, uint32_t qos_depth, bool is_transient_local,
   topic_local_id_t * subscriber_id)
 {
-  union ioctl_add_process_args add_process_args;
-  int ret1 = agnocast_ioctl_add_process(
-    subscriber_pid, current->nsproxy->ipc_ns, false, 0, &add_process_args);
+  setup_subscriber_impl(
+    test, subscriber_pid, qos_depth, is_transient_local, 0, IS_BRIDGE, subscriber_id);
+}
 
-  union ioctl_add_subscriber_args add_subscriber_args;
-  int ret2 = agnocast_ioctl_add_subscriber(
-    TOPIC_NAME, current->nsproxy->ipc_ns, NODE_NAME, subscriber_pid, qos_depth, is_transient_local,
-    IS_RELIABLE, IS_TAKE_SUB, IGNORE_LOCAL_PUBLICATIONS, IS_BRIDGE, &add_subscriber_args);
-  *subscriber_id = add_subscriber_args.ret_id;
+// RECEIVE resolves the wrapper by the caller's domain, so the subscriber of a cross-domain case
+// has to be current->tgid.
+static void setup_current_subscriber_in_domain(
+  struct kunit * test, const uint32_t domain_id, const bool sub_is_bridge,
+  topic_local_id_t * subscriber_id)
+{
+  setup_subscriber_impl(test, current->tgid, 1, false, domain_id, sub_is_bridge, subscriber_id);
+}
 
-  KUNIT_ASSERT_EQ(test, ret1, 0);
-  KUNIT_ASSERT_EQ(test, ret2, 0);
+static void setup_publisher_impl(
+  struct kunit * test, const pid_t publisher_pid, const uint32_t qos_depth,
+  const bool is_transient_local, const uint32_t domain_id, const bool pub_is_bridge,
+  topic_local_id_t * publisher_id, uint64_t * ret_addr)
+{
+  *ret_addr = agnocast_kunit_setup_process(test, publisher_pid, domain_id);
+  *publisher_id = agnocast_kunit_setup_publisher(
+    test, TOPIC_NAME, NODE_NAME, publisher_pid, qos_depth, is_transient_local, pub_is_bridge);
 }
 
 static void setup_one_publisher(
   struct kunit * test, pid_t publisher_pid, uint32_t qos_depth, bool is_transient_local,
   topic_local_id_t * publisher_id, uint64_t * ret_addr)
 {
-  union ioctl_add_process_args add_process_args;
-  int ret1 = agnocast_ioctl_add_process(
-    publisher_pid, current->nsproxy->ipc_ns, false, 0, &add_process_args);
-  *ret_addr = add_process_args.ret_addr;
+  setup_publisher_impl(
+    test, publisher_pid, qos_depth, is_transient_local, 0, IS_BRIDGE, publisher_id, ret_addr);
+}
 
-  union ioctl_add_publisher_args add_publisher_args;
-  int ret2 = agnocast_ioctl_add_publisher(
-    TOPIC_NAME, current->nsproxy->ipc_ns, NODE_NAME, publisher_pid, qos_depth, is_transient_local,
-    IS_BRIDGE, &add_publisher_args);
-  *publisher_id = add_publisher_args.ret_id;
-
-  KUNIT_ASSERT_EQ(test, ret1, 0);
-  KUNIT_ASSERT_EQ(test, ret2, 0);
+static void setup_publisher_in_domain(
+  struct kunit * test, const pid_t publisher_pid, const uint32_t domain_id,
+  const bool pub_is_bridge, topic_local_id_t * publisher_id, uint64_t * ret_addr)
+{
+  setup_publisher_impl(
+    test, publisher_pid, 1, false, domain_id, pub_is_bridge, publisher_id, ret_addr);
 }
 
 void test_case_receive_msg_no_topic_when_receive(struct kunit * test)
@@ -136,8 +151,7 @@ void test_case_receive_msg_receive_one(struct kunit * test)
 
   union ioctl_publish_msg_args ioctl_publish_msg_ret;
   int ret1 = agnocast_ioctl_publish_msg(
-    TOPIC_NAME, current->nsproxy->ipc_ns, publisher_id, ret_addr, subscriber_ids_buf,
-    ARRAY_SIZE(subscriber_ids_buf), &ioctl_publish_msg_ret);
+    TOPIC_NAME, current->nsproxy->ipc_ns, publisher_id, ret_addr, &ioctl_publish_msg_ret);
   KUNIT_ASSERT_EQ(test, ret1, 0);
 
   union ioctl_receive_msg_args ioctl_receive_msg_ret;
@@ -161,7 +175,7 @@ void test_case_receive_msg_receive_one(struct kunit * test)
   KUNIT_EXPECT_EQ(test, pub_shm_infos[0].shm_addr, ret_addr);
 }
 
-void test_case_receive_msg_sub_qos_depth_smaller_than_publish_num_smaller_than_pub_qos_depth(
+void test_case_receive_msg_sub_qos_smaller_than_publish_num_smaller_than_pub_qos(
   struct kunit * test)
 {
   // Arrange
@@ -181,13 +195,11 @@ void test_case_receive_msg_sub_qos_depth_smaller_than_publish_num_smaller_than_p
 
   union ioctl_publish_msg_args ioctl_publish_msg_ret1;
   int ret1 = agnocast_ioctl_publish_msg(
-    TOPIC_NAME, current->nsproxy->ipc_ns, publisher_id, ret_addr, subscriber_ids_buf,
-    ARRAY_SIZE(subscriber_ids_buf), &ioctl_publish_msg_ret1);
+    TOPIC_NAME, current->nsproxy->ipc_ns, publisher_id, ret_addr, &ioctl_publish_msg_ret1);
   KUNIT_ASSERT_EQ(test, ret1, 0);
   union ioctl_publish_msg_args ioctl_publish_msg_ret2;
   int ret2 = agnocast_ioctl_publish_msg(
-    TOPIC_NAME, current->nsproxy->ipc_ns, publisher_id, ret_addr + 1, subscriber_ids_buf,
-    ARRAY_SIZE(subscriber_ids_buf), &ioctl_publish_msg_ret2);
+    TOPIC_NAME, current->nsproxy->ipc_ns, publisher_id, ret_addr + 1, &ioctl_publish_msg_ret2);
   KUNIT_ASSERT_EQ(test, ret2, 0);
 
   union ioctl_receive_msg_args ioctl_receive_msg_ret;
@@ -212,7 +224,7 @@ void test_case_receive_msg_sub_qos_depth_smaller_than_publish_num_smaller_than_p
   KUNIT_EXPECT_EQ(test, pub_shm_infos[0].shm_addr, ret_addr);
 }
 
-void test_case_receive_msg_publish_num_smaller_than_sub_qos_depth_smaller_than_pub_qos_depth(
+void test_case_receive_msg_publish_num_smaller_than_sub_qos_smaller_than_pub_qos(
   struct kunit * test)
 {
   // Arrange
@@ -232,8 +244,7 @@ void test_case_receive_msg_publish_num_smaller_than_sub_qos_depth_smaller_than_p
 
   union ioctl_publish_msg_args ioctl_publish_msg_ret;
   int ret1 = agnocast_ioctl_publish_msg(
-    TOPIC_NAME, current->nsproxy->ipc_ns, publisher_id, ret_addr, subscriber_ids_buf,
-    ARRAY_SIZE(subscriber_ids_buf), &ioctl_publish_msg_ret);
+    TOPIC_NAME, current->nsproxy->ipc_ns, publisher_id, ret_addr, &ioctl_publish_msg_ret);
   KUNIT_ASSERT_EQ(test, ret1, 0);
 
   union ioctl_receive_msg_args ioctl_receive_msg_ret;
@@ -257,7 +268,7 @@ void test_case_receive_msg_publish_num_smaller_than_sub_qos_depth_smaller_than_p
   KUNIT_EXPECT_EQ(test, pub_shm_infos[0].shm_addr, ret_addr);
 }
 
-void test_case_receive_msg_sub_qos_depth_smaller_than_pub_qos_depth_smaller_than_publish_num(
+void test_case_receive_msg_sub_qos_smaller_than_pub_qos_smaller_than_publish_num(
   struct kunit * test)
 {
   // Arrange
@@ -278,14 +289,13 @@ void test_case_receive_msg_sub_qos_depth_smaller_than_pub_qos_depth_smaller_than
   for (int i = 0; i < publisher_qos_depth; i++) {
     union ioctl_publish_msg_args ioctl_publish_msg_ret;
     int ret = agnocast_ioctl_publish_msg(
-      TOPIC_NAME, current->nsproxy->ipc_ns, publisher_id, ret_addr + i, subscriber_ids_buf,
-      ARRAY_SIZE(subscriber_ids_buf), &ioctl_publish_msg_ret);
+      TOPIC_NAME, current->nsproxy->ipc_ns, publisher_id, ret_addr + i, &ioctl_publish_msg_ret);
     KUNIT_ASSERT_EQ(test, ret, 0);
   }
   union ioctl_publish_msg_args ioctl_publish_msg_ret;
   int ret1 = agnocast_ioctl_publish_msg(
     TOPIC_NAME, current->nsproxy->ipc_ns, publisher_id, ret_addr + publisher_qos_depth + 1,
-    subscriber_ids_buf, ARRAY_SIZE(subscriber_ids_buf), &ioctl_publish_msg_ret);
+    &ioctl_publish_msg_ret);
   KUNIT_ASSERT_EQ(test, ret1, 0);
 
   union ioctl_receive_msg_args ioctl_receive_msg_ret;
@@ -309,7 +319,7 @@ void test_case_receive_msg_sub_qos_depth_smaller_than_pub_qos_depth_smaller_than
   KUNIT_EXPECT_EQ(test, pub_shm_infos[0].shm_addr, ret_addr);
 }
 
-void test_case_receive_msg_publish_num_and_sub_qos_depth_and_pub_qos_depth_are_all_max_receive_num(
+void test_case_receive_msg_publish_num_and_sub_qos_and_pub_qos_are_all_max_receive_num(
   struct kunit * test)
 {
   // Arrange
@@ -330,14 +340,12 @@ void test_case_receive_msg_publish_num_and_sub_qos_depth_and_pub_qos_depth_are_a
   for (int i = 0; i < MAX_RECEIVE_NUM - 1; i++) {
     union ioctl_publish_msg_args ioctl_publish_msg_ret;
     int ret = agnocast_ioctl_publish_msg(
-      TOPIC_NAME, current->nsproxy->ipc_ns, publisher_id, ret_addr, subscriber_ids_buf,
-      ARRAY_SIZE(subscriber_ids_buf), &ioctl_publish_msg_ret);
+      TOPIC_NAME, current->nsproxy->ipc_ns, publisher_id, ret_addr, &ioctl_publish_msg_ret);
     KUNIT_ASSERT_EQ(test, ret, 0);
   }
   union ioctl_publish_msg_args ioctl_publish_msg_ret;
   int ret = agnocast_ioctl_publish_msg(
-    TOPIC_NAME, current->nsproxy->ipc_ns, publisher_id, ret_addr, subscriber_ids_buf,
-    ARRAY_SIZE(subscriber_ids_buf), &ioctl_publish_msg_ret);
+    TOPIC_NAME, current->nsproxy->ipc_ns, publisher_id, ret_addr, &ioctl_publish_msg_ret);
   KUNIT_ASSERT_EQ(test, ret, 0);
 
   union ioctl_receive_msg_args ioctl_receive_msg_ret;
@@ -380,8 +388,7 @@ void test_case_receive_msg_qos_depth_larger_than_max_receive_num(struct kunit * 
   for (uint32_t i = 0; i < qos_depth; i++) {
     union ioctl_publish_msg_args ioctl_publish_msg_ret;
     int ret = agnocast_ioctl_publish_msg(
-      TOPIC_NAME, current->nsproxy->ipc_ns, publisher_id, ret_addr + i, subscriber_ids_buf,
-      ARRAY_SIZE(subscriber_ids_buf), &ioctl_publish_msg_ret);
+      TOPIC_NAME, current->nsproxy->ipc_ns, publisher_id, ret_addr + i, &ioctl_publish_msg_ret);
     KUNIT_ASSERT_EQ(test, ret, 0);
     if (i == 0) {
       first_entry_id = ioctl_publish_msg_ret.ret_entry_id;
@@ -424,7 +431,62 @@ void test_case_receive_msg_qos_depth_larger_than_max_receive_num(struct kunit * 
     last_entry_id);
 }
 
-void test_case_receive_msg_transient_local_sub_qos_and_pub_qos_and_publish_num_are_all_equal(
+void test_case_receive_msg_qos_window_wraps_twice(struct kunit * test)
+{
+  const uint32_t qos_depth = MAX_RECEIVE_NUM * 2 + 3;
+  const uint32_t publish_num = qos_depth + 2;
+  topic_local_id_t publisher_id, subscriber_id;
+  uint64_t ret_addr;
+  setup_one_publisher(test, 1000, publish_num, false, &publisher_id, &ret_addr);
+  setup_one_subscriber(test, 2000, qos_depth, false, &subscriber_id);
+
+  int64_t first_entry_id = -1;
+  for (uint32_t i = 0; i < publish_num; ++i) {
+    union ioctl_publish_msg_args publish_ret;
+    KUNIT_ASSERT_EQ(
+      test,
+      agnocast_ioctl_publish_msg(
+        TOPIC_NAME, current->nsproxy->ipc_ns, publisher_id, ret_addr + i, &publish_ret),
+      0);
+    if (i == 0) {
+      first_entry_id = publish_ret.ret_entry_id;
+    }
+  }
+
+  // The two oldest publications are outside the subscriber's QoS window.
+  uint32_t received = 0;
+  while (received < qos_depth) {
+    union ioctl_receive_msg_args receive_ret;
+    struct publisher_shm_info pub_shm_infos[KUNIT_PUB_SHM_BUF_SIZE] = {0};
+    KUNIT_ASSERT_EQ(
+      test,
+      agnocast_ioctl_receive_msg(
+        TOPIC_NAME, current->nsproxy->ipc_ns, subscriber_id, pub_shm_infos, KUNIT_PUB_SHM_BUF_SIZE,
+        &receive_ret),
+      0);
+    const uint32_t expected = min_t(uint32_t, qos_depth - received, MAX_RECEIVE_NUM);
+    KUNIT_ASSERT_EQ(test, receive_ret.ret_entry_num, expected);
+    for (uint32_t i = 0; i < expected; ++i) {
+      KUNIT_EXPECT_EQ(test, receive_ret.ret_entry_ids[i], first_entry_id + 2 + received + i);
+      KUNIT_EXPECT_EQ(test, receive_ret.ret_entry_addrs[i], ret_addr + 2 + received + i);
+    }
+    received += expected;
+    KUNIT_EXPECT_EQ(test, receive_ret.ret_call_again, received < qos_depth);
+  }
+
+  union ioctl_receive_msg_args receive_ret;
+  struct publisher_shm_info pub_shm_infos[KUNIT_PUB_SHM_BUF_SIZE] = {0};
+  KUNIT_ASSERT_EQ(
+    test,
+    agnocast_ioctl_receive_msg(
+      TOPIC_NAME, current->nsproxy->ipc_ns, subscriber_id, pub_shm_infos, KUNIT_PUB_SHM_BUF_SIZE,
+      &receive_ret),
+    0);
+  KUNIT_EXPECT_EQ(test, receive_ret.ret_entry_num, 0);
+  KUNIT_EXPECT_FALSE(test, receive_ret.ret_call_again);
+}
+
+void test_case_receive_msg_transient_sub_qos_and_pub_qos_and_publish_num_are_all_equal(
   struct kunit * test)
 {
   // Arrange
@@ -439,8 +501,7 @@ void test_case_receive_msg_transient_local_sub_qos_and_pub_qos_and_publish_num_a
 
   union ioctl_publish_msg_args ioctl_publish_msg_ret;
   int ret1 = agnocast_ioctl_publish_msg(
-    TOPIC_NAME, current->nsproxy->ipc_ns, publisher_id, ret_addr, subscriber_ids_buf,
-    ARRAY_SIZE(subscriber_ids_buf), &ioctl_publish_msg_ret);
+    TOPIC_NAME, current->nsproxy->ipc_ns, publisher_id, ret_addr, &ioctl_publish_msg_ret);
   KUNIT_ASSERT_EQ(test, ret1, 0);
 
   topic_local_id_t subscriber_id;
@@ -470,7 +531,7 @@ void test_case_receive_msg_transient_local_sub_qos_and_pub_qos_and_publish_num_a
   KUNIT_EXPECT_EQ(test, pub_shm_infos[0].shm_addr, ret_addr);
 }
 
-void test_case_receive_msg_transient_local_sub_qos_smaller_than_pub_qos_smaller_than_publish_num(
+void test_case_receive_msg_transient_sub_qos_smaller_than_pub_qos_smaller_than_publish_num(
   struct kunit * test)
 {
   // Arrange
@@ -485,20 +546,17 @@ void test_case_receive_msg_transient_local_sub_qos_smaller_than_pub_qos_smaller_
 
   union ioctl_publish_msg_args ioctl_publish_msg_ret1;
   int ret1 = agnocast_ioctl_publish_msg(
-    TOPIC_NAME, current->nsproxy->ipc_ns, publisher_id, ret_addr, subscriber_ids_buf,
-    ARRAY_SIZE(subscriber_ids_buf), &ioctl_publish_msg_ret1);
+    TOPIC_NAME, current->nsproxy->ipc_ns, publisher_id, ret_addr, &ioctl_publish_msg_ret1);
   KUNIT_ASSERT_EQ(test, ret1, 0);
 
   union ioctl_publish_msg_args ioctl_publish_msg_ret2;
   int ret2 = agnocast_ioctl_publish_msg(
-    TOPIC_NAME, current->nsproxy->ipc_ns, publisher_id, ret_addr + 1, subscriber_ids_buf,
-    ARRAY_SIZE(subscriber_ids_buf), &ioctl_publish_msg_ret2);
+    TOPIC_NAME, current->nsproxy->ipc_ns, publisher_id, ret_addr + 1, &ioctl_publish_msg_ret2);
   KUNIT_ASSERT_EQ(test, ret2, 0);
 
   union ioctl_publish_msg_args ioctl_publish_msg_ret3;
   int ret3 = agnocast_ioctl_publish_msg(
-    TOPIC_NAME, current->nsproxy->ipc_ns, publisher_id, ret_addr, subscriber_ids_buf,
-    ARRAY_SIZE(subscriber_ids_buf), &ioctl_publish_msg_ret3);
+    TOPIC_NAME, current->nsproxy->ipc_ns, publisher_id, ret_addr, &ioctl_publish_msg_ret3);
   KUNIT_ASSERT_EQ(test, ret3, 0);
 
   topic_local_id_t subscriber_id;
@@ -529,7 +587,7 @@ void test_case_receive_msg_transient_local_sub_qos_smaller_than_pub_qos_smaller_
   KUNIT_EXPECT_EQ(test, pub_shm_infos[0].shm_addr, ret_addr);
 }
 
-void test_case_receive_msg_transient_local_sub_qos_smaller_than_publish_num_smaller_than_pub_qos(
+void test_case_receive_msg_transient_sub_qos_smaller_than_publish_num_smaller_than_pub_qos(
   struct kunit * test)
 {
   // Arrange
@@ -544,14 +602,12 @@ void test_case_receive_msg_transient_local_sub_qos_smaller_than_publish_num_smal
 
   union ioctl_publish_msg_args ioctl_publish_msg_ret1;
   int ret1 = agnocast_ioctl_publish_msg(
-    TOPIC_NAME, current->nsproxy->ipc_ns, publisher_id, ret_addr, subscriber_ids_buf,
-    ARRAY_SIZE(subscriber_ids_buf), &ioctl_publish_msg_ret1);
+    TOPIC_NAME, current->nsproxy->ipc_ns, publisher_id, ret_addr, &ioctl_publish_msg_ret1);
   KUNIT_ASSERT_EQ(test, ret1, 0);
 
   union ioctl_publish_msg_args ioctl_publish_msg_ret2;
   int ret2 = agnocast_ioctl_publish_msg(
-    TOPIC_NAME, current->nsproxy->ipc_ns, publisher_id, ret_addr + 1, subscriber_ids_buf,
-    ARRAY_SIZE(subscriber_ids_buf), &ioctl_publish_msg_ret2);
+    TOPIC_NAME, current->nsproxy->ipc_ns, publisher_id, ret_addr + 1, &ioctl_publish_msg_ret2);
   KUNIT_ASSERT_EQ(test, ret2, 0);
 
   topic_local_id_t subscriber_id;
@@ -582,7 +638,7 @@ void test_case_receive_msg_transient_local_sub_qos_smaller_than_publish_num_smal
   KUNIT_EXPECT_EQ(test, pub_shm_infos[0].shm_addr, ret_addr);
 }
 
-void test_case_receive_msg_transient_local_publish_num_smaller_than_sub_qos_smaller_than_pub_qos(
+void test_case_receive_msg_transient_publish_num_smaller_than_sub_qos_smaller_than_pub_qos(
   struct kunit * test)
 {
   // Arrange
@@ -597,14 +653,12 @@ void test_case_receive_msg_transient_local_publish_num_smaller_than_sub_qos_smal
 
   union ioctl_publish_msg_args ioctl_publish_msg_ret1;
   int ret1 = agnocast_ioctl_publish_msg(
-    TOPIC_NAME, current->nsproxy->ipc_ns, publisher_id, ret_addr, subscriber_ids_buf,
-    ARRAY_SIZE(subscriber_ids_buf), &ioctl_publish_msg_ret1);
+    TOPIC_NAME, current->nsproxy->ipc_ns, publisher_id, ret_addr, &ioctl_publish_msg_ret1);
   KUNIT_ASSERT_EQ(test, ret1, 0);
 
   union ioctl_publish_msg_args ioctl_publish_msg_ret2;
   int ret2 = agnocast_ioctl_publish_msg(
-    TOPIC_NAME, current->nsproxy->ipc_ns, publisher_id, ret_addr + 1, subscriber_ids_buf,
-    ARRAY_SIZE(subscriber_ids_buf), &ioctl_publish_msg_ret2);
+    TOPIC_NAME, current->nsproxy->ipc_ns, publisher_id, ret_addr + 1, &ioctl_publish_msg_ret2);
   KUNIT_ASSERT_EQ(test, ret2, 0);
 
   topic_local_id_t subscriber_id;
@@ -631,6 +685,228 @@ void test_case_receive_msg_transient_local_publish_num_smaller_than_sub_qos_smal
   KUNIT_EXPECT_EQ(test, ioctl_receive_msg_ret.ret_pub_shm_num, 1);
   KUNIT_EXPECT_EQ(test, pub_shm_infos[0].pid, publisher_pid);
   KUNIT_EXPECT_EQ(test, pub_shm_infos[0].shm_addr, ret_addr);
+}
+
+// qos_depth counts the messages the topic holds, not a span of entry_ids. entry_id is topic-wide
+// while release_msgs_to_meet_depth() drops one publisher's oldest entries and leaves the others
+// alone, so the ids a topic holds have gaps in them, and a depth of 3 still reaches 3 messages
+// across those gaps.
+void test_case_receive_msg_qos_depth_counts_entries_not_entry_ids(struct kunit * test)
+{
+  // Arrange
+  const bool is_transient_local = true;
+
+  topic_local_id_t publisher_id1;
+  uint64_t ret_addr1;
+  const uint32_t publisher1_qos_depth = 1;
+  setup_one_publisher(
+    test, 1000, publisher1_qos_depth, is_transient_local, &publisher_id1, &ret_addr1);
+  union ioctl_publish_msg_args publish_msg_ret;
+  KUNIT_ASSERT_EQ(
+    test,
+    agnocast_ioctl_publish_msg(
+      TOPIC_NAME, current->nsproxy->ipc_ns, publisher_id1, ret_addr1, &publish_msg_ret),
+    0);
+  const int64_t publisher1_entry_id = publish_msg_ret.ret_entry_id;
+
+  // Publishes once more than its depth, so its oldest entry is released and that id is left as a
+  // hole above the entry the other publisher holds.
+  topic_local_id_t publisher_id2;
+  uint64_t ret_addr2;
+  const uint32_t publisher2_qos_depth = 2;
+  setup_one_publisher(
+    test, 1001, publisher2_qos_depth, is_transient_local, &publisher_id2, &ret_addr2);
+  int64_t publisher2_older_entry_id = -1;
+  int64_t publisher2_newer_entry_id = -1;
+  for (uint32_t i = 0; i < publisher2_qos_depth + 1; i++) {
+    KUNIT_ASSERT_EQ(
+      test,
+      agnocast_ioctl_publish_msg(
+        TOPIC_NAME, current->nsproxy->ipc_ns, publisher_id2, ret_addr2 + i, &publish_msg_ret),
+      0);
+    publisher2_older_entry_id = publisher2_newer_entry_id;
+    publisher2_newer_entry_id = publish_msg_ret.ret_entry_id;
+  }
+
+  topic_local_id_t subscriber_id;
+  const uint32_t subscriber_qos_depth = 3;
+  setup_one_subscriber(test, 2000, subscriber_qos_depth, is_transient_local, &subscriber_id);
+
+  union ioctl_receive_msg_args ioctl_receive_msg_ret;
+  struct publisher_shm_info pub_shm_infos[KUNIT_PUB_SHM_BUF_SIZE] = {0};
+
+  // Act
+  int ret = agnocast_ioctl_receive_msg(
+    TOPIC_NAME, current->nsproxy->ipc_ns, subscriber_id, pub_shm_infos, KUNIT_PUB_SHM_BUF_SIZE,
+    &ioctl_receive_msg_ret);
+
+  // Assert
+  KUNIT_EXPECT_EQ(test, ret, 0);
+  KUNIT_EXPECT_EQ(test, ioctl_receive_msg_ret.ret_entry_num, 3);
+  KUNIT_EXPECT_EQ(test, ioctl_receive_msg_ret.ret_entry_ids[0], publisher1_entry_id);
+  KUNIT_EXPECT_EQ(test, ioctl_receive_msg_ret.ret_entry_ids[1], publisher2_older_entry_id);
+  KUNIT_EXPECT_EQ(test, ioctl_receive_msg_ret.ret_entry_ids[2], publisher2_newer_entry_id);
+  KUNIT_EXPECT_EQ(
+    test,
+    agnocast_get_latest_received_entry_id(TOPIC_NAME, current->nsproxy->ipc_ns, subscriber_id),
+    publisher2_newer_entry_id);
+}
+
+void test_case_receive_msg_zero_qos_depth_receives_nothing(struct kunit * test)
+{
+  // Arrange
+  const bool is_transient_local = true;
+
+  topic_local_id_t publisher_id;
+  uint64_t ret_addr;
+  const pid_t publisher_pid = 1000;
+  const uint32_t publisher_qos_depth = 1;
+  setup_one_publisher(
+    test, publisher_pid, publisher_qos_depth, is_transient_local, &publisher_id, &ret_addr);
+  union ioctl_publish_msg_args publish_msg_ret;
+  KUNIT_ASSERT_EQ(
+    test,
+    agnocast_ioctl_publish_msg(
+      TOPIC_NAME, current->nsproxy->ipc_ns, publisher_id, ret_addr, &publish_msg_ret),
+    0);
+
+  topic_local_id_t subscriber_id;
+  const uint32_t subscriber_qos_depth = 0;
+  setup_one_subscriber(test, 2000, subscriber_qos_depth, is_transient_local, &subscriber_id);
+
+  union ioctl_receive_msg_args ioctl_receive_msg_ret;
+  struct publisher_shm_info pub_shm_infos[KUNIT_PUB_SHM_BUF_SIZE] = {0};
+
+  // Act
+  int ret = agnocast_ioctl_receive_msg(
+    TOPIC_NAME, current->nsproxy->ipc_ns, subscriber_id, pub_shm_infos, KUNIT_PUB_SHM_BUF_SIZE,
+    &ioctl_receive_msg_ret);
+
+  // Assert
+  KUNIT_EXPECT_EQ(test, ret, 0);
+  KUNIT_EXPECT_EQ(test, ioctl_receive_msg_ret.ret_entry_num, 0);
+  KUNIT_EXPECT_EQ(test, ioctl_receive_msg_ret.ret_call_again, false);
+  KUNIT_EXPECT_EQ(
+    test,
+    agnocast_get_latest_received_entry_id(TOPIC_NAME, current->nsproxy->ipc_ns, subscriber_id), -1);
+  KUNIT_EXPECT_EQ(test, ioctl_receive_msg_ret.ret_pub_shm_num, 1);
+  KUNIT_EXPECT_EQ(test, pub_shm_infos[0].pid, publisher_pid);
+  KUNIT_EXPECT_EQ(test, pub_shm_infos[0].shm_addr, ret_addr);
+}
+
+void test_case_receive_msg_no_call_again_when_only_undeliverable_entries_remain(struct kunit * test)
+{
+  // Arrange
+  const bool is_transient_local = true;
+  const uint32_t qos_depth = MAX_RECEIVE_NUM;
+  const pid_t subscriber_pid = 2000;
+
+  topic_local_id_t remote_publisher_id;
+  uint64_t remote_ret_addr;
+  setup_one_publisher(
+    test, 1000, qos_depth, is_transient_local, &remote_publisher_id, &remote_ret_addr);
+  union ioctl_publish_msg_args publish_msg_ret;
+  int64_t remote_newest_entry_id = -1;
+  for (uint32_t i = 0; i < qos_depth; i++) {
+    KUNIT_ASSERT_EQ(
+      test,
+      agnocast_ioctl_publish_msg(
+        TOPIC_NAME, current->nsproxy->ipc_ns, remote_publisher_id, remote_ret_addr + i,
+        &publish_msg_ret),
+      0);
+    remote_newest_entry_id = publish_msg_ret.ret_entry_id;
+  }
+
+  // The newest entry belongs to the subscriber's own process, so the walk that delivers the
+  // MAX_RECEIVE_NUM entries below it ends on one it has to skip.
+  topic_local_id_t local_publisher_id;
+  uint64_t local_ret_addr;
+  setup_one_publisher(
+    test, subscriber_pid, 1, is_transient_local, &local_publisher_id, &local_ret_addr);
+  KUNIT_ASSERT_EQ(
+    test,
+    agnocast_ioctl_publish_msg(
+      TOPIC_NAME, current->nsproxy->ipc_ns, local_publisher_id, local_ret_addr, &publish_msg_ret),
+    0);
+
+  const bool ignore_local_publications = true;
+  topic_local_id_t subscriber_id = agnocast_kunit_setup_subscriber(
+    test, TOPIC_NAME, NODE_NAME, subscriber_pid, qos_depth, is_transient_local, IS_RELIABLE,
+    IS_TAKE_SUB, ignore_local_publications, IS_BRIDGE, -1);
+
+  union ioctl_receive_msg_args ioctl_receive_msg_ret;
+  struct publisher_shm_info pub_shm_infos[KUNIT_PUB_SHM_BUF_SIZE] = {0};
+
+  // Act
+  int ret = agnocast_ioctl_receive_msg(
+    TOPIC_NAME, current->nsproxy->ipc_ns, subscriber_id, pub_shm_infos, KUNIT_PUB_SHM_BUF_SIZE,
+    &ioctl_receive_msg_ret);
+
+  // Assert
+  KUNIT_EXPECT_EQ(test, ret, 0);
+  KUNIT_EXPECT_EQ(test, ioctl_receive_msg_ret.ret_entry_num, MAX_RECEIVE_NUM);
+  KUNIT_EXPECT_EQ(test, ioctl_receive_msg_ret.ret_call_again, false);
+  KUNIT_EXPECT_EQ(
+    test,
+    agnocast_get_latest_received_entry_id(TOPIC_NAME, current->nsproxy->ipc_ns, subscriber_id),
+    remote_newest_entry_id);
+}
+
+// qos_depth counts messages the subscriber can be handed: an entry it has to discard (here its
+// own, under ignore_local_publications) does not use up a slot, even as the newest on the topic.
+void test_case_receive_msg_discarded_message_does_not_consume_qos_depth(struct kunit * test)
+{
+  // Arrange
+  const bool is_transient_local = true;
+  const uint32_t qos_depth = 1;
+  const pid_t subscriber_pid = 2000;
+
+  topic_local_id_t remote_publisher_id;
+  uint64_t remote_ret_addr;
+  setup_one_publisher(
+    test, 1000, qos_depth, is_transient_local, &remote_publisher_id, &remote_ret_addr);
+  union ioctl_publish_msg_args remote_publish_ret;
+  KUNIT_ASSERT_EQ(
+    test,
+    agnocast_ioctl_publish_msg(
+      TOPIC_NAME, current->nsproxy->ipc_ns, remote_publisher_id, remote_ret_addr,
+      &remote_publish_ret),
+    0);
+
+  // Published after the remote one, from the subscriber's own process, so it is the newest entry
+  // and the one the subscriber has to skip.
+  topic_local_id_t local_publisher_id;
+  uint64_t local_ret_addr;
+  setup_one_publisher(
+    test, subscriber_pid, qos_depth, is_transient_local, &local_publisher_id, &local_ret_addr);
+  union ioctl_publish_msg_args local_publish_ret;
+  KUNIT_ASSERT_EQ(
+    test,
+    agnocast_ioctl_publish_msg(
+      TOPIC_NAME, current->nsproxy->ipc_ns, local_publisher_id, local_ret_addr, &local_publish_ret),
+    0);
+
+  const bool ignore_local_publications = true;
+  topic_local_id_t subscriber_id = agnocast_kunit_setup_subscriber(
+    test, TOPIC_NAME, NODE_NAME, subscriber_pid, qos_depth, is_transient_local, IS_RELIABLE,
+    IS_TAKE_SUB, ignore_local_publications, IS_BRIDGE, -1);
+
+  union ioctl_receive_msg_args ioctl_receive_msg_ret;
+  struct publisher_shm_info pub_shm_infos[KUNIT_PUB_SHM_BUF_SIZE] = {0};
+
+  // Act
+  int ret = agnocast_ioctl_receive_msg(
+    TOPIC_NAME, current->nsproxy->ipc_ns, subscriber_id, pub_shm_infos, KUNIT_PUB_SHM_BUF_SIZE,
+    &ioctl_receive_msg_ret);
+
+  // Assert
+  KUNIT_EXPECT_EQ(test, ret, 0);
+  KUNIT_EXPECT_EQ(test, ioctl_receive_msg_ret.ret_entry_num, 1);
+  KUNIT_EXPECT_EQ(test, ioctl_receive_msg_ret.ret_entry_ids[0], remote_publish_ret.ret_entry_id);
+  KUNIT_EXPECT_EQ(
+    test,
+    agnocast_get_latest_received_entry_id(TOPIC_NAME, current->nsproxy->ipc_ns, subscriber_id),
+    remote_publish_ret.ret_entry_id);
 }
 
 // ================================================
@@ -674,30 +950,24 @@ void test_case_receive_msg_pubsub_in_same_process(struct kunit * test)
   // Arrange
   const bool is_transient_local = false;
 
-  union ioctl_add_process_args add_process_args;
   const pid_t pid = 1000;
-  int ret1 = agnocast_ioctl_add_process(pid, current->nsproxy->ipc_ns, false, 0, &add_process_args);
-  union ioctl_add_subscriber_args add_subscriber_args;
   const uint32_t subscriber_qos_depth = 10;
-  int ret2 = agnocast_ioctl_add_subscriber(
-    TOPIC_NAME, current->nsproxy->ipc_ns, NODE_NAME, pid, subscriber_qos_depth, is_transient_local,
-    IS_RELIABLE, IS_TAKE_SUB, IGNORE_LOCAL_PUBLICATIONS, IS_BRIDGE, &add_subscriber_args);
-  union ioctl_add_publisher_args add_publisher_args;
   const uint32_t publisher_qos_depth = 10;
-  int ret3 = agnocast_ioctl_add_publisher(
-    TOPIC_NAME, current->nsproxy->ipc_ns, NODE_NAME, pid, publisher_qos_depth, is_transient_local,
-    IS_BRIDGE, &add_publisher_args);
-  KUNIT_ASSERT_EQ(test, ret1, 0);
-  KUNIT_ASSERT_EQ(test, ret2, 0);
-  KUNIT_ASSERT_EQ(test, ret3, 0);
+
+  agnocast_kunit_setup_process(test, pid, 0);
+  topic_local_id_t subscriber_id = agnocast_kunit_setup_subscriber(
+    test, TOPIC_NAME, NODE_NAME, pid, subscriber_qos_depth, is_transient_local, IS_RELIABLE,
+    IS_TAKE_SUB, IGNORE_LOCAL_PUBLICATIONS, IS_BRIDGE, -1);
+  agnocast_kunit_setup_publisher(
+    test, TOPIC_NAME, NODE_NAME, pid, publisher_qos_depth, is_transient_local, IS_BRIDGE);
 
   union ioctl_receive_msg_args ioctl_receive_msg_ret;
   struct publisher_shm_info pub_shm_infos[KUNIT_PUB_SHM_BUF_SIZE] = {0};
 
   // Act
   int ret4 = agnocast_ioctl_receive_msg(
-    TOPIC_NAME, current->nsproxy->ipc_ns, add_subscriber_args.ret_id, pub_shm_infos,
-    KUNIT_PUB_SHM_BUF_SIZE, &ioctl_receive_msg_ret);
+    TOPIC_NAME, current->nsproxy->ipc_ns, subscriber_id, pub_shm_infos, KUNIT_PUB_SHM_BUF_SIZE,
+    &ioctl_receive_msg_ret);
 
   // Assert
   KUNIT_EXPECT_EQ(test, ret4, 0);
@@ -716,22 +986,13 @@ void test_case_receive_msg_2pub_in_same_process(struct kunit * test)
   setup_one_subscriber(
     test, subscriber_pid, subscriber_qos_depth, is_transient_local, &subscriber_id);
 
-  union ioctl_add_process_args add_process_args;
   const pid_t publisher_pid = 1000;
-  int ret1 = agnocast_ioctl_add_process(
-    publisher_pid, current->nsproxy->ipc_ns, false, 0, &add_process_args);
-  union ioctl_add_publisher_args add_publisher_args1;
   const uint32_t publisher_qos_depth = 10;
-  int ret2 = agnocast_ioctl_add_publisher(
-    TOPIC_NAME, current->nsproxy->ipc_ns, NODE_NAME, publisher_pid, publisher_qos_depth,
-    is_transient_local, IS_BRIDGE, &add_publisher_args1);
-  union ioctl_add_publisher_args add_publisher_args2;
-  int ret3 = agnocast_ioctl_add_publisher(
-    TOPIC_NAME, current->nsproxy->ipc_ns, NODE_NAME, publisher_pid, publisher_qos_depth,
-    is_transient_local, IS_BRIDGE, &add_publisher_args2);
-  KUNIT_ASSERT_EQ(test, ret1, 0);
-  KUNIT_ASSERT_EQ(test, ret2, 0);
-  KUNIT_ASSERT_EQ(test, ret3, 0);
+  uint64_t ret_addr = agnocast_kunit_setup_process(test, publisher_pid, 0);
+  agnocast_kunit_setup_publisher(
+    test, TOPIC_NAME, NODE_NAME, publisher_pid, publisher_qos_depth, is_transient_local, IS_BRIDGE);
+  agnocast_kunit_setup_publisher(
+    test, TOPIC_NAME, NODE_NAME, publisher_pid, publisher_qos_depth, is_transient_local, IS_BRIDGE);
 
   union ioctl_receive_msg_args ioctl_receive_msg_ret;
   struct publisher_shm_info pub_shm_infos[KUNIT_PUB_SHM_BUF_SIZE] = {0};
@@ -746,7 +1007,7 @@ void test_case_receive_msg_2pub_in_same_process(struct kunit * test)
   KUNIT_EXPECT_EQ(test, ioctl_receive_msg_ret.ret_entry_num, 0);
   KUNIT_EXPECT_EQ(test, ioctl_receive_msg_ret.ret_pub_shm_num, 1);
   KUNIT_EXPECT_EQ(test, pub_shm_infos[0].pid, publisher_pid);
-  KUNIT_EXPECT_EQ(test, pub_shm_infos[0].shm_addr, add_process_args.ret_addr);
+  KUNIT_EXPECT_EQ(test, pub_shm_infos[0].shm_addr, ret_addr);
 }
 
 void test_case_receive_msg_2sub_in_same_process(struct kunit * test)
@@ -754,25 +1015,17 @@ void test_case_receive_msg_2sub_in_same_process(struct kunit * test)
   // Arrange
   const bool is_transient_local = false;
 
-  union ioctl_add_process_args add_process_args;
   const pid_t subscriber_pid = 2000;
-  int ret1 = agnocast_ioctl_add_process(
-    subscriber_pid, current->nsproxy->ipc_ns, false, 0, &add_process_args);
-  union ioctl_add_subscriber_args add_subscriber_args1;
   const uint32_t subscriber_qos_depth1 = 10;
-  int ret2 = agnocast_ioctl_add_subscriber(
-    TOPIC_NAME, current->nsproxy->ipc_ns, NODE_NAME, subscriber_pid, subscriber_qos_depth1,
-    is_transient_local, IS_RELIABLE, IS_TAKE_SUB, IGNORE_LOCAL_PUBLICATIONS, IS_BRIDGE,
-    &add_subscriber_args1);
-  union ioctl_add_subscriber_args add_subscriber_args2;
   const uint32_t subscriber_qos_depth2 = 1;
-  int ret3 = agnocast_ioctl_add_subscriber(
-    TOPIC_NAME, current->nsproxy->ipc_ns, NODE_NAME, subscriber_pid, subscriber_qos_depth2,
-    is_transient_local, IS_RELIABLE, IS_TAKE_SUB, IGNORE_LOCAL_PUBLICATIONS, IS_BRIDGE,
-    &add_subscriber_args2);
-  KUNIT_ASSERT_EQ(test, ret1, 0);
-  KUNIT_ASSERT_EQ(test, ret2, 0);
-  KUNIT_ASSERT_EQ(test, ret3, 0);
+
+  agnocast_kunit_setup_process(test, subscriber_pid, 0);
+  topic_local_id_t subscriber_id1 = agnocast_kunit_setup_subscriber(
+    test, TOPIC_NAME, NODE_NAME, subscriber_pid, subscriber_qos_depth1, is_transient_local,
+    IS_RELIABLE, IS_TAKE_SUB, IGNORE_LOCAL_PUBLICATIONS, IS_BRIDGE, -1);
+  topic_local_id_t subscriber_id2 = agnocast_kunit_setup_subscriber(
+    test, TOPIC_NAME, NODE_NAME, subscriber_pid, subscriber_qos_depth2, is_transient_local,
+    IS_RELIABLE, IS_TAKE_SUB, IGNORE_LOCAL_PUBLICATIONS, IS_BRIDGE, -1);
 
   topic_local_id_t publisher_id;
   uint64_t ret_addr;
@@ -784,16 +1037,16 @@ void test_case_receive_msg_2sub_in_same_process(struct kunit * test)
   union ioctl_receive_msg_args ioctl_receive_msg_ret;
   struct publisher_shm_info pub_shm_infos[KUNIT_PUB_SHM_BUF_SIZE] = {0};
   int ret4 = agnocast_ioctl_receive_msg(
-    TOPIC_NAME, current->nsproxy->ipc_ns, add_subscriber_args1.ret_id, pub_shm_infos,
-    KUNIT_PUB_SHM_BUF_SIZE, &ioctl_receive_msg_ret);
+    TOPIC_NAME, current->nsproxy->ipc_ns, subscriber_id1, pub_shm_infos, KUNIT_PUB_SHM_BUF_SIZE,
+    &ioctl_receive_msg_ret);
   KUNIT_ASSERT_EQ(test, ret4, 0);
   KUNIT_ASSERT_EQ(test, ioctl_receive_msg_ret.ret_entry_num, 0);
   KUNIT_ASSERT_EQ(test, ioctl_receive_msg_ret.ret_pub_shm_num, 1);
 
   // Act
   int ret5 = agnocast_ioctl_receive_msg(
-    TOPIC_NAME, current->nsproxy->ipc_ns, add_subscriber_args2.ret_id, pub_shm_infos,
-    KUNIT_PUB_SHM_BUF_SIZE, &ioctl_receive_msg_ret);
+    TOPIC_NAME, current->nsproxy->ipc_ns, subscriber_id2, pub_shm_infos, KUNIT_PUB_SHM_BUF_SIZE,
+    &ioctl_receive_msg_ret);
 
   // Assert
   KUNIT_EXPECT_EQ(test, ret5, 0);
@@ -841,6 +1094,51 @@ void test_case_receive_msg_twice(struct kunit * test)
   KUNIT_EXPECT_EQ(test, ioctl_receive_msg_ret.ret_pub_shm_num, 0);
 }
 
+void test_case_receive_msg_pool_linked_through_another_topic(struct kunit * test)
+{
+  // Arrange
+  const char * other_topic_name = "/kunit_test_topic_other";
+  const bool is_transient_local = false;
+  const uint32_t qos_depth = 10;
+  const pid_t publisher_pid = 1000;
+  const pid_t subscriber_pid = 2000;
+  uint64_t ret_addr = agnocast_kunit_setup_process(test, publisher_pid, 0);
+  agnocast_kunit_setup_process(test, subscriber_pid, 0);
+
+  // ADD_PUBLISHER links the subscriber to the publisher's pool
+  topic_local_id_t subscriber_id = agnocast_kunit_setup_subscriber(
+    test, TOPIC_NAME, NODE_NAME, subscriber_pid, qos_depth, is_transient_local, IS_RELIABLE,
+    IS_TAKE_SUB, IGNORE_LOCAL_PUBLICATIONS, IS_BRIDGE, -1);
+  agnocast_kunit_setup_publisher(
+    test, TOPIC_NAME, NODE_NAME, publisher_pid, qos_depth, is_transient_local, IS_BRIDGE);
+
+  // ADD_SUBSCRIBER on the other topic finds the pair already linked
+  agnocast_kunit_setup_publisher(
+    test, other_topic_name, NODE_NAME, publisher_pid, qos_depth, is_transient_local, IS_BRIDGE);
+  topic_local_id_t other_subscriber_id = agnocast_kunit_setup_subscriber(
+    test, other_topic_name, NODE_NAME, subscriber_pid, qos_depth, is_transient_local, IS_RELIABLE,
+    IS_TAKE_SUB, IGNORE_LOCAL_PUBLICATIONS, IS_BRIDGE, -1);
+
+  union ioctl_receive_msg_args ioctl_receive_msg_ret;
+  struct publisher_shm_info pub_shm_infos[KUNIT_PUB_SHM_BUF_SIZE] = {0};
+  int ret1 = agnocast_ioctl_receive_msg(
+    other_topic_name, current->nsproxy->ipc_ns, other_subscriber_id, pub_shm_infos,
+    KUNIT_PUB_SHM_BUF_SIZE, &ioctl_receive_msg_ret);
+  KUNIT_ASSERT_EQ(test, ret1, 0);
+  KUNIT_ASSERT_EQ(test, ioctl_receive_msg_ret.ret_pub_shm_num, 1);
+  KUNIT_ASSERT_EQ(test, pub_shm_infos[0].pid, publisher_pid);
+  KUNIT_ASSERT_EQ(test, pub_shm_infos[0].shm_addr, ret_addr);
+
+  // Act
+  int ret2 = agnocast_ioctl_receive_msg(
+    TOPIC_NAME, current->nsproxy->ipc_ns, subscriber_id, pub_shm_infos, KUNIT_PUB_SHM_BUF_SIZE,
+    &ioctl_receive_msg_ret);
+
+  // Assert
+  KUNIT_EXPECT_EQ(test, ret2, 0);
+  KUNIT_EXPECT_EQ(test, ioctl_receive_msg_ret.ret_pub_shm_num, 0);
+}
+
 void test_case_receive_msg_with_exited_publisher(struct kunit * test)
 {
   // Arrange
@@ -855,8 +1153,7 @@ void test_case_receive_msg_with_exited_publisher(struct kunit * test)
   uint64_t msg_addr = ret_addr;
   union ioctl_publish_msg_args ioctl_publish_msg_ret;
   int ret1 = agnocast_ioctl_publish_msg(
-    TOPIC_NAME, current->nsproxy->ipc_ns, publisher_id, msg_addr, subscriber_ids_buf,
-    ARRAY_SIZE(subscriber_ids_buf), &ioctl_publish_msg_ret);
+    TOPIC_NAME, current->nsproxy->ipc_ns, publisher_id, msg_addr, &ioctl_publish_msg_ret);
 
   topic_local_id_t subscriber_id1;
   const pid_t subscriber_pid1 = 2000;
@@ -894,7 +1191,8 @@ void test_case_receive_msg_with_exited_publisher(struct kunit * test)
   KUNIT_ASSERT_FALSE(test, agnocast_is_proc_exited(subscriber_pid2));
   KUNIT_ASSERT_EQ(test, agnocast_get_topic_num(current->nsproxy->ipc_ns), 1);
   KUNIT_ASSERT_TRUE(test, agnocast_is_in_topic_htable(TOPIC_NAME, current->nsproxy->ipc_ns));
-  KUNIT_EXPECT_EQ(test, get_publisher_num_args.ret_publisher_num, 1);
+  // A publisher kept only for the entries a subscriber still references is not counted.
+  KUNIT_EXPECT_EQ(test, get_publisher_num_args.ret_publisher_num, 0);
   KUNIT_ASSERT_TRUE(
     test, agnocast_is_in_publisher_htable(TOPIC_NAME, current->nsproxy->ipc_ns, publisher_id));
   KUNIT_ASSERT_EQ(test, ioctl_get_subscriber_num_ret.ret_other_process_subscriber_num, 2);
@@ -983,36 +1281,27 @@ void test_case_receive_msg_ignore_local_same_pid_enabled(struct kunit * test)
   const uint32_t qos_depth = 10;
   const pid_t pid = 1000;
 
-  union ioctl_add_process_args add_process_args;
-  int ret1 = agnocast_ioctl_add_process(pid, current->nsproxy->ipc_ns, false, 0, &add_process_args);
-  KUNIT_ASSERT_EQ(test, ret1, 0);
-
-  union ioctl_add_publisher_args add_publisher_args;
-  int ret2 = agnocast_ioctl_add_publisher(
-    TOPIC_NAME, current->nsproxy->ipc_ns, NODE_NAME, pid, qos_depth, is_transient_local, IS_BRIDGE,
-    &add_publisher_args);
-  KUNIT_ASSERT_EQ(test, ret2, 0);
+  uint64_t ret_addr = agnocast_kunit_setup_process(test, pid, 0);
+  topic_local_id_t publisher_id = agnocast_kunit_setup_publisher(
+    test, TOPIC_NAME, NODE_NAME, pid, qos_depth, is_transient_local, IS_BRIDGE);
 
   const bool ignore_local_publications = true;
-  union ioctl_add_subscriber_args add_subscriber_args;
-  int ret3 = agnocast_ioctl_add_subscriber(
-    TOPIC_NAME, current->nsproxy->ipc_ns, NODE_NAME, pid, qos_depth, is_transient_local,
-    IS_RELIABLE, IS_TAKE_SUB, ignore_local_publications, IS_BRIDGE, &add_subscriber_args);
-  KUNIT_ASSERT_EQ(test, ret3, 0);
+  topic_local_id_t subscriber_id = agnocast_kunit_setup_subscriber(
+    test, TOPIC_NAME, NODE_NAME, pid, qos_depth, is_transient_local, IS_RELIABLE, IS_TAKE_SUB,
+    ignore_local_publications, IS_BRIDGE, -1);
 
   // Publish a message
   union ioctl_publish_msg_args ioctl_publish_msg_ret;
   int ret4 = agnocast_ioctl_publish_msg(
-    TOPIC_NAME, current->nsproxy->ipc_ns, add_publisher_args.ret_id, add_process_args.ret_addr,
-    subscriber_ids_buf, ARRAY_SIZE(subscriber_ids_buf), &ioctl_publish_msg_ret);
+    TOPIC_NAME, current->nsproxy->ipc_ns, publisher_id, ret_addr, &ioctl_publish_msg_ret);
   KUNIT_ASSERT_EQ(test, ret4, 0);
 
   // Act: receive_msg should not return the message from the same process
   union ioctl_receive_msg_args ioctl_receive_msg_ret;
   struct publisher_shm_info pub_shm_infos[KUNIT_PUB_SHM_BUF_SIZE] = {0};
   int ret5 = agnocast_ioctl_receive_msg(
-    TOPIC_NAME, current->nsproxy->ipc_ns, add_subscriber_args.ret_id, pub_shm_infos,
-    KUNIT_PUB_SHM_BUF_SIZE, &ioctl_receive_msg_ret);
+    TOPIC_NAME, current->nsproxy->ipc_ns, subscriber_id, pub_shm_infos, KUNIT_PUB_SHM_BUF_SIZE,
+    &ioctl_receive_msg_ret);
 
   // Assert
   KUNIT_EXPECT_EQ(test, ret5, 0);
@@ -1026,39 +1315,92 @@ void test_case_receive_msg_ignore_local_same_pid_disabled(struct kunit * test)
   const uint32_t qos_depth = 10;
   const pid_t pid = 1000;
 
-  union ioctl_add_process_args add_process_args;
-  int ret1 = agnocast_ioctl_add_process(pid, current->nsproxy->ipc_ns, false, 0, &add_process_args);
-  KUNIT_ASSERT_EQ(test, ret1, 0);
-
-  union ioctl_add_publisher_args add_publisher_args;
-  int ret2 = agnocast_ioctl_add_publisher(
-    TOPIC_NAME, current->nsproxy->ipc_ns, NODE_NAME, pid, qos_depth, is_transient_local, IS_BRIDGE,
-    &add_publisher_args);
-  KUNIT_ASSERT_EQ(test, ret2, 0);
+  uint64_t ret_addr = agnocast_kunit_setup_process(test, pid, 0);
+  topic_local_id_t publisher_id = agnocast_kunit_setup_publisher(
+    test, TOPIC_NAME, NODE_NAME, pid, qos_depth, is_transient_local, IS_BRIDGE);
 
   const bool ignore_local_publications = false;
-  union ioctl_add_subscriber_args add_subscriber_args;
-  int ret3 = agnocast_ioctl_add_subscriber(
-    TOPIC_NAME, current->nsproxy->ipc_ns, NODE_NAME, pid, qos_depth, is_transient_local,
-    IS_RELIABLE, IS_TAKE_SUB, ignore_local_publications, IS_BRIDGE, &add_subscriber_args);
-  KUNIT_ASSERT_EQ(test, ret3, 0);
+  topic_local_id_t subscriber_id = agnocast_kunit_setup_subscriber(
+    test, TOPIC_NAME, NODE_NAME, pid, qos_depth, is_transient_local, IS_RELIABLE, IS_TAKE_SUB,
+    ignore_local_publications, IS_BRIDGE, -1);
 
   // Publish a message
   union ioctl_publish_msg_args ioctl_publish_msg_ret;
   int ret4 = agnocast_ioctl_publish_msg(
-    TOPIC_NAME, current->nsproxy->ipc_ns, add_publisher_args.ret_id, add_process_args.ret_addr,
-    subscriber_ids_buf, ARRAY_SIZE(subscriber_ids_buf), &ioctl_publish_msg_ret);
+    TOPIC_NAME, current->nsproxy->ipc_ns, publisher_id, ret_addr, &ioctl_publish_msg_ret);
   KUNIT_ASSERT_EQ(test, ret4, 0);
 
   // Act: receive_msg should return the message from the same process
   union ioctl_receive_msg_args ioctl_receive_msg_ret;
   struct publisher_shm_info pub_shm_infos[KUNIT_PUB_SHM_BUF_SIZE] = {0};
   int ret5 = agnocast_ioctl_receive_msg(
-    TOPIC_NAME, current->nsproxy->ipc_ns, add_subscriber_args.ret_id, pub_shm_infos,
-    KUNIT_PUB_SHM_BUF_SIZE, &ioctl_receive_msg_ret);
+    TOPIC_NAME, current->nsproxy->ipc_ns, subscriber_id, pub_shm_infos, KUNIT_PUB_SHM_BUF_SIZE,
+    &ioctl_receive_msg_ret);
 
   // Assert
   KUNIT_EXPECT_EQ(test, ret5, 0);
   KUNIT_EXPECT_EQ(test, ioctl_receive_msg_ret.ret_entry_num, 1);
   KUNIT_EXPECT_EQ(test, ioctl_receive_msg_ret.ret_entry_ids[0], ioctl_publish_msg_ret.ret_entry_id);
+}
+
+void test_case_receive_msg_bridge_subscriber_in_other_domain_receives_nothing(struct kunit * test)
+{
+  // Arrange
+  KUNIT_ASSERT_EQ(
+    test, agnocast_ioctl_add_domain_bridge(TOPIC_NAME, TOPIC_NAME, 1, 2, current->nsproxy->ipc_ns),
+    0);
+  topic_local_id_t publisher_id;
+  uint64_t ret_addr;
+  setup_publisher_in_domain(test, 1000, 1, IS_BRIDGE, &publisher_id, &ret_addr);
+  topic_local_id_t subscriber_id;
+  setup_current_subscriber_in_domain(test, 2, true, &subscriber_id);
+  union ioctl_publish_msg_args ioctl_publish_msg_ret;
+  KUNIT_ASSERT_EQ(
+    test,
+    agnocast_ioctl_publish_msg(
+      TOPIC_NAME, current->nsproxy->ipc_ns, publisher_id, ret_addr, &ioctl_publish_msg_ret),
+    0);
+  union ioctl_receive_msg_args ioctl_receive_msg_ret;
+  struct publisher_shm_info pub_shm_infos[KUNIT_PUB_SHM_BUF_SIZE] = {0};
+
+  // Act
+  int ret = agnocast_ioctl_receive_msg(
+    TOPIC_NAME, current->nsproxy->ipc_ns, subscriber_id, pub_shm_infos, KUNIT_PUB_SHM_BUF_SIZE,
+    &ioctl_receive_msg_ret);
+
+  // Assert
+  KUNIT_EXPECT_EQ(test, ret, 0);
+  KUNIT_EXPECT_EQ(test, ioctl_receive_msg_ret.ret_entry_num, 0);
+  KUNIT_EXPECT_EQ(test, ioctl_receive_msg_ret.ret_pub_shm_num, 0);
+}
+
+void test_case_receive_msg_bridge_publisher_in_other_domain_delivers_nothing(struct kunit * test)
+{
+  // Arrange
+  KUNIT_ASSERT_EQ(
+    test, agnocast_ioctl_add_domain_bridge(TOPIC_NAME, TOPIC_NAME, 1, 2, current->nsproxy->ipc_ns),
+    0);
+  topic_local_id_t publisher_id;
+  uint64_t ret_addr;
+  setup_publisher_in_domain(test, 1000, 1, true, &publisher_id, &ret_addr);
+  topic_local_id_t subscriber_id;
+  setup_current_subscriber_in_domain(test, 2, IS_BRIDGE, &subscriber_id);
+  union ioctl_publish_msg_args ioctl_publish_msg_ret;
+  KUNIT_ASSERT_EQ(
+    test,
+    agnocast_ioctl_publish_msg(
+      TOPIC_NAME, current->nsproxy->ipc_ns, publisher_id, ret_addr, &ioctl_publish_msg_ret),
+    0);
+  union ioctl_receive_msg_args ioctl_receive_msg_ret;
+  struct publisher_shm_info pub_shm_infos[KUNIT_PUB_SHM_BUF_SIZE] = {0};
+
+  // Act
+  int ret = agnocast_ioctl_receive_msg(
+    TOPIC_NAME, current->nsproxy->ipc_ns, subscriber_id, pub_shm_infos, KUNIT_PUB_SHM_BUF_SIZE,
+    &ioctl_receive_msg_ret);
+
+  // Assert
+  KUNIT_EXPECT_EQ(test, ret, 0);
+  KUNIT_EXPECT_EQ(test, ioctl_receive_msg_ret.ret_entry_num, 0);
+  KUNIT_EXPECT_EQ(test, ioctl_receive_msg_ret.ret_pub_shm_num, 0);
 }

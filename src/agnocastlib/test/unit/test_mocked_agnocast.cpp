@@ -9,44 +9,33 @@
 
 #include <gtest/gtest.h>
 
+#include <limits>
+#include <new>
+
 using namespace agnocast;
 
 int release_subscriber_reference_mock_called_count = 0;
 int publish_core_mock_called_count = 0;
-uint32_t mock_borrowed_publisher_num = 0;
-
-extern "C" uint32_t agnocast_get_borrowed_publisher_num()
-{
-  return mock_borrowed_publisher_num;
-}
+size_t initialize_publisher_mock_last_qos_depth = 0;
 
 namespace agnocast
 {
+extern thread_local uint32_t borrowed_publisher_num;
+
 void release_subscriber_reference(const std::string &, const topic_local_id_t, const int64_t)
 {
   release_subscriber_reference_mock_called_count++;
 }
 
-void decrement_borrowed_publisher_num()
-{
-  if (mock_borrowed_publisher_num > 0) {
-    mock_borrowed_publisher_num--;
-  }
-}
-
-void increment_borrowed_publisher_num()
-{
-  mock_borrowed_publisher_num++;
-}
-
 topic_local_id_t initialize_publisher(
-  const std::string &, const std::string &, const rclcpp::QoS &, const bool, const std::string &)
+  const std::string &, const std::string &, const rclcpp::QoS & qos, const bool,
+  const std::string &, const std::string &)
 {
+  initialize_publisher_mock_last_qos_depth = qos.depth();
   return 0;  // Dummy value
 }
 union ioctl_publish_msg_args publish_core(
-  const void *, const std::string &, const topic_local_id_t, const uint64_t,
-  std::unordered_map<topic_local_id_t, std::tuple<mqd_t, bool>> &)
+  const void *, const std::string &, const topic_local_id_t, const uint64_t)
 {
   publish_core_mock_called_count++;
   return ioctl_publish_msg_args{};  // Dummy value
@@ -54,8 +43,10 @@ union ioctl_publish_msg_args publish_core(
 
 BridgeMode get_bridge_mode()
 {
-  return BridgeMode::Off;  // Skip MQ sending in tests
+  return BridgeMode::Off;  // Skip bridge registration requests in tests
 }
+
+PublisherBase::~PublisherBase() = default;
 }  // namespace agnocast
 
 // =========================================
@@ -67,6 +58,7 @@ class AgnocastPublisherTest : public ::testing::Test
 protected:
   void SetUp() override
   {
+    agnocast::borrowed_publisher_num = 0;
     rclcpp::init(0, nullptr);
     dummy_tn = "/dummy";
     pid = getpid();
@@ -75,10 +67,14 @@ protected:
       agnocast::create_publisher<std_msgs::msg::Int32>(node.get(), dummy_tn, dummy_qos);
 
     publish_core_mock_called_count = 0;
-    mock_borrowed_publisher_num = 0;
   }
 
-  void TearDown() override { rclcpp::shutdown(); }
+  void TearDown() override
+  {
+    EXPECT_EQ(agnocast_get_borrowed_publisher_num(), 0u);
+    agnocast::borrowed_publisher_num = 0;
+    rclcpp::shutdown();
+  }
 
   std::shared_ptr<rclcpp::Node> node;
   agnocast::Publisher<std_msgs::msg::Int32>::SharedPtr dummy_publisher;
@@ -187,6 +183,23 @@ TEST_F(AgnocastPublisherTest, test_borrow_dropped_without_publish)
   EXPECT_EQ(publish_core_mock_called_count, 0);
 }
 
+TEST_F(AgnocastPublisherTest, failed_borrow_preserves_outstanding_loan)
+{
+  struct ThrowingMessage
+  {
+    ThrowingMessage() { throw std::runtime_error("message construction failed"); }
+  };
+  agnocast::Publisher<ThrowingMessage> publisher(
+    node.get(), "/throwing", dummy_qos, {}, agnocast::PublisherRole::AgnocastOnly);
+  auto message = dummy_publisher->borrow_loaned_message();
+
+  EXPECT_THROW(publisher.borrow_loaned_message(), std::runtime_error);
+  EXPECT_EQ(agnocast_get_borrowed_publisher_num(), 1);
+
+  message.reset();
+  EXPECT_EQ(agnocast_get_borrowed_publisher_num(), 0);
+}
+
 TEST_F(AgnocastPublisherTest, test_multiple_borrows_mixed_publish_and_drop)
 {
   // Scenario: three borrows — publish first, drop second via scope, publish third.
@@ -206,6 +219,70 @@ TEST_F(AgnocastPublisherTest, test_multiple_borrows_mixed_publish_and_drop)
   dummy_publisher->publish(std::move(msg3));
   EXPECT_EQ(agnocast_get_borrowed_publisher_num(), 0);
   EXPECT_EQ(publish_core_mock_called_count, 2);
+}
+
+// =========================================
+// TypeErasedPublisher tests
+// =========================================
+
+class AgnocastTypeErasedPublisherTest : public ::testing::Test
+{
+protected:
+  void SetUp() override
+  {
+    agnocast::borrowed_publisher_num = 0;
+    rclcpp::init(0, nullptr);
+    node = std::make_shared<rclcpp::Node>("dummy_node");
+    dummy_publisher = std::make_shared<agnocast::TypeErasedPublisher>(
+      node.get(), "/dummy", "/std_msgs/msg/Int32", rclcpp::QoS{10}, agnocast::PublisherOptions{},
+      agnocast::PublisherRole::Default);
+
+    publish_core_mock_called_count = 0;
+  }
+
+  void TearDown() override
+  {
+    EXPECT_EQ(agnocast_get_borrowed_publisher_num(), 0u);
+    agnocast::borrowed_publisher_num = 0;
+    rclcpp::shutdown();
+  }
+
+  std::shared_ptr<rclcpp::Node> node;
+  std::shared_ptr<agnocast::TypeErasedPublisher> dummy_publisher;
+};
+
+TEST_F(AgnocastTypeErasedPublisherTest, failed_borrow_preserves_outstanding_loan)
+{
+  auto message = dummy_publisher->borrow_loaned_message(4);
+
+  // Request an impossible allocation without exhausting the test process's heap.
+  EXPECT_THROW(
+    dummy_publisher->borrow_loaned_message(std::numeric_limits<size_t>::max()), std::bad_alloc);
+  EXPECT_EQ(agnocast_get_borrowed_publisher_num(), 1);
+
+  dummy_publisher->cancel_message(std::move(message), [](void * ptr) { ::operator delete(ptr); });
+  EXPECT_EQ(agnocast_get_borrowed_publisher_num(), 0);
+}
+
+TEST_F(AgnocastTypeErasedPublisherTest, test_cancel)
+{
+  // Arrange
+  agnocast::ipc_shared_ptr<void> message = dummy_publisher->borrow_loaned_message(4);
+  void * message_ptr = message.get();
+  void * delete_ptr = nullptr;
+  auto deleter = [&delete_ptr](void * p) {
+    delete_ptr = p;
+    ::operator delete(p);
+  };
+
+  // Act
+  dummy_publisher->cancel_message(std::move(message), deleter);
+
+  // Assert
+  EXPECT_EQ(publish_core_mock_called_count, 0);
+  EXPECT_EQ(agnocast_get_borrowed_publisher_num(), 0);
+  EXPECT_NE(message_ptr, nullptr);
+  EXPECT_EQ(delete_ptr, message_ptr);
 }
 
 // =========================================
@@ -253,6 +330,18 @@ TEST_F(AgnocastSmartPointerTest, reset_nullptr)
 
   // Assert
   EXPECT_EQ(release_subscriber_reference_mock_called_count, 0);
+}
+
+void drop_unpublished_void_message(const std::string & tn, topic_local_id_t pubsub_id)
+{
+  void * ptr = ::operator new(4);
+  agnocast::ipc_shared_ptr<void> sut{ptr, tn, pubsub_id, ENTRY_ID_NOT_ASSIGNED};
+  return;
+}
+
+TEST_F(AgnocastSmartPointerTest, reset_void)
+{
+  EXPECT_DEATH(drop_unpublished_void_message(dummy_tn, dummy_pubsub_id), "");
 }
 
 TEST_F(AgnocastSmartPointerTest, copy_constructor_normal)
@@ -454,6 +543,7 @@ class AgnocastInvalidationTest : public ::testing::Test
 protected:
   void SetUp() override
   {
+    agnocast::borrowed_publisher_num = 0;
     rclcpp::init(0, nullptr);
     dummy_tn = "/dummy";
     node = std::make_shared<rclcpp::Node>("dummy_node");
@@ -461,10 +551,14 @@ protected:
       agnocast::create_publisher<std_msgs::msg::Int32>(node.get(), dummy_tn, dummy_qos);
 
     publish_core_mock_called_count = 0;
-    mock_borrowed_publisher_num = 0;
   }
 
-  void TearDown() override { rclcpp::shutdown(); }
+  void TearDown() override
+  {
+    EXPECT_EQ(agnocast_get_borrowed_publisher_num(), 0u);
+    agnocast::borrowed_publisher_num = 0;
+    rclcpp::shutdown();
+  }
 
   std::shared_ptr<rclcpp::Node> node;
   agnocast::Publisher<std_msgs::msg::Int32>::SharedPtr dummy_publisher;

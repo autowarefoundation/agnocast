@@ -1,0 +1,17 @@
+#pragma once
+
+#include "agnocast/agnocast_subscription.hpp"
+#include "agnocast/bridge/agnocast_bridge_utils.hpp"
+#include "rclcpp/rclcpp.hpp"
+
+struct ServiceBridgeEntity
+{
+  std::shared_ptr<void> entity_handle;
+  rclcpp::CallbackGroup::SharedPtr srv_cb_group;
+  rclcpp::CallbackGroup::SharedPtr client_cb_group;
+};
+
+extern "C" ServiceBridgeEntity create_r2a_service_bridge(
+  rclcpp::Node::SharedPtr node, const std::string & service_name, const rclcpp::QoS & qos);
+
+using R2AServiceBridgeFactory = decltype(&create_r2a_service_bridge);

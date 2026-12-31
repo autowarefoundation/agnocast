@@ -1,14 +1,14 @@
 #pragma once
 
-#include "agnocast/agnocast_mq.hpp"
 #include "agnocast/agnocast_utils.hpp"
+#include "agnocast/bridge/agnocast_bridge_uds.hpp"
 
 #include <rclcpp/logger.hpp>
 #include <rclcpp/logging.hpp>
 
 #include <fcntl.h>
-#include <mqueue.h>
 #include <sys/epoll.h>
+#include <sys/eventfd.h>
 #include <sys/signalfd.h>
 #include <sys/socket.h>
 #include <sys/un.h>
@@ -17,6 +17,8 @@
 #include <array>
 #include <cerrno>
 #include <csignal>
+#include <cstddef>
+#include <cstdint>
 #include <cstring>
 #include <functional>
 #include <string>
@@ -30,12 +32,12 @@ namespace agnocast
 class IpcEventLoopBase
 {
 public:
-  using EventCallback = std::function<void(int)>;
+  using MessageCallback = std::function<void(const void * data, std::size_t size)>;
   using SignalCallback = std::function<void()>;
   using SocketCallback = std::function<std::string()>;
 
   IpcEventLoopBase(
-    const rclcpp::Logger & logger, const std::string & mq_name, long mq_msg_size,
+    const rclcpp::Logger & logger, const std::string & uds_addr, std::size_t max_msg_size,
     const std::vector<int> & signals_to_block, const std::vector<int> & signals_to_ignore);
 
   virtual ~IpcEventLoopBase();
@@ -45,11 +47,18 @@ public:
 
   bool spin_once(int timeout_ms);
 
-  void set_mq_handler(EventCallback cb);
+  // Wake up the event loop from another thread.
+  void wakeup();
+
+  // Closes the request listener and the status socket, freeing their addresses for the next
+  // manager. Called on the event loop's thread once it stops spinning.
+  void close_sockets();
+
+  void set_message_handler(MessageCallback cb);
   void set_signal_handler(SignalCallback cb);
   void set_socket_handler(SocketCallback cb);
 
-  const std::string & get_mq_name() const { return mq_name_; }
+  const std::string & get_uds_addr() const { return uds_addr_; }
 
 protected:
   rclcpp::Logger logger_;
@@ -60,39 +69,41 @@ private:
   int epoll_fd_ = -1;
   int signal_fd_ = -1;
   int socket_fd_ = -1;
+  int wakeup_efd_ = -1;
 
-  mqd_t mq_fd_ = (mqd_t)-1;
-  std::string mq_name_;
+  int listener_fd_ = -1;
+  std::string uds_addr_;
+  std::vector<uint8_t> recv_buf_;
 
-  long mq_msg_size_;
-
-  EventCallback mq_cb_;
+  MessageCallback message_cb_;
   SignalCallback signal_cb_;
   SocketCallback socket_cb_;
 
-  void setup_mq();
+  void setup_listener();
   void setup_signals(
     const std::vector<int> & signals_to_block, const std::vector<int> & signals_to_ignore);
   void setup_socket();
+  void setup_wakeup_eventfd();
   void setup_epoll();
   void cleanup_resources();
 
-  mqd_t create_and_open_mq(const std::string & name) const;
   void add_fd_to_epoll(int fd, const std::string & label) const;
+  void drain_listener();
 
   static void ignore_signals_impl(const std::vector<int> & signals);
   static sigset_t block_signals_impl(const std::vector<int> & signals);
 };
 
 inline IpcEventLoopBase::IpcEventLoopBase(
-  const rclcpp::Logger & logger, const std::string & mq_name, long mq_msg_size,
+  const rclcpp::Logger & logger, const std::string & uds_addr, std::size_t max_msg_size,
   const std::vector<int> & signals_to_block, const std::vector<int> & signals_to_ignore)
-: logger_(logger), mq_name_(mq_name), mq_msg_size_(mq_msg_size)
+: logger_(logger), uds_addr_(uds_addr), recv_buf_(max_msg_size)
 {
   try {
-    setup_mq();
+    setup_listener();
     setup_signals(signals_to_block, signals_to_ignore);
     setup_socket();
+    setup_wakeup_eventfd();
     setup_epoll();
   } catch (...) {
     cleanup_resources();
@@ -123,10 +134,8 @@ inline bool IpcEventLoopBase::spin_once(int timeout_ms)
   }
   for (int event_index = 0; event_index < event_count; ++event_index) {
     int fd = events[event_index].data.fd;
-    if (fd == mq_fd_) {
-      if (mq_cb_) {
-        mq_cb_(fd);
-      }
+    if (fd == listener_fd_) {
+      drain_listener();
     } else if (fd == signal_fd_) {
       struct signalfd_siginfo fdsi
       {
@@ -135,11 +144,17 @@ inline bool IpcEventLoopBase::spin_once(int timeout_ms)
       if (s == sizeof(struct signalfd_siginfo)) {
         handle_signal();
       }
+    } else if (fd == wakeup_efd_) {
+      uint64_t val;
+      ssize_t s = read(wakeup_efd_, &val, sizeof(val));
+      if (s == -1 && !(errno == EINTR || errno == EAGAIN || errno == EWOULDBLOCK)) {
+        RCLCPP_WARN(logger_, "read() on wakeup eventfd failed: %s", strerror(errno));
+      }
     } else if (fd == socket_fd_) {
       int client_fd = accept4(socket_fd_, nullptr, nullptr, SOCK_CLOEXEC | SOCK_NONBLOCK);
       if (client_fd == -1) {
         if (errno != EAGAIN && errno != EWOULDBLOCK) {
-          RCLCPP_WARN(logger_, "accept4 on socket failed: %s", strerror(errno));
+          RCLCPP_WARN(logger_, "accept4 on debug socket failed: %s", strerror(errno));
         }
       } else {
         handle_socket(client_fd);
@@ -148,6 +163,15 @@ inline bool IpcEventLoopBase::spin_once(int timeout_ms)
     }
   }
   return true;
+}
+
+inline void IpcEventLoopBase::wakeup()
+{
+  uint64_t val = 1;
+  ssize_t w = write(wakeup_efd_, &val, sizeof(val));
+  if (w == -1) {
+    RCLCPP_WARN(logger_, "write() on wakeup eventfd failed: %s", strerror(errno));
+  }
 }
 
 inline void IpcEventLoopBase::handle_signal()
@@ -190,7 +214,7 @@ inline void IpcEventLoopBase::handle_socket(int client_fd)
       } else if (errno == EINTR) {
         // EINTR is harmless; retry without counting it as a failure
       } else {
-        RCLCPP_WARN(logger_, "send on socket failed: %s", strerror(errno));
+        RCLCPP_WARN(logger_, "send on debug socket failed: %s", strerror(errno));
         return;
       }
     }
@@ -198,14 +222,14 @@ inline void IpcEventLoopBase::handle_socket(int client_fd)
 
   if (sent < response.size()) {
     RCLCPP_WARN(
-      logger_, "send on socket incomplete after retries: sent %zu of %zu bytes", sent,
+      logger_, "send on debug socket incomplete after retries: sent %zu of %zu bytes", sent,
       response.size());
   }
 }
 
-inline void IpcEventLoopBase::set_mq_handler(EventCallback cb)
+inline void IpcEventLoopBase::set_message_handler(MessageCallback cb)
 {
-  mq_cb_ = std::move(cb);
+  message_cb_ = std::move(cb);
 }
 
 inline void IpcEventLoopBase::set_signal_handler(SignalCallback cb)
@@ -218,9 +242,25 @@ inline void IpcEventLoopBase::set_socket_handler(SocketCallback cb)
   socket_cb_ = std::move(cb);
 }
 
-inline void IpcEventLoopBase::setup_mq()
+inline void IpcEventLoopBase::drain_listener()
 {
-  mq_fd_ = create_and_open_mq(mq_name_);
+  while (true) {
+    ssize_t n = recv(listener_fd_, recv_buf_.data(), recv_buf_.size(), 0);
+    if (n < 0) {
+      if (errno == EAGAIN || errno == EWOULDBLOCK) break;
+      if (errno == EINTR) continue;
+      RCLCPP_WARN(logger_, "bridge UDS recv() failed: %s", strerror(errno));
+      break;
+    }
+    if (message_cb_) {
+      message_cb_(recv_buf_.data(), static_cast<size_t>(n));
+    }
+  }
+}
+
+inline void IpcEventLoopBase::setup_listener()
+{
+  listener_fd_ = create_bridge_uds_listener(uds_addr_);
 }
 
 inline void IpcEventLoopBase::setup_signals(
@@ -252,11 +292,13 @@ inline void IpcEventLoopBase::setup_signals(
 // terminates, eliminating stale socket files left by abnormal process exits.
 // Abstract socket names are scoped to the network namespace.
 //
-// Name format: "\0agnocast_bridge/{ipc_ns_inode}/{pid}"
+// Name format: "\0agnocast_bridge_status_{ipc_ns_inode}{domain_suffix}"
+// The bridge request socket's bind already guarantees one daemon per
+// (IPC namespace, ROS domain), so the name format always gives a unique name
+// for each bridge.
 inline void IpcEventLoopBase::setup_socket()
 {
-  const std::string name =
-    "agnocast_bridge/" + std::to_string(get_self_ipc_ns_inode()) + "/" + std::to_string(getpid());
+  const std::string addr = create_uds_addr_for_bridge_status();
 
   int fd = socket(AF_UNIX, SOCK_STREAM | SOCK_NONBLOCK | SOCK_CLOEXEC, 0);
   if (fd == -1) {
@@ -264,24 +306,19 @@ inline void IpcEventLoopBase::setup_socket()
     return;
   }
 
-  struct sockaddr_un addr
+  struct sockaddr_un sa
   {
   };
-  addr.sun_family = AF_UNIX;
-  // Abstract namespace: sun_path[0] == '\0', name follows without null terminator.
-  // addrlen must cover exactly the '\0' prefix + name bytes (no null terminator).
-  if (name.size() + 1 > sizeof(addr.sun_path)) {
-    RCLCPP_WARN(
-      logger_, "setup_socket: abstract name too long: '%s' (socket disabled)", name.c_str());
+  socklen_t addrlen = 0;
+  try {
+    addrlen = detail::fill_abstract_sockaddr(addr, sa);
+  } catch (const std::exception & e) {
+    RCLCPP_WARN(logger_, "setup_socket: %s (socket disabled)", e.what());
     close(fd);
     return;
   }
-  addr.sun_path[0] = '\0';
-  memcpy(addr.sun_path + 1, name.c_str(), name.size());
-  const socklen_t addrlen =
-    static_cast<socklen_t>(offsetof(struct sockaddr_un, sun_path) + 1 + name.size());
 
-  if (bind(fd, reinterpret_cast<struct sockaddr *>(&addr), addrlen) == -1) {
+  if (detail::bind_bridge_address(fd, reinterpret_cast<struct sockaddr *>(&sa), addrlen) == -1) {
     RCLCPP_WARN(logger_, "setup_socket: bind() failed: %s (socket disabled)", strerror(errno));
     close(fd);
     return;
@@ -296,6 +333,14 @@ inline void IpcEventLoopBase::setup_socket()
   socket_fd_ = fd;
 }
 
+inline void IpcEventLoopBase::setup_wakeup_eventfd()
+{
+  wakeup_efd_ = eventfd(0, EFD_NONBLOCK | EFD_CLOEXEC);
+  if (wakeup_efd_ == -1) {
+    throw std::system_error(errno, std::generic_category(), "eventfd failed");
+  }
+}
+
 inline void IpcEventLoopBase::setup_epoll()
 {
   epoll_fd_ = epoll_create1(EPOLL_CLOEXEC);
@@ -303,27 +348,12 @@ inline void IpcEventLoopBase::setup_epoll()
     throw std::runtime_error("epoll_create1 failed: " + std::string(strerror(errno)));
   }
 
-  add_fd_to_epoll(mq_fd_, "MQ");
+  add_fd_to_epoll(listener_fd_, "BridgeUDS");
   add_fd_to_epoll(signal_fd_, "Signal");
+  add_fd_to_epoll(wakeup_efd_, "WakeupEventfd");
   if (socket_fd_ != -1) {
-    add_fd_to_epoll(socket_fd_, "Socket");
+    add_fd_to_epoll(socket_fd_, "DebugSocket");
   }
-}
-
-inline mqd_t IpcEventLoopBase::create_and_open_mq(const std::string & name) const
-{
-  struct mq_attr attr = {};
-  attr.mq_maxmsg = BRIDGE_MQ_MAX_MESSAGES;
-  attr.mq_msgsize = mq_msg_size_;
-
-  mqd_t fd =
-    mq_open(name.c_str(), O_CREAT | O_RDONLY | O_NONBLOCK | O_CLOEXEC, BRIDGE_MQ_PERMS, &attr);
-
-  if (fd == -1) {
-    throw std::system_error(errno, std::generic_category(), "MQ open failed: " + name);
-  }
-
-  return fd;
 }
 
 inline void IpcEventLoopBase::add_fd_to_epoll(int fd, const std::string & label) const
@@ -368,6 +398,23 @@ inline sigset_t IpcEventLoopBase::block_signals_impl(const std::vector<int> & si
   return mask;
 }
 
+inline void IpcEventLoopBase::close_sockets()
+{
+  if (socket_fd_ != -1) {
+    if (close(socket_fd_) == -1) {
+      RCLCPP_WARN(logger_, "Failed to close debug socket_fd: %s", strerror(errno));
+    }
+    socket_fd_ = -1;
+  }
+
+  if (listener_fd_ != -1) {
+    if (close(listener_fd_) == -1) {
+      RCLCPP_WARN(logger_, "Failed to close bridge UDS listener_fd: %s", strerror(errno));
+    }
+    listener_fd_ = -1;
+  }
+}
+
 inline void IpcEventLoopBase::cleanup_resources()
 {
   if (epoll_fd_ != -1) {
@@ -379,7 +426,7 @@ inline void IpcEventLoopBase::cleanup_resources()
 
   if (socket_fd_ != -1) {
     if (close(socket_fd_) == -1) {
-      RCLCPP_WARN(logger_, "Failed to close socket_fd: %s", strerror(errno));
+      RCLCPP_WARN(logger_, "Failed to close debug socket_fd: %s", strerror(errno));
     }
     socket_fd_ = -1;
   }
@@ -391,17 +438,18 @@ inline void IpcEventLoopBase::cleanup_resources()
     signal_fd_ = -1;
   }
 
-  if (mq_fd_ != -1) {
-    if (mq_close(mq_fd_) == -1) {
-      RCLCPP_WARN_STREAM(
-        logger_, "Failed to close mq_fd for mq_name='" << mq_name_ << "': " << strerror(errno));
+  if (wakeup_efd_ != -1) {
+    if (close(wakeup_efd_) == -1) {
+      RCLCPP_WARN(logger_, "Failed to close wakeup_efd: %s", strerror(errno));
     }
-    mq_fd_ = -1;
+    wakeup_efd_ = -1;
+  }
 
-    if (mq_unlink(mq_name_.c_str()) == -1 && errno != ENOENT) {
-      RCLCPP_WARN_STREAM(
-        logger_, "Failed to unlink mq for mq_name='" << mq_name_ << "': " << strerror(errno));
+  if (listener_fd_ != -1) {
+    if (close(listener_fd_) == -1) {
+      RCLCPP_WARN(logger_, "Failed to close bridge UDS listener_fd: %s", strerror(errno));
     }
+    listener_fd_ = -1;
   }
 }
 

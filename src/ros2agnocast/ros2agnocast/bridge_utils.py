@@ -15,10 +15,10 @@ def load_msg_class(type_name: str):
     """
     try:
         from rosidl_runtime_py.utilities import get_message
+
         return get_message(type_name)
     except Exception as e:
-        print(
-            "ERROR: Could not load message class for type '%s': %s" % (type_name, e))
+        print(f"ERROR: Could not load message class for type '{type_name}': {e}")
         return None
 
 

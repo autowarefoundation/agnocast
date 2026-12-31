@@ -20,14 +20,20 @@ endif()
 find_package(ament_cmake REQUIRED)
 find_package(rcl_interfaces REQUIRED)
 find_package(rclcpp REQUIRED)
-find_package(rclcpp_components REQUIRED)
 find_package(rcl_yaml_param_parser REQUIRED)
+find_package(yaml_cpp_vendor REQUIRED)
 find_package(rcpputils REQUIRED)
 find_package(rmw REQUIRED)
 find_package(tracetools REQUIRED)
 find_package(LTTngUST REQUIRED)
+
+# service_msgs only exists from Iron on.
+if(rclcpp_VERSION_MAJOR GREATER_EQUAL 21)
+  find_package(service_msgs REQUIRED)
+endif()
 find_package(agnocast_cie_config_msgs REQUIRED)
 find_package(agnocast_cie_thread_configurator REQUIRED)
+find_package(agnocast_ioctl_wrapper REQUIRED)
 find_package(rosgraph_msgs REQUIRED)
 find_package(ament_index_cpp REQUIRED)
 find_package(message_filters REQUIRED)
@@ -37,7 +43,6 @@ find_package(tf2_msgs REQUIRED)
 find_package(geometry_msgs REQUIRED)
 find_package(diagnostic_msgs REQUIRED)
 find_package(diagnostic_updater REQUIRED)
-find_package(glog REQUIRED)
 find_package(rosidl_typesupport_introspection_cpp REQUIRED)
 
 add_library(agnocast SHARED
@@ -45,64 +50,53 @@ add_library(agnocast SHARED
   src/agnocast_smart_pointer.cpp src/agnocast_callback_info.cpp src/agnocast_epoll.cpp src/agnocast_epoll_update_dispatcher.cpp src/agnocast_timer_info.cpp src/agnocast_timer.cpp src/agnocast_executor.cpp
   src/agnocast_single_threaded_executor.cpp src/agnocast_multi_threaded_executor.cpp
   src/agnocast_callback_isolated_executor.cpp
-  src/agnocast_tracepoint_wrapper.c src/agnocast_client.cpp
+  src/agnocast_tracepoint_wrapper.c src/agnocast_client.cpp src/agnocast_service.cpp src/agnocast_service_event_publisher.cpp
   src/node/agnocast_node.cpp src/node/agnocast_arguments.cpp src/node/agnocast_context.cpp src/node/agnocast_rosout.cpp src/node/agnocast_signal_handler.cpp
   src/node/agnocast_only_executor.cpp src/node/agnocast_only_single_threaded_executor.cpp src/node/agnocast_only_multi_threaded_executor.cpp
-  src/node/agnocast_only_callback_isolated_executor.cpp src/node/agnocast_parameter_service.cpp
+  src/node/agnocast_only_callback_isolated_executor.cpp src/node/agnocast_parameter_service.cpp src/node/agnocast_parameter_client.cpp
   src/cie_client_utils.cpp
-  src/internal/type_registry_writer.cpp
-  src/node/node_interfaces/node_base.cpp src/node/node_interfaces/node_parameters.cpp src/node/node_interfaces/node_topics.cpp src/node/node_interfaces/node_clock.cpp src/node/node_interfaces/node_time_source.cpp src/node/node_interfaces/node_services.cpp src/node/node_interfaces/node_logging.cpp
-  src/bridge/agnocast_bridge_utils.cpp
-  src/bridge/performance/agnocast_performance_bridge_ipc_event_loop.cpp src/bridge/performance/agnocast_performance_bridge_loader.cpp src/bridge/performance/agnocast_performance_bridge_manager.cpp
+  src/internal/service_typesupport.cpp src/internal/type_registry_writer.cpp src/internal/qos_parameters.cpp
+  src/node/node_interfaces/node_base.cpp src/node/node_interfaces/node_parameters.cpp src/node/node_interfaces/node_topics.cpp src/node/node_interfaces/node_clock.cpp src/node/node_interfaces/node_time_source.cpp src/node/node_interfaces/node_services.cpp src/node/node_interfaces/node_logging.cpp src/node/node_interfaces/node_graph.cpp
+  src/bridge/agnocast_bridge_utils.cpp src/bridge/agnocast_bridge_config.cpp
+  src/bridge/agnocast_bridge_ipc_event_loop.cpp src/bridge/agnocast_bridge_loader.cpp src/bridge/agnocast_bridge_manager.cpp
   src/node/tf2/buffer.cpp src/node/tf2/transform_broadcaster.cpp src/node/tf2/transform_listener.cpp src/node/tf2/static_transform_broadcaster.cpp
-  src/node/diagnostic_updater/diagnostic_updater.cpp)
+  src/node/diagnostic_updater/diagnostic_updater.cpp
+  src/vendor/rclcpp/generic_service.cpp src/vendor/rclcpp/generic_client.cpp)
 
-ament_target_dependencies(agnocast rcl_interfaces rclcpp rcpputils rmw agnocast_cie_thread_configurator rosgraph_msgs agnocast_cie_config_msgs ament_index_cpp message_filters tf2 tf2_ros tf2_msgs geometry_msgs diagnostic_msgs diagnostic_updater rosidl_typesupport_introspection_cpp)
+target_link_libraries(agnocast
+  ${rcl_interfaces_TARGETS}
+  ${rclcpp_TARGETS}
+  ${rcpputils_TARGETS}
+  ${rmw_TARGETS}
+  ${service_msgs_TARGETS}
+  ${agnocast_cie_thread_configurator_TARGETS}
+  ${rosgraph_msgs_TARGETS}
+  ${agnocast_cie_config_msgs_TARGETS}
+  ${ament_index_cpp_TARGETS}
+  ${message_filters_TARGETS}
+  ${tf2_TARGETS}
+  ${tf2_ros_TARGETS}
+  ${tf2_msgs_TARGETS}
+  ${geometry_msgs_TARGETS}
+  ${diagnostic_msgs_TARGETS}
+  ${diagnostic_updater_TARGETS}
+  ${rosidl_typesupport_introspection_cpp_TARGETS}
+)
 
 target_link_libraries(agnocast
   ${rcl_yaml_param_parser_LIBRARIES}
+  yaml-cpp
   ${tracetools_LIBRARIES}
   ${LTTNGUST_LIBRARIES}
 )
 
 target_include_directories(agnocast PUBLIC
   $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>
-  $<INSTALL_INTERFACE:include>
+  $<INSTALL_INTERFACE:include/${PROJECT_NAME}>
+  ${agnocast_ioctl_wrapper_INCLUDE_DIRS}
   ${rcl_yaml_param_parser_INCLUDE_DIRS}
   ${tracetools_INCLUDE_DIRS}
   ${LTTNGUST_INCLUDE_DIRS}
-)
-
-add_executable(agnocast_component_container src/agnocast_component_container.cpp)
-
-target_link_libraries(agnocast_component_container
-  agnocast
-  glog::glog
-)
-
-ament_target_dependencies(agnocast_component_container rclcpp rclcpp_components)
-
-add_executable(agnocast_component_container_mt src/agnocast_component_container_mt.cpp)
-
-target_link_libraries(agnocast_component_container_mt
-  agnocast
-  glog::glog
-)
-
-ament_target_dependencies(agnocast_component_container_mt rclcpp rclcpp_components)
-
-add_executable(agnocast_component_container_cie src/agnocast_component_container_cie.cpp)
-
-target_link_libraries(agnocast_component_container_cie
-  agnocast
-  glog::glog
-)
-
-ament_target_dependencies(agnocast_component_container_cie rclcpp rclcpp_components agnocast_cie_thread_configurator)
-
-install(
-  TARGETS agnocast_component_container agnocast_component_container_mt agnocast_component_container_cie
-  DESTINATION lib/${PROJECT_NAME}
 )
 
 install(TARGETS agnocast
@@ -110,12 +104,12 @@ install(TARGETS agnocast
   LIBRARY DESTINATION lib
   ARCHIVE DESTINATION lib
   RUNTIME DESTINATION bin
-  INCLUDES DESTINATION include
+  INCLUDES DESTINATION include/${PROJECT_NAME}
 )
 
 install(
   DIRECTORY include/
-  DESTINATION include
+  DESTINATION include/${PROJECT_NAME}
 )
 
 find_package(Python3 REQUIRED)
@@ -136,6 +130,7 @@ include_directories(${CMAKE_CURRENT_BINARY_DIR}/include)
 if(BUILD_TESTING)
   find_package(ament_cmake_gmock REQUIRED)
   find_package(std_msgs REQUIRED)
+  find_package(std_srvs REQUIRED)
 
   # Unit tests
   find_package(rosidl_typesupport_cpp REQUIRED)
@@ -156,12 +151,26 @@ if(BUILD_TESTING)
     test/unit/test_agnocast_context.cpp
     test/unit/test_diagnostic_updater.cpp
     test/unit/test_type_registry_writer.cpp
-    test/unit/test_agnocast_generic_callback.cpp
     test/unit/test_agnocast_generic_publisher.cpp
-    test/unit/test_daemon_bridge_mq.cpp)
+    test/unit/test_agnocast_publisher.cpp
+    test/unit/test_qos_parameters.cpp
+    test/unit/test_daemon_bridge_uds.cpp
+    test/unit/test_agnocast_bridge_uds.cpp
+    test/unit/test_discovery_agent_auto_fork.cpp
+    test/unit/test_bridge_node_name.cpp
+    test/unit/test_bridge_config.cpp
+    test/unit/test_bridge_relay.cpp
+    test/unit/test_bridge_ros2_client_discovery.cpp
+    test/unit/test_bridge_source_endpoint.cpp
+    test/unit/test_agnocast_service_event_publisher.cpp)
   target_include_directories(test_unit_${PROJECT_NAME} PRIVATE include src)
   target_link_libraries(test_unit_${PROJECT_NAME} agnocast)
-  ament_target_dependencies(test_unit_${PROJECT_NAME} std_msgs diagnostic_msgs diagnostic_updater rosidl_typesupport_cpp)
+  target_link_libraries(test_unit_${PROJECT_NAME}
+    ${std_msgs_TARGETS}
+    ${diagnostic_msgs_TARGETS}
+    ${diagnostic_updater_TARGETS}
+    ${rosidl_typesupport_cpp_TARGETS}
+  )
   set_tests_properties(test_unit_${PROJECT_NAME} PROPERTIES
     ENVIRONMENT "GTEST_DEATH_TEST_STYLE=threadsafe"
   )
@@ -171,8 +180,12 @@ if(BUILD_TESTING)
     test/unit/tf2/test_broadcasters.cpp)
   target_include_directories(test_unit_tf2_broadcasters_${PROJECT_NAME} PRIVATE include)
   target_link_libraries(test_unit_tf2_broadcasters_${PROJECT_NAME} agnocast)
-  ament_target_dependencies(test_unit_tf2_broadcasters_${PROJECT_NAME}
-    geometry_msgs tf2 tf2_msgs tf2_ros)
+  target_link_libraries(test_unit_tf2_broadcasters_${PROJECT_NAME}
+    ${geometry_msgs_TARGETS}
+    ${tf2_TARGETS}
+    ${tf2_msgs_TARGETS}
+    ${tf2_ros_TARGETS}
+  )
   set_tests_properties(test_unit_tf2_broadcasters_${PROJECT_NAME} PROPERTIES
     ENVIRONMENT "GTEST_DEATH_TEST_STYLE=threadsafe"
   )
@@ -182,19 +195,28 @@ if(BUILD_TESTING)
     test/unit/tf2/test_buffer.cpp)
   target_include_directories(test_unit_tf2_buffer_${PROJECT_NAME} PRIVATE include)
   target_link_libraries(test_unit_tf2_buffer_${PROJECT_NAME} agnocast)
-  ament_target_dependencies(test_unit_tf2_buffer_${PROJECT_NAME}
-    geometry_msgs rclcpp tf2 tf2_ros)
+  target_link_libraries(test_unit_tf2_buffer_${PROJECT_NAME}
+    ${geometry_msgs_TARGETS}
+    ${rclcpp_TARGETS}
+    ${tf2_TARGETS}
+    ${tf2_ros_TARGETS}
+  )
   set_tests_properties(test_unit_tf2_buffer_${PROJECT_NAME} PROPERTIES
     ENVIRONMENT "GTEST_DEATH_TEST_STYLE=threadsafe"
   )
 
-  # tf2 transform listener unit tests (own subscription-side mocks for kmod / mqueue bypass)
+  # tf2 transform listener unit tests (own subscription-side mocks for kmod / eventfd bypass)
   ament_add_gmock(test_unit_tf2_transform_listener_${PROJECT_NAME}
     test/unit/tf2/test_transform_listener.cpp)
   target_include_directories(test_unit_tf2_transform_listener_${PROJECT_NAME} PRIVATE include src)
   target_link_libraries(test_unit_tf2_transform_listener_${PROJECT_NAME} agnocast)
-  ament_target_dependencies(test_unit_tf2_transform_listener_${PROJECT_NAME}
-    geometry_msgs rclcpp tf2 tf2_msgs tf2_ros)
+  target_link_libraries(test_unit_tf2_transform_listener_${PROJECT_NAME}
+    ${geometry_msgs_TARGETS}
+    ${rclcpp_TARGETS}
+    ${tf2_TARGETS}
+    ${tf2_msgs_TARGETS}
+    ${tf2_ros_TARGETS}
+  )
   set_tests_properties(test_unit_tf2_transform_listener_${PROJECT_NAME} PROPERTIES
     ENVIRONMENT "GTEST_DEATH_TEST_STYLE=threadsafe"
   )
@@ -209,7 +231,7 @@ if(BUILD_TESTING)
     test/unit/message_filters/ioctl_mock_for_mf.cpp)
   target_include_directories(test_unit_message_filters_${PROJECT_NAME} PRIVATE include)
   target_link_libraries(test_unit_message_filters_${PROJECT_NAME} agnocast)
-  ament_target_dependencies(test_unit_message_filters_${PROJECT_NAME} message_filters)
+  target_link_libraries(test_unit_message_filters_${PROJECT_NAME} ${message_filters_TARGETS})
   set_tests_properties(test_unit_message_filters_${PROJECT_NAME} PROPERTIES
     ENVIRONMENT "GTEST_DEATH_TEST_STYLE=threadsafe"
   )
@@ -220,7 +242,10 @@ if(BUILD_TESTING)
     test/integration/message_filters/test_synchronizer.cpp)
   target_include_directories(test_integration_message_filters_${PROJECT_NAME} PRIVATE include)
   target_link_libraries(test_integration_message_filters_${PROJECT_NAME} agnocast)
-  ament_target_dependencies(test_integration_message_filters_${PROJECT_NAME} std_msgs message_filters)
+  target_link_libraries(test_integration_message_filters_${PROJECT_NAME}
+    ${std_msgs_TARGETS}
+    ${message_filters_TARGETS}
+  )
   set_tests_properties(test_integration_message_filters_${PROJECT_NAME} PROPERTIES
     ENVIRONMENT "GTEST_DEATH_TEST_STYLE=threadsafe;LD_PRELOAD=${CMAKE_INSTALL_PREFIX}/lib/libagnocast_heaphook.so:$ENV{LD_PRELOAD}"
     LABELS "requires_kernel_module;requires_heaphook"
@@ -228,15 +253,18 @@ if(BUILD_TESTING)
 
   # Integration tests (with ioctl mock, no kernel module required)
   ament_add_gmock(test_integration_${PROJECT_NAME}
+    test/integration/test_agnocast_executor_cancel.cpp
+    test/integration/test_pool_mapping.cpp
     test/integration/test_agnocast_single_threaded_executor.cpp
     test/integration/test_agnocast_multi_threaded_executor.cpp
     test/integration/src/ioctl_mock.cpp
     test/integration/src/node_for_executor_test.cpp)
   target_include_directories(test_integration_${PROJECT_NAME} PRIVATE test/integration/include)
   target_link_libraries(test_integration_${PROJECT_NAME} agnocast)
-  ament_target_dependencies(test_integration_${PROJECT_NAME}
-    agnocast_cie_config_msgs
-    std_msgs)
+  target_link_libraries(test_integration_${PROJECT_NAME}
+    ${agnocast_cie_config_msgs_TARGETS}
+    ${std_msgs_TARGETS}
+  )
   set_tests_properties(test_integration_${PROJECT_NAME} PROPERTIES
     ENVIRONMENT "GTEST_DEATH_TEST_STYLE=threadsafe"
     TIMEOUT 300
@@ -246,8 +274,7 @@ if(BUILD_TESTING)
   ament_add_gmock(test_integration_agnocast_only_callback_isolated_executor_${PROJECT_NAME}
     test/integration/test_agnocast_only_callback_isolated_executor.cpp)
   target_link_libraries(test_integration_agnocast_only_callback_isolated_executor_${PROJECT_NAME} agnocast)
-  ament_target_dependencies(test_integration_agnocast_only_callback_isolated_executor_${PROJECT_NAME}
-    agnocast_cie_config_msgs)
+  target_link_libraries(test_integration_agnocast_only_callback_isolated_executor_${PROJECT_NAME} ${agnocast_cie_config_msgs_TARGETS})
   set_tests_properties(test_integration_agnocast_only_callback_isolated_executor_${PROJECT_NAME} PROPERTIES
     ENVIRONMENT "GTEST_DEATH_TEST_STYLE=threadsafe;LD_PRELOAD=${CMAKE_INSTALL_PREFIX}/lib/libagnocast_heaphook.so:$ENV{LD_PRELOAD}"
     TIMEOUT 120
@@ -264,14 +291,48 @@ if(BUILD_TESTING)
     LABELS "requires_kernel_module;requires_heaphook"
   )
 
+  # NodeGraphInterface integration test (requires kernel module, no mock)
+  ament_add_gmock(test_integration_node_graph_${PROJECT_NAME}
+    test/integration/test_node_graph.cpp)
+  target_link_libraries(test_integration_node_graph_${PROJECT_NAME} agnocast)
+  target_link_libraries(test_integration_node_graph_${PROJECT_NAME} ${std_msgs_TARGETS})
+  set_tests_properties(test_integration_node_graph_${PROJECT_NAME} PROPERTIES
+    ENVIRONMENT "GTEST_DEATH_TEST_STYLE=threadsafe;LD_PRELOAD=${CMAKE_INSTALL_PREFIX}/lib/libagnocast_heaphook.so:$ENV{LD_PRELOAD}"
+    TIMEOUT 60
+    LABELS "requires_kernel_module;requires_heaphook"
+  )
+
+  # Publisher subscriber-count integration test (requires kernel module, no mock)
+  ament_add_gmock(test_integration_agnocast_publisher_counts_${PROJECT_NAME}
+    test/integration/test_agnocast_publisher_counts.cpp)
+  target_link_libraries(test_integration_agnocast_publisher_counts_${PROJECT_NAME} agnocast)
+  target_link_libraries(test_integration_agnocast_publisher_counts_${PROJECT_NAME} ${std_msgs_TARGETS})
+  set_tests_properties(test_integration_agnocast_publisher_counts_${PROJECT_NAME} PROPERTIES
+    ENVIRONMENT "GTEST_DEATH_TEST_STYLE=threadsafe;LD_PRELOAD=${CMAKE_INSTALL_PREFIX}/lib/libagnocast_heaphook.so:$ENV{LD_PRELOAD}"
+    TIMEOUT 60
+    LABELS "requires_kernel_module;requires_heaphook"
+  )
+
+  # Parameter service integration test (requires kernel module, no mock).
+  ament_add_gmock(test_integration_agnocast_parameter_service_${PROJECT_NAME}
+    test/integration/test_agnocast_parameter_service.cpp)
+  target_link_libraries(test_integration_agnocast_parameter_service_${PROJECT_NAME} agnocast)
+  set_tests_properties(test_integration_agnocast_parameter_service_${PROJECT_NAME} PROPERTIES
+    ENVIRONMENT "GTEST_DEATH_TEST_STYLE=threadsafe;LD_PRELOAD=${CMAKE_INSTALL_PREFIX}/lib/libagnocast_heaphook.so:$ENV{LD_PRELOAD}"
+    TIMEOUT 120
+    LABELS "requires_kernel_module;requires_heaphook"
+  )
+
   # diagnostic_updater integration test (requires kernel module, no mock).
   # Black-box test of agnocast::Updater observed via a real agnocast::Subscription
   # on /diagnostics.
   ament_add_gmock(test_integration_diagnostic_updater_${PROJECT_NAME}
     test/integration/test_diagnostic_updater.cpp)
   target_link_libraries(test_integration_diagnostic_updater_${PROJECT_NAME} agnocast)
-  ament_target_dependencies(test_integration_diagnostic_updater_${PROJECT_NAME}
-    diagnostic_msgs diagnostic_updater)
+  target_link_libraries(test_integration_diagnostic_updater_${PROJECT_NAME}
+    ${diagnostic_msgs_TARGETS}
+    ${diagnostic_updater_TARGETS}
+  )
   set_tests_properties(test_integration_diagnostic_updater_${PROJECT_NAME} PROPERTIES
     ENVIRONMENT "GTEST_DEATH_TEST_STYLE=threadsafe;LD_PRELOAD=${CMAKE_INSTALL_PREFIX}/lib/libagnocast_heaphook.so:$ENV{LD_PRELOAD}"
     TIMEOUT 60
@@ -282,8 +343,7 @@ if(BUILD_TESTING)
   ament_add_gmock(test_integration_agnocast_epoll_update_${PROJECT_NAME}
     test/integration/test_agnocast_epoll_update.cpp)
   target_link_libraries(test_integration_agnocast_epoll_update_${PROJECT_NAME} agnocast)
-  ament_target_dependencies(test_integration_agnocast_epoll_update_${PROJECT_NAME}
-    agnocast_cie_config_msgs)
+  target_link_libraries(test_integration_agnocast_epoll_update_${PROJECT_NAME} ${agnocast_cie_config_msgs_TARGETS})
   set_tests_properties(test_integration_agnocast_epoll_update_${PROJECT_NAME} PROPERTIES
     ENVIRONMENT "GTEST_DEATH_TEST_STYLE=threadsafe;LD_PRELOAD=${CMAKE_INSTALL_PREFIX}/lib/libagnocast_heaphook.so:$ENV{LD_PRELOAD}"
     TIMEOUT 120
@@ -294,8 +354,7 @@ if(BUILD_TESTING)
   ament_add_gmock(test_integration_agnocast_init_ok_shutdown_${PROJECT_NAME}
     test/integration/test_agnocast_init_ok_shutdown.cpp)
   target_link_libraries(test_integration_agnocast_init_ok_shutdown_${PROJECT_NAME} agnocast)
-  ament_target_dependencies(test_integration_agnocast_init_ok_shutdown_${PROJECT_NAME}
-    agnocast_cie_config_msgs)
+  target_link_libraries(test_integration_agnocast_init_ok_shutdown_${PROJECT_NAME} ${agnocast_cie_config_msgs_TARGETS})
   set_tests_properties(test_integration_agnocast_init_ok_shutdown_${PROJECT_NAME} PROPERTIES
     ENVIRONMENT "GTEST_DEATH_TEST_STYLE=threadsafe;LD_PRELOAD=${CMAKE_INSTALL_PREFIX}/lib/libagnocast_heaphook.so:$ENV{LD_PRELOAD}"
     TIMEOUT 120
@@ -307,8 +366,10 @@ if(BUILD_TESTING)
     test/integration/test_agnocast_generic_subscription.cpp)
   target_include_directories(test_integration_generic_subscription_${PROJECT_NAME} PRIVATE include)
   target_link_libraries(test_integration_generic_subscription_${PROJECT_NAME} agnocast)
-  ament_target_dependencies(test_integration_generic_subscription_${PROJECT_NAME}
-    std_msgs rosidl_typesupport_cpp)
+  target_link_libraries(test_integration_generic_subscription_${PROJECT_NAME}
+    ${std_msgs_TARGETS}
+    ${rosidl_typesupport_cpp_TARGETS}
+  )
   set_tests_properties(test_integration_generic_subscription_${PROJECT_NAME} PROPERTIES
     ENVIRONMENT "GTEST_DEATH_TEST_STYLE=threadsafe;LD_PRELOAD=${CMAKE_INSTALL_PREFIX}/lib/libagnocast_heaphook.so:$ENV{LD_PRELOAD}"
     TIMEOUT 60
@@ -320,13 +381,57 @@ if(BUILD_TESTING)
     test/integration/test_agnocast_generic_publisher.cpp)
   target_include_directories(test_integration_generic_publisher_${PROJECT_NAME} PRIVATE include)
   target_link_libraries(test_integration_generic_publisher_${PROJECT_NAME} agnocast)
-  ament_target_dependencies(test_integration_generic_publisher_${PROJECT_NAME}
-    std_msgs rosidl_typesupport_cpp)
+  target_link_libraries(test_integration_generic_publisher_${PROJECT_NAME}
+    ${std_msgs_TARGETS}
+    ${rosidl_typesupport_cpp_TARGETS}
+  )
   set_tests_properties(test_integration_generic_publisher_${PROJECT_NAME} PROPERTIES
     ENVIRONMENT "GTEST_DEATH_TEST_STYLE=threadsafe;LD_PRELOAD=${CMAKE_INSTALL_PREFIX}/lib/libagnocast_heaphook.so:$ENV{LD_PRELOAD}"
     TIMEOUT 60
     LABELS "requires_kernel_module;requires_heaphook"
   )
+
+  # Client integration test (requires kernel module, no mock)
+  ament_add_gmock(test_integration_client_${PROJECT_NAME}
+    test/integration/test_agnocast_client.cpp)
+  target_include_directories(test_integration_client_${PROJECT_NAME} PRIVATE include)
+  target_link_libraries(test_integration_client_${PROJECT_NAME} agnocast)
+  target_link_libraries(test_integration_client_${PROJECT_NAME} ${std_srvs_TARGETS})
+  set_tests_properties(test_integration_client_${PROJECT_NAME} PROPERTIES
+    ENVIRONMENT "GTEST_DEATH_TEST_STYLE=threadsafe;LD_PRELOAD=${CMAKE_INSTALL_PREFIX}/lib/libagnocast_heaphook.so:$ENV{LD_PRELOAD}"
+    TIMEOUT 60
+    LABELS "requires_kernel_module;requires_heaphook"
+  )
+
+  # Service bridge exception integration test (requires kernel module, no mock). The test makes the
+  # bridges itself, so the bridge manager is off.
+  ament_add_gmock(test_integration_bridge_service_exceptions_${PROJECT_NAME}
+    test/integration/test_bridge_service_exceptions.cpp)
+  target_include_directories(test_integration_bridge_service_exceptions_${PROJECT_NAME} PRIVATE include)
+  target_link_libraries(test_integration_bridge_service_exceptions_${PROJECT_NAME} agnocast)
+  target_link_libraries(test_integration_bridge_service_exceptions_${PROJECT_NAME} ${std_srvs_TARGETS})
+  set_tests_properties(test_integration_bridge_service_exceptions_${PROJECT_NAME} PROPERTIES
+    ENVIRONMENT "GTEST_DEATH_TEST_STYLE=threadsafe;AGNOCAST_BRIDGE_MODE=off;LD_PRELOAD=${CMAKE_INSTALL_PREFIX}/lib/libagnocast_heaphook.so:$ENV{LD_PRELOAD}"
+    TIMEOUT 60
+    LABELS "requires_kernel_module;requires_heaphook"
+  )
+
+  # Service introspection integration test (requires kernel module, no mock)
+  if(rclcpp_VERSION_MAJOR GREATER_EQUAL 21)
+    ament_add_gmock(test_integration_service_introspection_${PROJECT_NAME}
+      test/integration/test_agnocast_service_introspection.cpp)
+    target_include_directories(test_integration_service_introspection_${PROJECT_NAME} PRIVATE include)
+    target_link_libraries(test_integration_service_introspection_${PROJECT_NAME} agnocast)
+    target_link_libraries(test_integration_service_introspection_${PROJECT_NAME}
+      ${std_srvs_TARGETS}
+      ${service_msgs_TARGETS}
+    )
+    set_tests_properties(test_integration_service_introspection_${PROJECT_NAME} PROPERTIES
+      ENVIRONMENT "GTEST_DEATH_TEST_STYLE=threadsafe;LD_PRELOAD=${CMAKE_INSTALL_PREFIX}/lib/libagnocast_heaphook.so:$ENV{LD_PRELOAD}"
+      TIMEOUT 120
+      LABELS "requires_kernel_module;requires_heaphook"
+    )
+  endif()
 
   # Integration tests for agnocast_heaphook
   add_library(initialize_shutdown_mock SHARED test/integration/src/initialize_shutdown_mock.cpp)
@@ -347,6 +452,6 @@ if(BUILD_TESTING)
 endif()
 
 ament_export_targets(export_${PROJECT_NAME} HAS_LIBRARY_TARGET)
-ament_export_include_directories(include)
-ament_export_dependencies(agnocast_cie_thread_configurator agnocast_cie_config_msgs message_filters tf2 tf2_ros tf2_msgs geometry_msgs diagnostic_msgs diagnostic_updater)
+ament_export_include_directories("include/${PROJECT_NAME}")
+ament_export_dependencies(agnocast_cie_thread_configurator agnocast_cie_config_msgs agnocast_ioctl_wrapper message_filters tf2 tf2_ros tf2_msgs geometry_msgs diagnostic_msgs diagnostic_updater)
 ament_package()

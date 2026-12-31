@@ -58,7 +58,7 @@ Each interface is accessible via getter methods such as `get_node_base_interface
 | `get_notify_guard_condition()` | ✗ | **Throws Exception** | Yes | Not needed as agnocast uses epoll instead of condition variables, but planned for loading into Component Container |
 | `get_associated_with_executor_atomic()` | ✓ | **Full Support** | - | |
 | `resolve_topic_or_service_name()` | ✓ | **Full Support** | - | Used by NodeTopics and (future) NodeServices |
-| `get_use_intra_process_default()` | ⚠ | **API Only** | No | Returns value while logging a warning. agnocast uses its own shared memory IPC, so rclcpp's intra_process_communication is not used. |
+| `get_use_intra_process_default()` | ⚠ | **API Only** | No | Returns value passed from NodeOptions. agnocast uses its own shared memory IPC, so rclcpp's intra_process_communication is not used; the node constructor warns about that once when the option is set. |
 | `get_enable_topic_statistics_default()` | ⚠ | **API Only** | Yes | Returns value passed from NodeOptions. |
 
 ---
@@ -103,7 +103,8 @@ Each interface is accessible via getter methods such as `get_node_base_interface
 | `list_parameters()` | ✓ | **Full Support** | - | |
 | `add_on_set_parameters_callback()` | ✓ | **Full Support** | - | |
 | `remove_on_set_parameters_callback()` | ✓ | **Full Support** | - | |
-| Parameter Service | ✓ | **Full Support** | - | Not yet available via the `ros2 param` command |
+| Parameter Service | ✓ | **Full Support** | - | |
+| Parameter Client | ✓ | **Partial Support** | - | `AsyncParametersClient` is supported while `SyncParametersClient` is not yet |
 
 **Other differences from rclcpp::NodeParameters**:
 
@@ -168,13 +169,42 @@ Each interface is accessible via getter methods such as `get_node_base_interface
 
 ---
 
-### 2.8 Other Interfaces
+### 2.8 NodeGraphInterface
+
+**Purpose**: Graph
+
+**Important**: `agnocast::node_interfaces::NodeGraph` **inherits from** `rclcpp::node_interfaces::NodeGraphInterface`.
+
+| Feature | agnocast::Node | Support Level | Planned | Notes |
+|---------|----------------|---------------|---------|-------|
+| `get_topic_names_and_types()` | ✗ | **Throws Exception** | No | To support this, topic_name and topic_type must be managed within the kmod; however, they are currently not managed |
+| `get_service_names_and_types()` | ✗ | **Throws Exception** | No | Agnocast does not officially support Service |
+| `get_service_names_and_types_by_node()` | ✗ | **Throws Exception** | No | Agnocast does not officially support Service |
+| `get_client_names_and_types_by_node()` | ✗ | **Throws Exception** | No | Agnocast does not officially support Service |
+| `get_publisher_names_and_types_by_node()` | ✗ | **Throws Exception** | No | To support this, topic_name and topic_type must be managed within the kmod; however, they are currently not managed |
+| `get_subscriber_names_and_types_by_node()` | ✗ | **Throws Exception** | No | To support this, topic_name and topic_type must be managed within the kmod; however, they are currently not managed |
+| `get_node_names()` | ✓ | **Partial Support** | - | Returns the nodes of the caller's IPC namespace and `ROS_DOMAIN_ID` that own at least one non-bridge agnocast publisher/subscriber, plus the caller itself. DDS is not consulted, so an `rclcpp::Node` without an agnocast endpoint is not reported. Nodes are keyed on `(pid, fully qualified name)`, so duplicate names survive across processes but collapse within one, which rclcpp does not do. Beyond `MAX_NODE_NUM` (1024) nodes only the caller is reported, and an error is logged |
+| `get_node_names_with_enclaves()` | ✗ | **Throws Exception** | No | |
+| `get_node_names_and_namespaces()` | ✗ | **Throws Exception** | No | To support this, namespace must be managed within the kmod; however, they are currently not managed |
+| `count_publishers()` | ✓ | **Full Support** | - | Counts agnocast and ROS 2 publishers, excluding those created by bridges. `agnocast::Node::count_publishers()` delegates here |
+| `count_subscribers()` | ✓ | **Full Support** | - | Counts agnocast and ROS 2 subscribers, excluding those created by bridges. `agnocast::Node::count_subscribers()` delegates here |
+| `get_graph_guard_condition()` | ✗ | **Throws Exception** | No | |
+| `notify_graph_change()` | - | **No-op** | No | agnocast has no graph events, so there is nothing to notify. Made a no-op because rclcpp utilities call it unconditionally |
+| `notify_shutdown()` | - | **No-op** | No | Same as `notify_graph_change()` |
+| `get_graph_event()` | ✗ | **Throws Exception** | No | |
+| `wait_for_graph_change()` | ✗ | **Throws Exception** | No | |
+| `count_graph_users()` | ✗ | **Throws Exception** | No | |
+| `get_publishers_info_by_topic()` | ✗ | **Throws Exception** | No | To support this, namespace and topic_type must be managed within the kmod; however, they are currently not managed |
+| `get_subscriptions_info_by_topic()` | ✗ | **Throws Exception** | No | To support this, namespace and topic_type must be managed within the kmod; however, they are currently not managed |
+
+---
+
+### 2.9 Other Interfaces
 
 The following interfaces are all **unsupported**. agnocast::Node does not implement these interfaces.
 
 | Interface | Support Status | Planned | Notes |
 |-----------|---------------|---------|-------|
-| NodeGraphInterface | Unsupported | No | DDS is not used |
 | NodeTimersInterface | Unsupported | Yes | |
 | NodeWaitablesInterface | Unsupported | TBD | |
 
@@ -213,6 +243,8 @@ This provides equivalent functionality to rclcpp's `rclcpp::detail::resolve_para
 1. `parameter_overrides` (from NodeOptions::parameter_overrides())
 2. `local_args` (from NodeOptions::arguments())
 3. `global_args` (from command line)
+
+`NodeOptions::automatically_declare_parameters_from_overrides()` is honored: when enabled, resolved overrides that are not already declared are declared in the constructor.
 
 ### 3.3 Topic Name Resolution
 
@@ -274,6 +306,7 @@ The following tables compare methods that are **directly defined** in each class
 |-----|:------------:|:--------------:|-------|
 | `create_publisher<MessageT>()` | ✓ | ✓ | Return type differs (rclcpp::Publisher vs agnocast::Publisher) |
 | `create_subscription<MessageT>()` | ✓ | ✓ | Return type differs (rclcpp::Subscription vs agnocast::Subscription) |
+| `create_take_subscription<MessageT>()` | ✗ | ✓ | Agnocast-only. rclcpp takes from a callback subscription, while Agnocast fixes the mode at construction |
 | `create_generic_publisher()` | ✓ | ✗ | |
 | `create_generic_subscription()` | ✓ | ✗ | |
 
@@ -311,7 +344,7 @@ The following tables compare methods that are **directly defined** in each class
 
 | API | rclcpp::Node | agnocast::Node |
 |-----|:------------:|:--------------:|
-| `get_node_names()` | ✓ | ✗ |
+| `get_node_names()` | ✓ | ✓ |
 | `get_topic_names_and_types()` | ✓ | ✗ |
 | `get_service_names_and_types()` | ✓ | ✗ |
 | `get_service_names_and_types_by_node()` | ✓ | ✗ |
@@ -404,7 +437,6 @@ agnocast::Node uses the following rcl/rclcpp functions, data structures, and cla
 
 **rclcpp Functions**:
 
-- `rclcpp::detail::declare_qos_parameters()` - Declares QoS-related parameters and applies overrides. This function only requires `NodeParametersInterface` and internally calls `declare_parameter`/`get_parameter`, so it works with `agnocast::Node`. When `QosOverridingOptions` is specified, QoS policies are automatically applied from parameters using the naming convention `qos_overrides.<topic>.<entity>.<policy>` (e.g., `qos_overrides./my_topic.subscription.durability`), without requiring explicit parameter declaration in user code.
 - `rclcpp::exceptions::throw_from_rcl_error()` - Throw exception from rcl error
 
 **rclcpp Classes/Interfaces**:

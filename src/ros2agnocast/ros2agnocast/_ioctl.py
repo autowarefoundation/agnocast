@@ -1,17 +1,15 @@
 """ioctl fallback: synthesise an AgnocastDaemonState for the caller's NS."""
 
-from contextlib import contextmanager
 import ctypes
 import os
-from typing import Optional
 import uuid
+from contextlib import contextmanager
 
 from ros2agnocast_discovery_msgs.msg import (
     AgnocastDaemonState,
     AgnocastEndpoint,
     AgnocastTopic,
 )
-
 
 BOOT_ID_PATH = '/proc/sys/kernel/random/boot_id'
 SELF_IPC_NS_PATH = '/proc/self/ns/ipc'
@@ -27,23 +25,37 @@ class _TopicInfoRet(ctypes.Structure):
     ]
 
 
-def _load_lib() -> Optional[ctypes.CDLL]:
-    """Return the configured ioctl wrapper, or None on absent kmod."""
+def _load_lib() -> ctypes.CDLL | None:
+    """Return the ioctl wrapper CDLL, or None if its shared library is missing.
+
+    This does not depend on the kmod: when the library loads but the kmod is
+    absent, the ioctls still succeed and simply return empty results.
+    """
     try:
         lib = ctypes.CDLL('libagnocast_ioctl_wrapper.so')
     except OSError:
         return None
     lib.get_agnocast_topics.argtypes = [
-        ctypes.POINTER(ctypes.c_int), ctypes.POINTER(ctypes.POINTER(ctypes.c_uint32))]
+        ctypes.POINTER(ctypes.c_int),
+        ctypes.POINTER(ctypes.POINTER(ctypes.c_uint32)),
+    ]
     lib.get_agnocast_topics.restype = ctypes.POINTER(ctypes.POINTER(ctypes.c_char))
     lib.free_agnocast_topics.argtypes = [
-        ctypes.POINTER(ctypes.POINTER(ctypes.c_char)), ctypes.c_int]
+        ctypes.POINTER(ctypes.POINTER(ctypes.c_char)),
+        ctypes.c_int,
+    ]
     lib.free_agnocast_topics.restype = None
     lib.get_agnocast_sub_nodes.argtypes = [
-        ctypes.c_char_p, ctypes.POINTER(ctypes.c_int), ctypes.c_uint32]
+        ctypes.c_char_p,
+        ctypes.POINTER(ctypes.c_int),
+        ctypes.c_uint32,
+    ]
     lib.get_agnocast_sub_nodes.restype = ctypes.POINTER(_TopicInfoRet)
     lib.get_agnocast_pub_nodes.argtypes = [
-        ctypes.c_char_p, ctypes.POINTER(ctypes.c_int), ctypes.c_uint32]
+        ctypes.c_char_p,
+        ctypes.POINTER(ctypes.c_int),
+        ctypes.c_uint32,
+    ]
     lib.get_agnocast_pub_nodes.restype = ctypes.POINTER(_TopicInfoRet)
     lib.free_agnocast_topic_info_ret.argtypes = [ctypes.POINTER(_TopicInfoRet)]
     lib.free_agnocast_topic_info_ret.restype = None
@@ -88,7 +100,7 @@ def _local_ipc_ns_inode() -> int:
     return os.stat(SELF_IPC_NS_PATH).st_ino
 
 
-def self_ns_snapshot() -> Optional[AgnocastDaemonState]:
+def self_ns_snapshot() -> AgnocastDaemonState | None:
     """Build a snapshot from ioctl, or None if the wrapper is unavailable."""
     lib = _load_lib()
     if lib is None:

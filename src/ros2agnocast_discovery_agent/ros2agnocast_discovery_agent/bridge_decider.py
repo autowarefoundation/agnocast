@@ -1,4 +1,4 @@
-"""Decide and dispatch cross-namespace bridge requests for the discovery agent.
+r"""Decide and dispatch cross-namespace bridge requests for the discovery agent.
 
 Each tick the agent compares the local Agnocast state with the remote
 snapshots gathered over gossip. When a topic has an Agnocast endpoint locally
@@ -8,25 +8,35 @@ so the two reach each other through ROS 2 (DDS):
   * local publisher  + remote subscriber -> A2R bridge (publish to DDS)
   * local subscriber + remote publisher  -> R2A bridge (reinject from DDS)
 
-The request is sent as a ``BridgeMsg`` (type=Daemon) to the per-namespace
-bridge_manager MQ (``/agnocast_bridge_manager@-1[_d<domain>]``).
+Agnocast services ride on an internal request topic, so the same comparison decides them; see
+``decide_service_bridges``, which emits type=DaemonService instead.
+
+The request is sent as a ``BridgeMsg`` (type=DaemonPubSub) to the per-namespace
+bridge_manager over an abstract-namespace UNIX domain socket
+(``\0agnocast_bridge_manager_<ipc_ns_inode>[_d<domain>]``).
 The struct layout is mirrored here so the daemon stays decoupled from
-libagnocast's C++ headers; ``agnocast_mq.hpp`` owns the source of truth and a
-test asserts the size stays in sync.
+libagnocast's C++ headers; ``agnocast_bridge_msg.hpp`` owns the source of
+truth and a test asserts the size stays in sync.
 """
 
-import ctypes
-from dataclasses import dataclass
 import errno
 import os
+import socket
 import struct
-from typing import Iterable, Optional
+from collections.abc import Iterable
+from dataclasses import dataclass
 
 TOPIC_NAME_BUFFER_SIZE = 256
 MESSAGE_TYPE_BUFFER_SIZE = 256
+SERVICE_NAME_BUFFER_SIZE = 256
 
-# BridgeMsgType::DaemonPubSub discriminator value (matches the C++ enum).
+# BridgeMsgType discriminator values (match the C++ enum).
 _BRIDGE_MSG_TYPE_DAEMON_PUBSUB = 2
+_BRIDGE_MSG_TYPE_DAEMON_SERVICE = 3
+
+# Only the request topic identifies a service; response topics are per-client.
+SRV_REQUEST_PREFIX = '/AGNOCAST_SRV_REQUEST'
+SRV_RESPONSE_PREFIX = '/AGNOCAST_SRV_RESPONSE'
 
 # BridgeMsg wire format for a DaemonPubSub-variant message (528 bytes total).
 # The C++ BridgeMsg is `uint32_t type` + union { pubsub | service | daemon_pubsub }.
@@ -47,29 +57,26 @@ _BRIDGE_MSG_TYPE_DAEMON_PUBSUB = 2
 # Must stay in sync with bridge_msg_wire_size<BridgeMsgDaemonPubSubPayload>() == 528.
 _MSG_PACK_FORMAT = '=I256s256sIIBB2x'
 
+# BridgeMsg wire format for a DaemonService-variant message (260 bytes total). It always means
+# "lease R2A for this service".
+#
+#   uint32 type                             [0..3]   = _BRIDGE_MSG_TYPE_DAEMON_SERVICE
+#   BridgeMsgDaemonServicePayload at union offset 4..259:
+#     char[256] service_name                [4..259]
+#
+# Must stay in sync with bridge_msg_wire_size<BridgeMsgDaemonServicePayload>() == 260.
+_SERVICE_MSG_PACK_FORMAT = '=I256s'
+
 DIRECTION_ROS2_TO_AGNOCAST = 0
 DIRECTION_AGNOCAST_TO_ROS2 = 1
 
-# One bridge_manager per IPC namespace listens on this MQ.
-_BRIDGE_MQ_BASE = '/agnocast_bridge_manager@-1'
-
-# librt mq_* loaded lazily to keep the daemon's deps at "rclpy + stdlib".
-_librt = None
+_BRIDGE_UDS_BASE = 'agnocast_bridge_manager'
 
 
-def _load_librt():
-    global _librt
-    if _librt is not None:
-        return _librt
-    lib = ctypes.CDLL('librt.so.1', use_errno=True)
-    lib.mq_open.argtypes = [ctypes.c_char_p, ctypes.c_int]
-    lib.mq_open.restype = ctypes.c_int
-    lib.mq_send.argtypes = [ctypes.c_int, ctypes.c_char_p, ctypes.c_size_t, ctypes.c_uint]
-    lib.mq_send.restype = ctypes.c_int
-    lib.mq_close.argtypes = [ctypes.c_int]
-    lib.mq_close.restype = ctypes.c_int
-    _librt = lib
-    return _librt
+@dataclass(frozen=True)
+class ServiceBridgeRequest:
+    service_name: str
+    domain_id: int = 0
 
 
 @dataclass(frozen=True)
@@ -80,7 +87,7 @@ class BridgeRequest:
     qos_depth: int
     qos_is_transient_local: bool
     qos_is_reliable: bool
-    # Selects the target bridge_manager's MQ (one manager per domain); not part
+    # Selects the target bridge_manager's UDS (one manager per domain); not part
     # of the wire payload, since that manager already runs in this domain.
     domain_id: int = 0
 
@@ -100,6 +107,20 @@ def serialize_request(req: BridgeRequest) -> bytes:
     )
 
 
+def serialize_service_request(req: ServiceBridgeRequest) -> bytes:
+    name = req.service_name.encode('utf-8')[: SERVICE_NAME_BUFFER_SIZE - 1]
+    return struct.pack(_SERVICE_MSG_PACK_FORMAT, _BRIDGE_MSG_TYPE_DAEMON_SERVICE, name)
+
+
+def _service_name_of(topic_name: str) -> str | None:
+    """Return the service a request topic belongs to, or None if it is not one."""
+    if not topic_name.startswith(SRV_REQUEST_PREFIX):
+        return None
+    service_name = topic_name[len(SRV_REQUEST_PREFIX) :]
+    # A bare prefix names no service; anything else must be an absolute service name.
+    return service_name if service_name.startswith('/') else None
+
+
 def _resolve_types(local_state, remote_states) -> dict:
     """Resolve each ``(topic, domain)``'s message type, preferring local then any remote.
 
@@ -107,8 +128,7 @@ def _resolve_types(local_state, remote_states) -> dict:
     supplies the opposite-role endpoint may lack the type while another snapshot
     has it.
     """
-    types = {
-        (t.topic_name, t.domain_id): t.type_name for t in local_state.topics if t.type_name}
+    types = {(t.topic_name, t.domain_id): t.type_name for t in local_state.topics if t.type_name}
     for remote in remote_states.values():
         for t in remote.topics:
             if t.type_name:
@@ -133,6 +153,10 @@ def decide_bridges(local_state, remote_states) -> list:
         if host_uuid == local_state.host_uuid and ipc_ns_inode == local_state.ipc_ns_inode:
             continue
         for remote_topic in remote.topics:
+            # Handled by decide_service_bridges(), not as plain pub/sub.
+            if remote_topic.topic_name.startswith((SRV_REQUEST_PREFIX, SRV_RESPONSE_PREFIX)):
+                continue
+
             local_topic = local_by_topic.get((remote_topic.topic_name, remote_topic.domain_id))
             if local_topic is None:
                 continue
@@ -150,72 +174,140 @@ def decide_bridges(local_state, remote_states) -> list:
             if local_pubs and remote_subs:
                 pub = local_pubs[0]
                 key = (local_topic.topic_name, domain_id, DIRECTION_AGNOCAST_TO_ROS2)
-                requests.setdefault(key, BridgeRequest(
-                    topic_name=local_topic.topic_name,
-                    type_name=type_name,
-                    direction=DIRECTION_AGNOCAST_TO_ROS2,
-                    qos_depth=pub.qos_depth,
-                    qos_is_transient_local=pub.qos_is_transient_local,
-                    qos_is_reliable=pub.qos_is_reliable,
-                    domain_id=domain_id,
-                ))
+                requests.setdefault(
+                    key,
+                    BridgeRequest(
+                        topic_name=local_topic.topic_name,
+                        type_name=type_name,
+                        direction=DIRECTION_AGNOCAST_TO_ROS2,
+                        qos_depth=pub.qos_depth,
+                        qos_is_transient_local=pub.qos_is_transient_local,
+                        qos_is_reliable=pub.qos_is_reliable,
+                        domain_id=domain_id,
+                    ),
+                )
 
             if local_subs and remote_pubs:
                 sub = local_subs[0]
                 key = (local_topic.topic_name, domain_id, DIRECTION_ROS2_TO_AGNOCAST)
-                requests.setdefault(key, BridgeRequest(
-                    topic_name=local_topic.topic_name,
-                    type_name=type_name,
-                    direction=DIRECTION_ROS2_TO_AGNOCAST,
-                    qos_depth=sub.qos_depth,
-                    qos_is_transient_local=sub.qos_is_transient_local,
-                    qos_is_reliable=sub.qos_is_reliable,
-                    domain_id=domain_id,
-                ))
+                requests.setdefault(
+                    key,
+                    BridgeRequest(
+                        topic_name=local_topic.topic_name,
+                        type_name=type_name,
+                        direction=DIRECTION_ROS2_TO_AGNOCAST,
+                        qos_depth=sub.qos_depth,
+                        qos_is_transient_local=sub.qos_is_transient_local,
+                        qos_is_reliable=sub.qos_is_reliable,
+                        domain_id=domain_id,
+                    ),
+                )
 
     return list(requests.values())
 
 
-def _bridge_mq_name(domain_id: int) -> str:
-    name = _BRIDGE_MQ_BASE
+def decide_service_bridges(local_state, remote_states) -> list:
+    """Return the service bridge requests this namespace should issue this tick.
+
+    Roles come from the request topic, which every Agnocast service subscribes to and every
+    Agnocast client publishes on: a local subscriber means the service lives here, and only that
+    side is leased. The client side's A2R comes up on the ordinary demand rule once the leased R2A
+    publishes the ROS 2 service it was waiting for, and must not be forced ahead of it --
+    ``agnocast_service_bridge.hpp`` has the argument.
+
+    Requests are collapsed to one per ``(service, domain)``, and matched within a domain only, as
+    for pub/sub.
+    """
+    requests = {}
+
+    local_by_topic = {(t.topic_name, t.domain_id): t for t in local_state.topics}
+
+    for (host_uuid, ipc_ns_inode), remote in remote_states.items():
+        if host_uuid == local_state.host_uuid and ipc_ns_inode == local_state.ipc_ns_inode:
+            continue
+        for remote_topic in remote.topics:
+            service_name = _service_name_of(remote_topic.topic_name)
+            if service_name is None:
+                continue
+
+            local_topic = local_by_topic.get((remote_topic.topic_name, remote_topic.domain_id))
+            if local_topic is None:
+                continue
+
+            domain_id = local_topic.domain_id
+
+            # Counting a bridge's own endpoints would keep every lease alive off its own bridge.
+            local_subs = [s for s in local_topic.subscribers if not s.is_bridge]
+            remote_pubs = [p for p in remote_topic.publishers if not p.is_bridge]
+
+            if local_subs and remote_pubs:
+                key = (service_name, domain_id)
+                requests.setdefault(
+                    key, ServiceBridgeRequest(service_name=service_name, domain_id=domain_id)
+                )
+
+    return list(requests.values())
+
+
+def _bridge_uds_addr(ipc_ns_inode: int, domain_id: int) -> str:
+    name = '\x00' + _BRIDGE_UDS_BASE + '_' + str(ipc_ns_inode)
     if domain_id:
         name += '_d' + str(domain_id)
     return name
 
 
-def send_request(mq_name: str, payload: bytes) -> Optional[str]:
-    """Send ``payload`` to ``mq_name``; return an error string or None.
+def send_request(uds_addr: str, payload: bytes) -> str | None:
+    """Send ``payload`` to ``uds_addr``; return an error string or None.
 
-    O_NONBLOCK keeps a full or absent queue from stalling the daemon: the
-    request is re-issued idempotently next tick.
+    Transient failures (bridge_manager not yet bound, receiver buffer full)
+    are swallowed since the request is re-issued idempotently next tick.
     """
-    lib = _load_librt()
-    fd = lib.mq_open(mq_name.encode('utf-8'), os.O_WRONLY | os.O_NONBLOCK)
-    if fd == -1:
-        err = ctypes.get_errno()
-        if err == errno.ENOENT:
-            return None
-        return f'mq_open({mq_name}): {os.strerror(err)}'
+    transient_errnos = (
+        errno.ECONNREFUSED,
+        errno.ENOENT,
+        errno.EAGAIN,
+        errno.EWOULDBLOCK,
+        errno.ENOBUFS,
+    )
+    sock = socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM)
+    sock.setblocking(False)
     try:
-        if lib.mq_send(fd, payload, len(payload), 0) == -1:
-            err = ctypes.get_errno()
-            if err == errno.EAGAIN:
+        try:
+            sock.sendto(payload, uds_addr)
+        except OSError as e:
+            if e.errno in transient_errnos:
                 return None
-            return f'mq_send({mq_name}): {os.strerror(err)}'
+            return f'sendto({uds_addr!r}): {os.strerror(e.errno) if e.errno else str(e)}'
     finally:
-        lib.mq_close(fd)
+        sock.close()
     return None
 
 
-def dispatch_requests(requests: Iterable[BridgeRequest], logger=None) -> None:
-    """Deliver each request to the per-namespace bridge_manager MQ.
+def dispatch_service_requests(
+    requests: Iterable[ServiceBridgeRequest], ipc_ns_inode: int, logger=None
+) -> None:
+    """Deliver each service request to the per-namespace bridge_manager UDS.
 
-    Each request goes to the manager that owns its domain (one per domain). The
-    MQ is absent until that bridge_manager is up; ``send_request`` skips
-    ENOENT/EAGAIN so a missing or full queue never stalls the daemon, and the
-    request is re-issued idempotently next tick.
+    Same delivery contract as ``dispatch_requests``: best-effort, re-issued idempotently every
+    tick, and a missing peer never stalls the daemon.
     """
     for req in requests:
-        err = send_request(_bridge_mq_name(req.domain_id), serialize_request(req))
+        err = send_request(
+            _bridge_uds_addr(ipc_ns_inode, req.domain_id), serialize_service_request(req)
+        )
         if err is not None and logger is not None:
-            logger.warn('daemon bridge dispatch failed: %s', err)
+            logger.warning(f'daemon service bridge dispatch failed: {err}')
+
+
+def dispatch_requests(requests: Iterable[BridgeRequest], ipc_ns_inode: int, logger=None) -> None:
+    """Deliver each request to the per-namespace bridge_manager UDS.
+
+    Each request goes to the manager that owns its (IPC namespace, domain).
+    The listener UDS is absent until that bridge_manager is up;
+    ``send_request`` swallows ECONNREFUSED/ENOENT so a missing peer never
+    stalls the daemon, and the request is re-issued idempotently next tick.
+    """
+    for req in requests:
+        err = send_request(_bridge_uds_addr(ipc_ns_inode, req.domain_id), serialize_request(req))
+        if err is not None and logger is not None:
+            logger.warning(f'daemon bridge dispatch failed: {err}')
