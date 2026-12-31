@@ -635,20 +635,34 @@ void CallbackIsolatedAgnocastExecutor::remove_node(NodeBaseArg node_ptr, bool no
 {
   (void)notify;
 
-  std::weak_ptr<rclcpp::node_interfaces::NodeBaseInterface> weak_node_ptr = node_ptr;
-  std::lock_guard<std::mutex> guard{mutex_};
+  {
+    std::weak_ptr<rclcpp::node_interfaces::NodeBaseInterface> weak_node_ptr = node_ptr;
+    std::lock_guard<std::mutex> guard{mutex_};
 
-  auto it = weak_nodes_.find(weak_node_ptr);
+    auto it = weak_nodes_.find(weak_node_ptr);
 
-  if (it != weak_nodes_.end()) {
-    weak_nodes_.erase(it);
-  } else {
-    RCLCPP_ERROR(
-      logger, "Node not found in the executor: %s", node_ptr->get_fully_qualified_name());
-    if (agnocast_fd != -1) {
-      close(agnocast_fd);
+    if (it != weak_nodes_.end()) {
+      weak_nodes_.erase(it);
+    } else {
+      RCLCPP_ERROR(
+        logger, "Node not found in the executor: %s", node_ptr->get_fully_qualified_name());
+      if (agnocast_fd != -1) {
+        close(agnocast_fd);
+      }
+      exit(EXIT_FAILURE);
     }
-    exit(EXIT_FAILURE);
+  }
+
+  // Erased first and stopped outside mutex_, as in remove_callback_group(). Only the groups the
+  // node scan picks up: one added by add_callback_group() stays until remove_callback_group().
+  std::vector<rclcpp::CallbackGroup::SharedPtr> groups;
+  node_ptr->for_each_callback_group([&groups](const rclcpp::CallbackGroup::SharedPtr & group) {
+    if (group && group->automatically_add_to_executor_with_node()) {
+      groups.push_back(group);
+    }
+  });
+  for (const auto & group : groups) {
+    stop_callback_group(group);
   }
 }
 

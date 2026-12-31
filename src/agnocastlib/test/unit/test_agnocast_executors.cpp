@@ -375,6 +375,79 @@ TEST_F(CallbackIsolatedAgnocastExecutorTest, remove_callback_group_from_its_own_
   spin_thread.join();
 }
 
+// remove_node() during spin() must stop every group added with the node, wait for their in-flight
+// callbacks and keep the node's manually added groups running. The node must run again once it is
+// added back.
+TEST_F(CallbackIsolatedAgnocastExecutorTest, remove_node_stops_children_and_allows_re_adding)
+{
+  // Arrange
+  struct Counts
+  {
+    std::atomic_int started{0};
+    std::atomic_int finished{0};
+  };
+  auto node = std::make_shared<rclcpp::Node>("test_node");
+  auto group_a = node->create_callback_group(rclcpp::CallbackGroupType::MutuallyExclusive);
+  auto group_b = node->create_callback_group(rclcpp::CallbackGroupType::MutuallyExclusive);
+  auto manual_group =
+    node->create_callback_group(rclcpp::CallbackGroupType::MutuallyExclusive, false);
+
+  Counts a;
+  Counts b;
+  Counts manual;
+  const auto create_timer = [&node](
+                              Counts & counts, const rclcpp::CallbackGroup::SharedPtr & group) {
+    return node->create_wall_timer(
+      10ms,
+      [&counts]() {
+        counts.started++;
+        std::this_thread::sleep_for(50ms);
+        counts.finished++;
+      },
+      group);
+  };
+  auto timer_a = create_timer(a, group_a);
+  auto timer_b = create_timer(b, group_b);
+  auto manual_timer = create_timer(manual, manual_group);
+
+  const auto wait_for_callback_after = [](const Counts & counts, const int count) {
+    const auto deadline = std::chrono::steady_clock::now() + 10s;
+    while (counts.started <= count && std::chrono::steady_clock::now() < deadline) {
+      std::this_thread::sleep_for(1ms);
+    }
+    return counts.started > count;
+  };
+
+  executor->add_node(node);
+  executor->add_callback_group(manual_group, node->get_node_base_interface());
+  std::thread spin_thread([this]() { executor->spin(); });
+  EXPECT_TRUE(wait_for_callback_after(a, 0));
+  EXPECT_TRUE(wait_for_callback_after(b, 0));
+  EXPECT_TRUE(wait_for_callback_after(manual, 0));
+
+  // Act
+  executor->remove_node(node);
+
+  // Assert
+  const int a_after_remove = a.started;
+  const int b_after_remove = b.started;
+  EXPECT_EQ(a.finished, a_after_remove) << "Must wait for the in-flight callback";
+  EXPECT_EQ(b.finished, b_after_remove) << "Must wait for the in-flight callback";
+  EXPECT_TRUE(wait_for_callback_after(manual, manual.started + 2))
+    << "The manually added group must keep running";
+  std::this_thread::sleep_for(200ms);
+  EXPECT_EQ(a.started, a_after_remove) << "No callback may run for the removed node";
+  EXPECT_EQ(b.started, b_after_remove) << "No callback may run for the removed node";
+
+  executor->add_node(node);
+  EXPECT_TRUE(wait_for_callback_after(a, a_after_remove)) << "The node added back must run";
+  EXPECT_TRUE(wait_for_callback_after(b, b_after_remove)) << "The node added back must run";
+
+  // Cleanup
+  executor->cancel();
+  spin_thread.join();
+}
+
 // Regression test: stop_callback_group() must not deadlock with spin() shutdown.
 // spin()'s shutdown path also acquires child_resources_mutex_ to cancel and join child threads.
 // If stop_callback_group() and spin() shutdown race, they must not deadlock.

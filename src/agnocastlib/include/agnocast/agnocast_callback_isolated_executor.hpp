@@ -171,13 +171,17 @@ public:
   AGNOCAST_PUBLIC
   void add_node(NodeArg node_ptr, bool notify = true) override;
 
-  /// Remove a node from this executor.
+  /// Remove a node from this executor. If spin() is running, also stop the child executors of the
+  /// callback groups that were added with the node, under the same conditions as
+  /// remove_callback_group(). Groups added by add_callback_group() are kept.
   /// @param node_ptr Node to remove.
   /// @param notify If true, wake the executor so it picks up the change immediately.
   AGNOCAST_PUBLIC
   void remove_node(NodeBaseArg node_ptr, bool notify = true) override;
 
-  /// Remove a node from this executor.
+  /// Remove a node from this executor. If spin() is running, also stop the child executors of the
+  /// callback groups that were added with the node, under the same conditions as
+  /// remove_callback_group(). Groups added by add_callback_group() are kept.
   /// @param node_ptr Node to remove.
   /// @param notify If true, wake the executor so it picks up the change immediately.
   AGNOCAST_PUBLIC
