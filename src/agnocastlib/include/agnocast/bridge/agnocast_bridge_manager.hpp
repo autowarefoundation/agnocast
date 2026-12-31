@@ -381,7 +381,7 @@ private:
   static bool note_failure(RetryState & state, const std::string & error);
   // Gives up a bridge part that has kept failing for PART_RETRY_PERIOD, and returns whether it was
   // given up just now. Each try of a part registers an endpoint with the kernel module, which
-  // numbers the endpoints of a topic up to MAX_TOPIC_LOCAL_ID and does not reuse the numbers, so
+  // assigns a fresh ID to each endpoint for the lifetime of a topic, so
   // the tries must end.
   static bool give_up_if_too_long(RetryState & state);
 };

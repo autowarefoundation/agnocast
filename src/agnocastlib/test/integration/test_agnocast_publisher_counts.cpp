@@ -86,3 +86,28 @@ TEST_F(PublisherCountIntegrationTest, counts_drop_when_the_subscriber_is_destroy
   EXPECT_EQ(pub->get_subscription_count(), 0u);
   EXPECT_EQ(pub->get_intra_process_subscription_count(), 0u);
 }
+
+TEST_F(PublisherCountIntegrationTest, subscriber_churn_preserves_outstanding_samples)
+{
+  auto node = make_node("test_subscriber_churn");
+  const std::string topic = "/test_subscriber_churn";
+  auto pub = node->create_publisher<StringMsg>(topic, 1);
+  auto anchor = node->create_take_subscription<StringMsg>(topic, 1);
+  auto first = pub->borrow_loaned_message();
+  first->data = "retained";
+  pub->publish(std::move(first));
+  auto retained = anchor->take();
+  ASSERT_TRUE(retained);
+
+  // Keep the topic alive while more subscribers come and go than fit in the bitmap.
+  for (int i = 0; i < MAX_TOPIC_LOCAL_ID; ++i) {
+    auto sub = node->create_take_subscription<StringMsg>(topic, 1);
+    auto loan = pub->borrow_loaned_message();
+    loan->data = std::to_string(i);
+    pub->publish(std::move(loan));
+    auto sample = sub->take();
+    ASSERT_TRUE(sample);
+    ASSERT_EQ(sample->data, std::to_string(i));
+  }
+  EXPECT_EQ(retained->data, "retained");
+}
