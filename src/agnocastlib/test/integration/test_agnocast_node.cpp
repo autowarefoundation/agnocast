@@ -225,6 +225,32 @@ TEST_F(AgnocastNodeConstructionTest, clock_thread_enabled_creates_clock_callback
   EXPECT_EQ(count_callback_groups(node), 2u);
 }
 
+// The logger name must be the one rclcpp gives a node of the same name and namespace.
+TEST_F(AgnocastNodeConstructionTest, logger_name_includes_the_namespace)
+{
+  agnocast::init(0, nullptr);
+
+  const auto logger_name = [](const std::string & ns) {
+    agnocast::Node node("foo", ns);
+    EXPECT_STREQ(
+      node.get_node_logging_interface()->get_logger_name(), node.get_logger().get_name());
+    return std::string(node.get_logger().get_name());
+  };
+  EXPECT_EQ(logger_name(""), "foo");
+  EXPECT_EQ(logger_name("/"), "foo");
+  EXPECT_EQ(logger_name("a"), "a.foo");
+  EXPECT_EQ(logger_name("/a/b"), "a.b.foo");
+}
+
+TEST_F(AgnocastNodeConstructionTest, logger_name_uses_the_remapped_name_and_namespace)
+{
+  const char * argv[] = {"test", "--ros-args", "-r", "__node:=bar", "-r", "__ns:=/x/y"};
+  agnocast::init(6, argv);
+
+  const agnocast::Node node("foo", "/a");
+  EXPECT_STREQ(node.get_logger().get_name(), "x.y.bar");
+}
+
 // =========================================
 // Per-node rosout publisher tests
 // =========================================
