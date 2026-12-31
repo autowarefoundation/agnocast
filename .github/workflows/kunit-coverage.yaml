@@ -1,0 +1,156 @@
+name: kunit-coverage
+
+# Reports which lines and functions of the kernel module the KUnit suite runs, in the job summary
+# and as an HTML artifact. Informational: kunit.yaml is the pass/fail gate.
+#
+# kunit.py's kernel stops right after the tests, before anything can read the gcov counters from
+# debugfs. This job builds the kernel with kunit.py but boots it itself, with an initramfs
+# (.github/kunit/coverage_init.sh) that copies the counters out.
+on:
+  pull_request:
+    paths:
+      - 'agnocast_kmod/**'
+      - 'src/agnocast_ioctl_wrapper/include/**'
+      - '.github/kunit/**'
+      - '.github/workflows/kunit-coverage.yaml'
+  push:
+    branches: [main]
+    paths:
+      - 'agnocast_kmod/**'
+      - 'src/agnocast_ioctl_wrapper/include/**'
+      - '.github/kunit/**'
+      - '.github/workflows/kunit-coverage.yaml'
+
+concurrency:
+  group: kunit-coverage-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+env:
+  # Keep in sync with kunit.yaml, whose source tree cache this job reads.
+  LINUX_REF: v6.12
+  LINUX_REPO: https://git.kernel.org/pub/scm/linux/kernel/git/stable/linux.git
+
+jobs:
+  kunit-coverage:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install prerequisites
+        run: |
+          set -euo pipefail
+          # Nothing here installs from Chrome's repo, and its broken index makes apt-get update exit 100.
+          grep -rl 'dl\.google\.com' /etc/apt/sources.list.d/ 2>/dev/null | sudo xargs -r rm -f || true
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            build-essential flex bison libelf-dev libssl-dev bc python3 \
+            qemu-system-x86 busybox-static cpio lcov
+
+      # Read only: kunit.yaml saves this cache. The build is not cached, to leave the room in the
+      # repository's cache to the required checks.
+      - name: Restore Linux source tree
+        id: linux-src-cache
+        uses: actions/cache/restore@v4
+        with:
+          path: linux
+          key: linux-src-${{ env.LINUX_REF }}
+
+      - name: Shallow clone Linux ${{ env.LINUX_REF }}
+        if: steps.linux-src-cache.outputs.cache-hit != 'true'
+        run: |
+          set -euo pipefail
+          git clone --depth 1 --branch "${LINUX_REF}" "${LINUX_REPO}" linux
+
+      # The same layout as in kunit.yaml, plus the gcov instrumentation.
+      - name: Stage Agnocast sources into Linux tree
+        run: |
+          set -euo pipefail
+          dst=linux/drivers/agnocast
+          rm -rf "${dst}"
+          mkdir -p "${dst}/agnocast_kunit"
+          cp agnocast_kmod/*.c agnocast_kmod/*.h "${dst}/"
+          cp agnocast_kmod/agnocast_kunit/*.c \
+             agnocast_kmod/agnocast_kunit/*.h \
+             agnocast_kmod/agnocast_kunit/Makefile.inc \
+             "${dst}/agnocast_kunit/"
+          cp .github/kunit/Kbuild "${dst}/Makefile"
+          echo 'GCOV_PROFILE := y' >> "${dst}/Makefile"
+          if ! grep -q 'drivers/agnocast' linux/drivers/Makefile; then
+            echo 'obj-$(CONFIG_KUNIT) += agnocast/' >> linux/drivers/Makefile
+          fi
+
+      - name: Build kernel
+        working-directory: linux
+        run: |
+          set -euo pipefail
+          ./tools/testing/kunit/kunit.py build \
+            --kunitconfig="${GITHUB_WORKSPACE}/.github/kunit/kunitconfig" \
+            --kunitconfig="${GITHUB_WORKSPACE}/.github/kunit/coverage.config" \
+            --arch=x86_64 \
+            --build_dir="${GITHUB_WORKSPACE}/kunit-build" \
+            --jobs="$(nproc)"
+
+      - name: Run the suite under QEMU
+        run: |
+          set -euo pipefail
+          mkdir -p initramfs/bin initramfs/proc initramfs/sys initramfs/mnt initramfs/dev share
+          cp /bin/busybox initramfs/bin/
+          for applet in sh mount dmesg find cp sync poweroff; do
+            ln -sf busybox "initramfs/bin/${applet}"
+          done
+          cp .github/kunit/coverage_init.sh initramfs/init
+          (cd initramfs && find . | cpio -o -H newc --quiet | gzip) > initramfs.cpio.gz
+
+          timeout 600 qemu-system-x86_64 \
+            -kernel kunit-build/arch/x86/boot/bzImage -initrd initramfs.cpio.gz \
+            -append 'console=ttyS0 kunit.enable=1 kunit.filter_glob=agnocast* panic=-1' \
+            -virtfs local,path=share,mount_tag=hostshare,security_model=none \
+            -m 2G -nographic -no-reboot < /dev/null
+
+          # A failed or missing suite would make the numbers below meaningless.
+          if ! grep -qE '(^|\] )ok [0-9]+ agnocast' share/dmesg.txt; then
+            echo "::error::The Agnocast KUnit suite did not pass. See the kernel log above."
+            exit 1
+          fi
+
+      - name: Report coverage
+        run: |
+          set -euo pipefail
+          # lcov pairs each .gcda with the .gcno the compiler left in the build dir.
+          cp share/*.gcda kunit-build/drivers/agnocast/
+          lcov --capture --quiet --rc geninfo_unexecuted_blocks=1 \
+            --directory kunit-build/drivers/agnocast --output-file all.info
+          # Only the module's own sources: no kernel headers and no test code.
+          lcov --quiet --extract all.info '*/drivers/agnocast/*.c' --output-file sources.info
+          lcov --quiet --remove sources.info '*/agnocast_kunit*' --output-file coverage.info
+          genhtml --quiet coverage.info --output-directory coverage-html
+
+          {
+            echo '## KUnit coverage of agnocast_kmod'
+            echo ''
+            echo '| File | Lines | Functions |'
+            echo '|---|---:|---:|'
+            awk -F: '
+              function rate(hit, found) {
+                return sprintf("%.1f%% (%d/%d)", found ? 100 * hit / found : 0, hit, found)
+              }
+              $1 == "SF"  { file = $2; sub(/.*\//, "", file) }
+              $1 == "LF"  { lf = $2; lines += $2 }
+              $1 == "LH"  { lh = $2; lines_hit += $2 }
+              $1 == "FNF" { ff = $2; funcs += $2 }
+              $1 == "FNH" { fh = $2; funcs_hit += $2 }
+              $1 == "end_of_record" { printf "| %s | %s | %s |\n", file, rate(lh, lf), rate(fh, ff) }
+              END {
+                printf "| **Total** | **%s** | **%s** |\n", rate(lines_hit, lines), rate(funcs_hit, funcs)
+              }' coverage.info
+          } | tee -a "${GITHUB_STEP_SUMMARY}"
+
+      - name: Upload HTML report
+        uses: actions/upload-artifact@v4
+        with:
+          name: kunit-coverage-${{ github.run_id }}
+          path: coverage-html
