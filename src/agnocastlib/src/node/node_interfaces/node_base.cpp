@@ -11,7 +11,9 @@
 #include <rmw/error_handling.h>
 #include <rmw/validate_full_topic_name.h>
 
+#include <algorithm>
 #include <stdexcept>
+#include <string>
 #include <utility>
 
 namespace agnocast::node_interfaces
@@ -86,6 +88,8 @@ NodeBase::NodeBase(
   } else {
     fqn_ = namespace_ + "/" + node_name_;
   }
+  logger_name_ = fqn_.substr(1);
+  std::replace(logger_name_.begin(), logger_name_.end(), '/', '.');
 
   // rclcpp 28+ (Jazzy) requires context argument in CallbackGroup constructor.
 #if RCLCPP_VERSION_MAJOR >= 28
@@ -109,7 +113,7 @@ NodeBase::NodeBase(
   // node that opted in, however many times the getter is called.
   if (use_intra_process_default_) {
     RCLCPP_WARN(
-      rclcpp::get_logger(node_name_),
+      rclcpp::get_logger(logger_name_),
       "use_intra_process_comms setting has no effect when using Agnocast. "
       "Agnocast uses its own zero-copy intra/inter-process communication mechanism instead of "
       "rclcpp's intra-process communication.");
@@ -124,6 +128,11 @@ const char * NodeBase::get_name() const
 const char * NodeBase::get_namespace() const
 {
   return namespace_.c_str();
+}
+
+const char * NodeBase::get_logger_name() const
+{
+  return logger_name_.c_str();
 }
 
 const char * NodeBase::get_fully_qualified_name() const
@@ -351,8 +360,8 @@ cleanup:
       ret = RCL_RET_ERROR;
     } else {
       RCLCPP_ERROR(
-        rclcpp::get_logger(node_name_), "failed to fini string_map (%d) during error handling: %s",
-        rcutils_ret, &error.str[0]);
+        rclcpp::get_logger(logger_name_),
+        "failed to fini string_map (%d) during error handling: %s", rcutils_ret, &error.str[0]);
     }
   }
   allocator.deallocate(expanded_topic_name, allocator.state);

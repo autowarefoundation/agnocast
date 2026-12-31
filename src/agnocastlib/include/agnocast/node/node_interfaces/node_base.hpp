@@ -35,6 +35,8 @@ public:
 
   const char * get_name() const override;
   const char * get_namespace() const override;
+  // Same as rcl_node_get_logger_name(): "a.b.foo" for the node "foo" in the namespace "/a/b".
+  const char * get_logger_name() const;
   const char * get_fully_qualified_name() const override;
 
   rclcpp::Context::SharedPtr get_context() override;
@@ -79,6 +81,7 @@ private:
   std::string node_name_;
   std::string namespace_;
   std::string fqn_;
+  std::string logger_name_;
 
   // When loaded as a composable node, a valid context is passed from the component manager.
   // For standalone agnocast nodes (without rclcpp::init()), context_ is always non-null

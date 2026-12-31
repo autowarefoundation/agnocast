@@ -3,6 +3,7 @@
 #include "agnocast/agnocast_tracepoint_wrapper.h"
 #include "agnocast/node/agnocast_arguments.hpp"
 #include "agnocast/node/agnocast_context.hpp"
+#include "agnocast/node/agnocast_rosout.hpp"
 
 #include <rcl/time.h>
 
@@ -21,7 +22,7 @@ Node::Node(
   node_base_(std::make_shared<node_interfaces::NodeBase>(
     node_name, namespace_, options.context(), local_args_.get(), options.use_global_arguments(),
     options.use_intra_process_comms(), options.enable_topic_statistics())),
-  logger_(rclcpp::get_logger(node_base_->get_name())),
+  logger_(rclcpp::get_logger(node_base_->get_logger_name())),
   node_graph_(std::make_shared<node_interfaces::NodeGraph>(node_base_)),
   node_topics_(std::make_shared<node_interfaces::NodeTopics>(node_base_)),
   node_services_(std::make_shared<node_interfaces::NodeServices>(node_base_)),
@@ -36,6 +37,12 @@ Node::Node(
 {
   if (options.start_parameter_services()) {
     node_parameters_->start_parameter_services(this);
+  }
+
+  // Must be after node_base_, node_topics_, and node_parameters_ are initialized
+  // (required by the publisher constructor).
+  if (g_context.is_rosout_enabled() && options.enable_rosout()) {
+    rosout_registration_ = register_rosout_publisher(this, options.rosout_qos());
   }
 
   TRACEPOINT(
