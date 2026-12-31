@@ -1480,10 +1480,8 @@ void BridgeManager::stop_group(const rclcpp::CallbackGroup::SharedPtr & group)
   if (!group) {
     return;
   }
-  // Mirror the add at creation. Remove before stop so the monitoring loop cannot re-spawn the
-  // group mid-teardown.
+  // Mirror the add at creation. This also stops the group's child executor.
   executor_->remove_callback_group(group);
-  executor_->stop_callback_group(group);
 }
 
 // The bridge manager learns of the Agnocast services and clients from the registrations they send

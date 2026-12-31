@@ -566,19 +566,25 @@ void CallbackIsolatedAgnocastExecutor::remove_callback_group(
 {
   (void)notify;
 
-  std::lock_guard<std::mutex> guard{mutex_};
+  {
+    std::lock_guard<std::mutex> guard{mutex_};
 
-  auto it = weak_groups_to_nodes_.find(group_ptr);
+    auto it = weak_groups_to_nodes_.find(group_ptr);
 
-  if (it != weak_groups_to_nodes_.end()) {
-    weak_groups_to_nodes_.erase(it);
-  } else {
-    RCLCPP_ERROR(logger, "Callback group not found in the executor");
-    if (agnocast_fd != -1) {
-      close(agnocast_fd);
+    if (it != weak_groups_to_nodes_.end()) {
+      weak_groups_to_nodes_.erase(it);
+    } else {
+      RCLCPP_ERROR(logger, "Callback group not found in the executor");
+      if (agnocast_fd != -1) {
+        close(agnocast_fd);
+      }
+      exit(EXIT_FAILURE);
     }
-    exit(EXIT_FAILURE);
   }
+
+  // Erased first so that the monitoring loop cannot spawn the group again. Outside mutex_, which
+  // comes after child_resources_mutex_ in the lock order and which the group's callbacks may need.
+  stop_callback_group(group_ptr);
 }
 
 void CallbackIsolatedAgnocastExecutor::add_node(NodeBaseArg node_ptr, bool notify)

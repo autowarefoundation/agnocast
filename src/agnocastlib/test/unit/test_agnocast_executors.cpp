@@ -190,11 +190,11 @@ TEST_F(CallbackIsolatedAgnocastExecutorTest, CancelImmediatelyAfterChildRegistra
   }
 }
 
-TEST_F(CallbackIsolatedAgnocastExecutorTest, StopCallbackGroupImmediatelyAfterChildRegistration)
+TEST_F(CallbackIsolatedAgnocastExecutorTest, RemoveCallbackGroupImmediatelyAfterChildRegistration)
 {
   for (int iteration = 0; iteration < 32; ++iteration) {
     SCOPED_TRACE(iteration);
-    auto node = std::make_shared<rclcpp::Node>("cie_stop_startup_test");
+    auto node = std::make_shared<rclcpp::Node>("cie_remove_startup_test");
     auto group = node->create_callback_group(rclcpp::CallbackGroupType::MutuallyExclusive, false);
     executor =
       std::make_shared<agnocast::CallbackIsolatedAgnocastExecutor>(rclcpp::ExecutorOptions{}, 1, 1);
@@ -205,20 +205,19 @@ TEST_F(CallbackIsolatedAgnocastExecutorTest, StopCallbackGroupImmediatelyAfterCh
     std::thread worker(std::move(spin));
     const bool registered = wait_for_registration(group, finished);
 
-    // Match bridge teardown: remove the group before stopping its child so it cannot respawn.
-    executor->remove_callback_group(group);
-    auto stopped = std::async(
-      std::launch::async, [executor = executor, group]() { executor->stop_callback_group(group); });
-    const auto result = stopped.wait_for(2s);
+    auto removed = std::async(std::launch::async, [executor = executor, group]() {
+      executor->remove_callback_group(group);
+    });
+    const auto result = removed.wait_for(2s);
     executor->cancel();
     if (result != std::future_status::ready || finished.wait_for(2s) != std::future_status::ready) {
       rclcpp::shutdown();
     }
     worker.join();
-    stopped.wait();
+    removed.wait();
     ASSERT_TRUE(registered);
     ASSERT_EQ(result, std::future_status::ready);
-    EXPECT_NO_THROW(stopped.get());
+    EXPECT_NO_THROW(removed.get());
     EXPECT_NO_THROW(finished.get());
   }
 }
@@ -290,6 +289,90 @@ TEST_F(CallbackIsolatedAgnocastExecutorTest, stop_callback_group_waits_and_stops
   if (spin_thread.joinable()) {
     spin_thread.join();
   }
+}
+
+// remove_callback_group() during spin() must wait for an in-flight callback and prevent further
+// ones, and the group must run again once it is added back.
+TEST_F(CallbackIsolatedAgnocastExecutorTest, remove_callback_group_stops_child_and_allows_re_adding)
+{
+  // Arrange
+  auto node = std::make_shared<rclcpp::Node>("test_node");
+  auto group = node->create_callback_group(rclcpp::CallbackGroupType::MutuallyExclusive, false);
+
+  std::atomic_int started_count{0};
+  std::atomic_int finished_count{0};
+  auto timer = node->create_wall_timer(
+    10ms,
+    [&]() {
+      started_count++;
+      std::this_thread::sleep_for(100ms);
+      finished_count++;
+    },
+    group);
+
+  const auto wait_for_callback_after = [&started_count](const int count) {
+    const auto deadline = std::chrono::steady_clock::now() + 10s;
+    while (started_count <= count && std::chrono::steady_clock::now() < deadline) {
+      std::this_thread::sleep_for(1ms);
+    }
+    return started_count > count;
+  };
+
+  executor->add_callback_group(group, node->get_node_base_interface());
+  std::thread spin_thread([this]() { executor->spin(); });
+  EXPECT_TRUE(wait_for_callback_after(0)) << "The added group must run";
+
+  // Act
+  executor->remove_callback_group(group);
+
+  // Assert
+  const int count_after_remove = started_count;
+  EXPECT_EQ(finished_count, count_after_remove) << "Must wait for the in-flight callback";
+  std::this_thread::sleep_for(300ms);
+  EXPECT_EQ(started_count, count_after_remove) << "No callback may run for the removed group";
+
+  executor->add_callback_group(group, node->get_node_base_interface());
+  EXPECT_TRUE(wait_for_callback_after(count_after_remove)) << "The group added back must run";
+
+  // Cleanup
+  executor->cancel();
+  spin_thread.join();
+}
+
+// Removing a group from its own callback cannot wait for that callback, so it must not deadlock.
+TEST_F(CallbackIsolatedAgnocastExecutorTest, remove_callback_group_from_its_own_callback)
+{
+  // Arrange
+  auto node = std::make_shared<rclcpp::Node>("test_node");
+  auto group = node->create_callback_group(rclcpp::CallbackGroupType::MutuallyExclusive, false);
+
+  std::atomic_int count{0};
+  std::atomic_bool removed{false};
+  auto timer = node->create_wall_timer(
+    10ms,
+    [&]() {
+      count++;
+      executor->remove_callback_group(group);
+      removed = true;
+    },
+    group);
+
+  // Act
+  executor->add_callback_group(group, node->get_node_base_interface());
+  std::thread spin_thread([this]() { executor->spin(); });
+  const auto deadline = std::chrono::steady_clock::now() + 10s;
+  while (!removed && std::chrono::steady_clock::now() < deadline) {
+    std::this_thread::sleep_for(1ms);
+  }
+
+  // Assert
+  EXPECT_TRUE(removed);
+  std::this_thread::sleep_for(200ms);
+  EXPECT_EQ(count, 1) << "No callback may run for the removed group";
+
+  // Cleanup
+  executor->cancel();
+  spin_thread.join();
 }
 
 // Regression test: stop_callback_group() must not deadlock with spin() shutdown.
