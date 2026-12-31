@@ -22,6 +22,9 @@ private:
   std::string agnocast_topic_name_ = "/dummy_agnocast_topic";
   // These eventfds are used to execute the agnocast callbacks without Publisher and Subscription.
   std::vector<int> notify_eventfds_;
+  // Stands for the registration that a Subscription would hold.
+  std::shared_ptr<const agnocast::SubscriberRegistration> dummy_registration_ =
+    std::make_shared<agnocast::SubscriberRegistration>(agnocast_topic_name_, 0);
 
   void add_agnocast_sub_cb();
   int create_eventfd_for_receiver();

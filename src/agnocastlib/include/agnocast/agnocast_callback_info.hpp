@@ -4,10 +4,13 @@
 #include "agnocast/agnocast_epoll_update_dispatcher.hpp"
 #include "agnocast/agnocast_smart_pointer.hpp"
 
+#include <atomic>
 #include <cstdint>
 #include <memory>
 #include <mutex>
+#include <string>
 #include <type_traits>
+#include <utility>
 
 namespace agnocast
 {
@@ -18,6 +21,31 @@ constexpr uint32_t MAX_CALLBACK_INFO_ID_SAFETY_MARGIN = 1000;
 constexpr uint32_t MAX_CALLBACK_INFO_ID = UINT32_MAX - MAX_CALLBACK_INFO_ID_SAFETY_MARGIN;
 
 struct AgnocastExecutable;
+
+// A subscriber registered with the kernel module, removed when this is destroyed. Shared by the
+// Subscription and the messages it received: only a registered subscriber can hold references.
+class SubscriberRegistration
+{
+  const std::string topic_name_;
+  const topic_local_id_t id_;
+  std::atomic<bool> subscription_destroyed_{false};
+
+public:
+  SubscriberRegistration(std::string topic_name, const topic_local_id_t id)
+  : topic_name_(std::move(topic_name)), id_(id)
+  {
+  }
+  ~SubscriberRegistration();
+
+  SubscriberRegistration(const SubscriberRegistration &) = delete;
+  SubscriberRegistration & operator=(const SubscriberRegistration &) = delete;
+  SubscriberRegistration(SubscriberRegistration &&) = delete;
+  SubscriberRegistration & operator=(SubscriberRegistration &&) = delete;
+
+  // The callback must not be called after this, as what it captured may be gone.
+  void set_subscription_destroyed() { subscription_destroyed_.store(true); }
+  bool is_subscription_destroyed() const { return subscription_destroyed_.load(); }
+};
 
 // Base class for a type-erased object
 class AnyObject
@@ -47,12 +75,15 @@ using TypeErasedCallback = std::function<void(AnyObject &&)>;
 // Type for message creator function that constructs a type-erased message
 // envelope (AnyObject) from a raw shared-memory pointer and its metadata.
 using MessageCreator = std::function<std::unique_ptr<AnyObject>(
-  void *, const std::string &, const topic_local_id_t, const int64_t)>;
+  void *, const std::string &, const topic_local_id_t, const int64_t,
+  std::shared_ptr<const void> registration)>;
 
 struct CallbackInfo
 {
   std::string topic_name;
   topic_local_id_t subscriber_id;
+  // Weak, so that copies waiting in the executors' queues do not keep the subscriber registered.
+  std::weak_ptr<const SubscriberRegistration> registration;
   bool is_transient_local;
   int notify_eventfd;
   rclcpp::CallbackGroup::SharedPtr callback_group;
@@ -98,8 +129,8 @@ TypeErasedCallback get_erased_callback(Func && callback)
 template <typename MessageT, typename Func>
 uint32_t register_callback(
   Func && callback, const std::string & topic_name, const topic_local_id_t subscriber_id,
-  const bool is_transient_local, int notify_eventfd,
-  rclcpp::CallbackGroup::SharedPtr callback_group)
+  const std::shared_ptr<const SubscriberRegistration> & registration, const bool is_transient_local,
+  int notify_eventfd, rclcpp::CallbackGroup::SharedPtr callback_group)
 {
   // NOTE: ipc_shared_ptr<MessageT> and ipc_shared_ptr<MessageT>&& make no difference in the
   // assertion expression below, but we go with ipc_shared_ptr<MessageT>&&.
@@ -113,9 +144,10 @@ uint32_t register_callback(
 
   auto message_creator = [](
                            void * ptr, const std::string & topic_name,
-                           const topic_local_id_t subscriber_id, const int64_t entry_id) {
+                           const topic_local_id_t subscriber_id, const int64_t entry_id,
+                           std::shared_ptr<const void> registration) {
     return std::make_unique<TypedMessagePtr<MessageT>>(agnocast::ipc_shared_ptr<MessageT>(
-      static_cast<MessageT *>(ptr), topic_name, subscriber_id, entry_id));
+      static_cast<MessageT *>(ptr), topic_name, subscriber_id, entry_id, std::move(registration)));
   };
 
   uint32_t callback_info_id = allocate_callback_info_id();
@@ -126,6 +158,7 @@ uint32_t register_callback(
     id2_callback_info[callback_info_id] = CallbackInfo{
       topic_name,
       subscriber_id,
+      registration,
       is_transient_local,
       notify_eventfd,
       std::move(callback_group),

@@ -77,6 +77,7 @@ void SubscriptionBase::initialize(
   }
 
   id_ = add_subscriber_args.ret_id;
+  registration_ = std::make_shared<SubscriberRegistration>(topic_name_, id_);
   notify_eventfd_ = efd;
 
   if (role == SubscriptionRole::Default) {

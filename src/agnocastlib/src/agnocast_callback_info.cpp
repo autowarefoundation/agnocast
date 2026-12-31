@@ -24,6 +24,19 @@ namespace
 thread_local topic_local_id_t receiving_publisher_id = -1;
 }  // namespace
 
+SubscriberRegistration::~SubscriberRegistration()
+{
+  // NOTE: Unmapping memory when a subscriber is destroyed is not implemented. Multiple subscribers
+  // may share the same mmap region, requiring reference counting in kmod. Since leaving the memory
+  // mapped should not cause any functional issues, this is left as future work.
+  struct ioctl_remove_subscriber_args remove_subscriber_args = {};
+  remove_subscriber_args.topic_name = {topic_name_.c_str(), topic_name_.size()};
+  remove_subscriber_args.subscriber_id = id_;
+  if (ioctl(agnocast_fd, AGNOCAST_REMOVE_SUBSCRIBER_CMD, &remove_subscriber_args) < 0) {
+    RCLCPP_WARN(logger, "Failed to remove subscriber (id=%d) from kernel.", id_);
+  }
+}
+
 topic_local_id_t get_receiving_publisher_id()
 {
   return receiving_publisher_id;
@@ -43,6 +56,13 @@ void receive_and_execute_message(
   std::mutex & ready_agnocast_executables_mutex,
   std::vector<AgnocastExecutable> & ready_agnocast_executables)
 {
+  // Keeps the subscriber registered until the callbacks return.
+  const std::shared_ptr<const SubscriberRegistration> registration =
+    callback_info.registration.lock();
+  if (!registration || registration->is_subscription_destroyed()) {
+    return;
+  }
+
   std::vector<std::pair<int64_t, uint64_t>> entries;  // entry_id, entry_addr
 
   std::array<publisher_shm_info, MAX_PUBLISHER_NUM> pub_shm_infos{};
@@ -85,6 +105,11 @@ void receive_and_execute_message(
     const auto & [entry_id, entry_addr] = entry;
     [[maybe_unused]] const void * callback_addr = &entry;  // For CARET
 
+    if (registration->is_subscription_destroyed()) {
+      release_subscriber_reference(callback_info.topic_name, callback_info.subscriber_id, entry_id);
+      continue;
+    }
+
 #ifndef TRACETOOLS_DISABLED
     {
       constexpr uint8_t PID_SHIFT_BITS = 32;
@@ -102,7 +127,7 @@ void receive_and_execute_message(
 
     auto typed_msg = callback_info.message_creator(
       reinterpret_cast<void *>(entry_addr), callback_info.topic_name, callback_info.subscriber_id,
-      entry_id);
+      entry_id, registration);
     // NOTE: agnocast_callable_start should be renamed to agnocast_callback_start. As mentioned
     // earlier, we will not change the name in order to avoid requiring changes to be made to the
     // implementation of CARET.

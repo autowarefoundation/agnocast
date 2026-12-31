@@ -414,6 +414,21 @@ if(BUILD_TESTING)
     LABELS "requires_kernel_module;requires_heaphook"
   )
 
+  # Messages outliving their Subscription (requires kernel module, no mock)
+  ament_add_gmock(test_integration_message_outlives_subscription_${PROJECT_NAME}
+    test/integration/test_message_outlives_subscription.cpp)
+  target_include_directories(test_integration_message_outlives_subscription_${PROJECT_NAME} PRIVATE include)
+  target_link_libraries(test_integration_message_outlives_subscription_${PROJECT_NAME} agnocast)
+  target_link_libraries(test_integration_message_outlives_subscription_${PROJECT_NAME}
+    ${std_msgs_TARGETS}
+    ${std_srvs_TARGETS}
+  )
+  set_tests_properties(test_integration_message_outlives_subscription_${PROJECT_NAME} PROPERTIES
+    ENVIRONMENT "GTEST_DEATH_TEST_STYLE=threadsafe;LD_PRELOAD=${CMAKE_INSTALL_PREFIX}/lib/libagnocast_heaphook.so:$ENV{LD_PRELOAD}"
+    TIMEOUT 60
+    LABELS "requires_kernel_module;requires_heaphook"
+  )
+
   # Service introspection integration test (requires kernel module, no mock)
   if(rclcpp_VERSION_MAJOR GREATER_EQUAL 21)
     ament_add_gmock(test_integration_service_introspection_${PROJECT_NAME}

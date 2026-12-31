@@ -76,7 +76,8 @@ void NodeForExecutorTest::add_agnocast_sub_cb()
     };
   const bool is_transient_local = false;
   agnocast::register_callback<std_msgs::msg::Bool>(
-    callback, agnocast_topic_name_, cb_i, is_transient_local, notify_eventfd, cbg);
+    callback, agnocast_topic_name_, cb_i, dummy_registration_, is_transient_local, notify_eventfd,
+    cbg);
 }
 
 int NodeForExecutorTest::create_eventfd_for_receiver()

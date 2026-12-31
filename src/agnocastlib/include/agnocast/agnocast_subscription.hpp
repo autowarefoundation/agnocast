@@ -16,6 +16,7 @@
 #include <cstdint>
 #include <memory>
 #include <string>
+#include <utility>
 
 namespace agnocast
 {
@@ -116,6 +117,7 @@ public:
 protected:
   topic_local_id_t id_{-1};
   const std::string topic_name_;
+  std::shared_ptr<SubscriberRegistration> registration_;
   int notify_eventfd_ = -1;  // publish-notification eventfd (-1 for take subscriptions)
   // The depth is a placeholder: rclcpp::QoS has no default constructor.
   rclcpp::QoS actual_qos_{1};
@@ -160,21 +162,7 @@ public:
 
   virtual ~SubscriptionBase()
   {
-    if (id_ >= 0) {
-      // NOTE: Unmapping memory when a subscriber is destroyed is not implemented. Multiple
-      // subscribers
-      // may share the same mmap region, requiring reference counting in kmod. Since leaving the
-      // memory mapped should not cause any functional issues, this is left as future work.
-      struct ioctl_remove_subscriber_args remove_subscriber_args
-      {
-      };
-      remove_subscriber_args.topic_name = {topic_name_.c_str(), topic_name_.size()};
-      remove_subscriber_args.subscriber_id = id_;
-      if (ioctl(agnocast_fd, AGNOCAST_REMOVE_SUBSCRIBER_CMD, &remove_subscriber_args) < 0) {
-        RCLCPP_WARN(logger, "Failed to remove subscriber (id=%d) from kernel.", id_);
-      }
-    }
-
+    registration_.reset();
     close_notify_eventfd(notify_eventfd_);
   }
 };
@@ -219,8 +207,8 @@ class Subscription : public SubscriptionBase
     const bool is_transient_local =
       actual_qos_.durability() == rclcpp::DurabilityPolicy::TransientLocal;
     callback_info_id_ = agnocast::register_callback<MessageT>(
-      std::forward<Func>(callback), topic_name_, id_, is_transient_local, notify_eventfd_,
-      callback_group);
+      std::forward<Func>(callback), topic_name_, id_, registration_, is_transient_local,
+      notify_eventfd_, callback_group);
 
     {
       [[maybe_unused]] uint64_t pid_callback_info_id =
@@ -278,6 +266,11 @@ public:
 
   ~Subscription()
   {
+    // First, as an executor may be in the middle of a batch of messages.
+    if (registration_) {
+      registration_->set_subscription_destroyed();
+    }
+
     // Stale entries and fd reuse:
     //   Remove from callback info map to prevent stale references on re-subscription and to avoid
     //   fd reuse conflicts. ~SubscriptionBase() closes the eventfd once this body returns, after
@@ -483,8 +476,8 @@ public:
         }
 
         MessageT * ptr = reinterpret_cast<MessageT *>(take_args.ret_addr);
-        auto result =
-          agnocast::ipc_shared_ptr<const MessageT>(ptr, topic_name_, id_, take_args.ret_entry_id);
+        auto result = agnocast::ipc_shared_ptr<const MessageT>(
+          ptr, topic_name_, id_, take_args.ret_entry_id, registration_);
         old_ptr = std::move(last_taken_ptr_);
         last_taken_ptr_ = result;
         return result;
@@ -492,7 +485,8 @@ public:
     }
 
     MessageT * ptr = reinterpret_cast<MessageT *>(take_args.ret_addr);
-    return agnocast::ipc_shared_ptr<const MessageT>(ptr, topic_name_, id_, take_args.ret_entry_id);
+    return agnocast::ipc_shared_ptr<const MessageT>(
+      ptr, topic_name_, id_, take_args.ret_entry_id, registration_);
   }
 };
 

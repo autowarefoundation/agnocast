@@ -16,7 +16,9 @@
 #include <cstdlib>
 #include <cstring>
 #include <memory>
+#include <string>
 #include <type_traits>
+#include <utility>
 
 // Branch prediction hints for GCC/Clang; fallback to identity on other compilers
 #if defined(__GNUC__) || defined(__clang__)
@@ -55,14 +57,21 @@ namespace detail
 // Member order is optimized for minimal padding (largest alignment first).
 struct control_block
 {
-  std::string topic_name;               // 8-byte alignment
+  std::string topic_name;  // 8-byte alignment
+  // Subscriber side only: the SubscriberRegistration, type-erased.
+  std::shared_ptr<const void> registration;
   int64_t entry_id;                     // 8-byte alignment
   std::atomic<uint32_t> ref_count{1U};  // 4-byte alignment
   topic_local_id_t pubsub_id;           // 4-byte alignment
   std::atomic<bool> valid{true};        // 1-byte alignment
 
-  control_block(std::string topic, topic_local_id_t pubsub, int64_t entry)
-  : topic_name(std::move(topic)), entry_id(entry), pubsub_id(pubsub)
+  control_block(
+    std::string topic, topic_local_id_t pubsub, int64_t entry,
+    std::shared_ptr<const void> subscriber_registration = nullptr)
+  : topic_name(std::move(topic)),
+    registration(std::move(subscriber_registration)),
+    entry_id(entry),
+    pubsub_id(pubsub)
   {
   }
 
@@ -84,7 +93,7 @@ struct control_block
  * obtain an instance via Publisher::borrow_loaned_message(), fill in message fields, and
  * transfer ownership with Publisher::publish(). Subscribers receive `ipc_shared_ptr<const
  * MessageT>` in their callbacks; the kernel-side reference is released when all copies are
- * destroyed.
+ * destroyed. They may outlive the subscription, which is still counted as a subscriber until then.
  *
  * @par Thread Safety
  * Multiple threads can safely hold and destroy **different copies** of the same pointer
@@ -171,8 +180,11 @@ public:
   // Instead, it notifies the kernel via release_subscriber_reference().
   explicit ipc_shared_ptr(
     T * ptr, const std::string & topic_name, const topic_local_id_t pubsub_id,
-    const int64_t entry_id)
-  : ptr_(ptr), control_(ptr ? new detail::control_block(topic_name, pubsub_id, entry_id) : nullptr)
+    const int64_t entry_id, std::shared_ptr<const void> registration = nullptr)
+  : ptr_(ptr),
+    control_(
+      ptr ? new detail::control_block(topic_name, pubsub_id, entry_id, std::move(registration))
+          : nullptr)
   {
   }
 
@@ -367,6 +379,7 @@ public:
     if (was_last) {
       if (control_->entry_id != ENTRY_ID_NOT_ASSIGNED) {
         // Subscriber side: notify kmod that all references are released.
+        // Must precede `delete control_`, which may remove the subscriber.
         release_subscriber_reference(control_->topic_name, control_->pubsub_id, control_->entry_id);
       } else if (control_->valid.load(std::memory_order_acquire)) {
         // Publisher side, last reference, not published: delete the memory.
