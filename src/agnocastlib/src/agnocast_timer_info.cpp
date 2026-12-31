@@ -435,9 +435,7 @@ void TimerEventHandler::handle(EpollEventLocalID event_local_id)
     std::lock_guard<std::mutex> lock(id2_timer_info_mtx);
     const auto it = id2_timer_info.find(timer_id);
     if (it == id2_timer_info.end()) {
-      RCLCPP_ERROR(logger, "Agnocast internal implementation error: timer info cannot be found");
-      close(agnocast_fd);
-      exit(EXIT_FAILURE);
+      return;  // Timer object was destroyed after epoll_wait() returned this event
     }
     timer_info = it->second;
     timer_ptr = timer_info->timer.lock();
@@ -533,9 +531,7 @@ void ClockEventHandler::handle(EpollEventLocalID event_local_id)
     std::lock_guard<std::mutex> lock(id2_timer_info_mtx);
     const auto it = id2_timer_info.find(timer_id);
     if (it == id2_timer_info.end()) {
-      RCLCPP_ERROR(logger, "Agnocast internal implementation error: timer info cannot be found");
-      close(agnocast_fd);
-      exit(EXIT_FAILURE);
+      return;  // Timer object was destroyed after epoll_wait() returned this event
     }
     timer_info = it->second;
     timer_ptr = timer_info->timer.lock();
