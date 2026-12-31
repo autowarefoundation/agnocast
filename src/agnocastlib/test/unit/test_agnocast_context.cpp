@@ -6,6 +6,8 @@
 #include <rcutils/logging.h>
 #include <rcutils/logging_macros.h>
 
+#include <string>
+
 // =========================================
 // agnocast::Context --disable-stdout-logs tests
 // =========================================
@@ -102,7 +104,13 @@ class AgnocastContextRosoutTest : public ::testing::Test
 protected:
   void SetUp() override { original_handler_ = rcutils_logging_get_output_handler(); }
 
-  void TearDown() override { rcutils_logging_set_output_handler(original_handler_); }
+  void TearDown() override
+  {
+    // Finalize rcl logging so the next test can call rcl_logging_configure again.
+    rcl_ret_t ret = rcl_logging_fini();
+    (void)ret;
+    rcutils_logging_set_output_handler(original_handler_);
+  }
 
   rcutils_logging_output_handler_t original_handler_;
 };
@@ -174,44 +182,35 @@ TEST_F(AgnocastContextRosoutTest, flag_is_reset_by_the_next_init)
   EXPECT_FALSE(ctx.is_rosout_enabled());
 }
 
-// =========================================
-// shutdown_rosout_handler tests
-// =========================================
-
-class ShutdownRosoutHandlerTest : public ::testing::Test
+TEST_F(AgnocastContextRosoutTest, output_handler_is_replaced_only_while_enabled)
 {
-protected:
-  void SetUp() override
-  {
-    original_handler_ = rcutils_logging_get_output_handler();
-    // Ensure a clean slate before each test
-    agnocast::shutdown_rosout_handler();
-  }
+  const char * argv[] = {"program", "--ros-args", "--enable-rosout-logs"};
+  agnocast::Context ctx;
 
-  void TearDown() override
-  {
-    agnocast::shutdown_rosout_handler();
-    rcutils_logging_set_output_handler(original_handler_);
-  }
+  ctx.init(3, argv);
+  EXPECT_EQ(rcutils_logging_get_output_handler(), agnocast::rosout_output_handler);
+  ASSERT_EQ(rcl_logging_fini(), RCL_RET_OK);
+  EXPECT_NE(rcutils_logging_get_output_handler(), agnocast::rosout_output_handler);
 
-  rcutils_logging_output_handler_t original_handler_;
-};
-
-TEST_F(ShutdownRosoutHandlerTest, shutdown_with_no_prior_setup_is_safe)
-{
-  // Should not crash or assert when called with an empty map and no handler installed
-  EXPECT_NO_THROW(agnocast::shutdown_rosout_handler());
+  ctx.shutdown();
+  ctx.init(1, argv);
+  EXPECT_EQ(rcutils_logging_get_output_handler(), rcl_logging_multiple_output_handler);
 }
 
-TEST_F(ShutdownRosoutHandlerTest, shutdown_resets_publisher_count_to_zero)
+TEST_F(AgnocastContextRosoutTest, console_output_is_kept_when_enabled)
 {
-  // publisher count starts at zero after a clean shutdown
-  EXPECT_EQ(agnocast::get_rosout_publisher_count(), 0u);
+  const char * argv[] = {"program", "--ros-args", "--enable-rosout-logs"};
+  agnocast::Context ctx;
+  ctx.init(3, argv);
+
+  testing::internal::CaptureStderr();
+  RCUTILS_LOG_INFO_NAMED("agnocast_test", "value=%d", 42);
+
+  EXPECT_NE(testing::internal::GetCapturedStderr().find("value=42"), std::string::npos);
 }
 
-TEST_F(ShutdownRosoutHandlerTest, repeated_shutdown_calls_are_idempotent)
+TEST_F(AgnocastContextRosoutTest, clear_without_publishers_is_safe)
 {
-  agnocast::shutdown_rosout_handler();
-  EXPECT_NO_THROW(agnocast::shutdown_rosout_handler());
+  EXPECT_NO_THROW(agnocast::clear_rosout_publishers());
   EXPECT_EQ(agnocast::get_rosout_publisher_count(), 0u);
 }

@@ -42,7 +42,7 @@ Node::Node(
   // Must be after node_base_, node_topics_, and node_parameters_ are initialized
   // (required by the publisher constructor).
   if (g_context.is_rosout_enabled() && options.enable_rosout()) {
-    rosout_registration_ = setup_rosout_handler(this, options.rosout_qos());
+    rosout_registration_ = register_rosout_publisher(this, options.rosout_qos());
   }
 
   TRACEPOINT(
