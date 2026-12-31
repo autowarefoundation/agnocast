@@ -23,8 +23,7 @@ CONFIG_FILE = os.path.join(CONFIG_DIR, 'template.yaml')
 
 REAPPLY_SERVICE = '/thread_configurator_node/reapply_config'
 
-# The node this test launches itself, and the only one whose callback groups
-# are guaranteed to still be running when reapply is called.
+# Launched by this test, so its callback groups are alive during reapply.
 TARGET_NODE = '/test_publisher_component'
 
 
@@ -88,16 +87,10 @@ def _write_config(cfg):
 
 
 def _target_node_entries(cfg):
-    """Return the prerun entries announced by TARGET_NODE.
+    """Return TARGET_NODE's entries.
 
-    prerun also captures callback groups from every other node alive in the
-    same ROS domain, and the CallbackGroupInfo topic is transient_local, so a
-    leftover bridge daemon replays groups whose threads have already exited.
-    Those cannot be applied, and they sort ahead of the publisher's entries
-    ('Client(' < 'Service(' < 'Subscription('), so a test that needs a live
-    target must select TARGET_NODE instead of taking whatever comes first.
-    Its id also carries no pid, so it is stable across the prerun and launch
-    phases, unlike the bridge node's own group.
+    prerun records every node in the domain, including groups whose threads
+    have already exited, so the first entry may not be applicable.
     """
     return [e for e in cfg.get('callback_groups', []) if e['id'].split('@', 1)[0] == TARGET_NODE]
 
@@ -312,9 +305,6 @@ class TestThreadConfiguratorReapply(unittest.TestCase):
             0,
             f'prerun must produce a callback_group for {TARGET_NODE}',
         )
-        # Removing an announced, still-running group is what makes the
-        # assertions below meaningful: a dead foreign entry would be absent
-        # from every outcome array anyway.
         removed = target_entries[0]
         cfg['callback_groups'].remove(removed)
         _write_config(cfg)
