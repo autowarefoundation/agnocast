@@ -30,6 +30,8 @@
 namespace agnocast
 {
 
+class RosoutRegistration;
+
 using ParameterDescriptor = rcl_interfaces::msg::ParameterDescriptor;
 
 /// @brief Agnocast-only node. Drop-in replacement for rclcpp::Node in pure-Agnocast processes.
@@ -66,9 +68,6 @@ public:
   explicit Node(
     const std::string & node_name, const std::string & namespace_,
     const rclcpp::NodeOptions & options = rclcpp::NodeOptions());
-
-  AGNOCAST_PUBLIC
-  ~Node();
 
   /// Return the name of the node.
   /// @return Node name.
@@ -688,6 +687,8 @@ private:
   node_interfaces::NodeClock::SharedPtr node_clock_;
   node_interfaces::NodeTimeSource::SharedPtr node_time_source_;
   node_interfaces::NodeLogging::SharedPtr node_logging_;
+  // Null unless rosout logging is enabled.
+  std::shared_ptr<RosoutRegistration> rosout_registration_;
 };
 
 }  // namespace agnocast

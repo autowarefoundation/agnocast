@@ -151,6 +151,29 @@ TEST_F(AgnocastContextRosoutTest, flag_after_double_dash_is_ignored)
   EXPECT_FALSE(ctx.is_rosout_enabled());
 }
 
+TEST_F(AgnocastContextRosoutTest, last_flag_wins)
+{
+  const char * argv[] = {"program", "--ros-args", "--enable-rosout-logs", "--disable-rosout-logs"};
+  agnocast::Context ctx;
+
+  ctx.init(4, argv);
+
+  EXPECT_FALSE(ctx.is_rosout_enabled());
+}
+
+TEST_F(AgnocastContextRosoutTest, flag_is_reset_by_the_next_init)
+{
+  const char * argv[] = {"program", "--ros-args", "--enable-rosout-logs"};
+  agnocast::Context ctx;
+  ctx.init(3, argv);
+  ASSERT_TRUE(ctx.is_rosout_enabled());
+
+  ctx.shutdown();
+  ctx.init(1, argv);
+
+  EXPECT_FALSE(ctx.is_rosout_enabled());
+}
+
 // =========================================
 // shutdown_rosout_handler tests
 // =========================================

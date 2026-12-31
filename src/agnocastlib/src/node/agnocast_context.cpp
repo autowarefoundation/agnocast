@@ -48,10 +48,12 @@ void Context::init(int argc, char const * const * argv)
     rcl_reset_error();
   }
 
-  // Detect --enable-rosout-logs within --ros-args scope.
-  // There is no public rcl API to extract this flag from rcl_arguments_t, so we scan argv
-  // directly. rcl_logging_configure() cannot be used as it would initialize spdlog and attempt to
-  // set up a rosout publisher (which requires rcl_node_t), neither of which exist in agnocast.
+  // Detect --enable-rosout-logs / --disable-rosout-logs within the --ros-args scope. The last one
+  // wins, as in rcl. There is no public rcl API to get this flag from rcl_arguments_t, so argv is
+  // scanned directly. rcl's own rosout handler is of no use here: it only publishes for rcl_node_t.
+  // Unlike in rclcpp, rosout is off by default. Reset here so that a later init() does not keep the
+  // value of an earlier one.
+  enable_rosout_logs_ = false;
   bool in_ros_args = false;
   for (const auto & arg : args) {
     if (arg == "--ros-args") {
@@ -60,6 +62,8 @@ void Context::init(int argc, char const * const * argv)
       in_ros_args = false;
     } else if (in_ros_args && arg == "--enable-rosout-logs") {
       enable_rosout_logs_ = true;
+    } else if (in_ros_args && arg == "--disable-rosout-logs") {
+      enable_rosout_logs_ = false;
     }
   }
 
