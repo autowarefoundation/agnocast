@@ -150,7 +150,10 @@ public:
   std::vector<rclcpp::CallbackGroup::WeakPtr> get_automatically_added_callback_groups_from_nodes()
     override;
 
-  /// Remove a callback group from this executor.
+  /// Remove a callback group from this executor. If spin() is running, also stop the group's child
+  /// executor and wait for its running callback to finish, so that none of the group's callbacks
+  /// runs once this returns. The caller must not hold a lock that the callback needs. Called from
+  /// the group's own callback, this returns without waiting.
   /// @param group_ptr Callback group to remove.
   /// @param notify If true, wake the executor so it picks up the change immediately.
   AGNOCAST_PUBLIC
@@ -168,13 +171,17 @@ public:
   AGNOCAST_PUBLIC
   void add_node(NodeArg node_ptr, bool notify = true) override;
 
-  /// Remove a node from this executor.
+  /// Remove a node from this executor. If spin() is running, also stop the child executors of the
+  /// callback groups that were added with the node, under the same conditions as
+  /// remove_callback_group(). Groups added by add_callback_group() are kept.
   /// @param node_ptr Node to remove.
   /// @param notify If true, wake the executor so it picks up the change immediately.
   AGNOCAST_PUBLIC
   void remove_node(NodeBaseArg node_ptr, bool notify = true) override;
 
-  /// Remove a node from this executor.
+  /// Remove a node from this executor. If spin() is running, also stop the child executors of the
+  /// callback groups that were added with the node, under the same conditions as
+  /// remove_callback_group(). Groups added by add_callback_group() are kept.
   /// @param node_ptr Node to remove.
   /// @param notify If true, wake the executor so it picks up the change immediately.
   AGNOCAST_PUBLIC
