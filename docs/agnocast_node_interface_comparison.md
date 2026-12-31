@@ -12,7 +12,10 @@ Since `rclcpp::Node` is composed of ten modular node interfaces, this document o
 **Key Characteristics of agnocast::Node**:
 
 - `agnocast::Node` is a node implementation that bypasses the RMW layer entirely (e.g., it does not create a DDS participant)
-- When run as a standalone node (i.e., not loaded into a Component Container), nodes inheriting from `agnocast::Node` must be executed with Agnocast-only executors (i.e., `AgnocastOnlySingleThreadedExecutor`, `AgnocastOnlyMultiThreadedExecutor` or `AgnocastOnlyCallbackIsolatedExecutor`). In contrast, when such nodes are loaded into a Component Container, the container’s Agnocast-compatible executors—`SingleThreadedAgnocastExecutor`, `MultiThreadedAgnocastExecutor`, and `CallbackIsolatedAgnocastExecutor`—can also be used.
+- A process must call `agnocast::init()` before it creates an `agnocast::Node`. `rclcpp::init()` does not replace it
+- Nodes inheriting from `agnocast::Node` must be executed with Agnocast-only executors (i.e., `AgnocastOnlySingleThreadedExecutor`, `AgnocastOnlyMultiThreadedExecutor` or `AgnocastOnlyCallbackIsolatedExecutor`)
+- `agnocast::Node` and `rclcpp::Node` can be mixed in one process, as the exception to the previous point: call both `rclcpp::init()` and `agnocast::init()`, and run the nodes on `CallbackIsolatedAgnocastExecutor`. The process then has a DDS participant, so the performance benefit is limited
+- Loading `agnocast::Node` into a Component Container is intentionally not supported (see [Section 5](#5-composable-node-considerations))
 
 ---
 
@@ -55,7 +58,7 @@ Each interface is accessible via getter methods such as `get_node_base_interface
 | `get_default_callback_group()` | ✓ | **Full Support** | - | |
 | `callback_group_in_node()` | ✓ | **Full Support** | - | |
 | `for_each_callback_group()` | ✓ | **Full Support** | - | |
-| `get_notify_guard_condition()` | ✗ | **Throws Exception** | Yes | Not needed as agnocast uses epoll instead of condition variables, but planned for loading into Component Container |
+| `get_notify_guard_condition()` | ✗ | **Throws Exception** | No | Not needed as agnocast uses epoll instead of condition variables |
 | `get_associated_with_executor_atomic()` | ✓ | **Full Support** | - | |
 | `resolve_topic_or_service_name()` | ✓ | **Full Support** | - | Used by NodeTopics and (future) NodeServices |
 | `get_use_intra_process_default()` | ⚠ | **API Only** | No | Returns value passed from NodeOptions. agnocast uses its own shared memory IPC, so rclcpp's intra_process_communication is not used; the node constructor warns about that once when the option is set. |
@@ -395,7 +398,7 @@ The following tables compare methods that are **directly defined** in each class
 
 | Aspect | agnocast | Notes |
 |--------|----------|-------|
-| Global context required | ✗ (Optional) | Works without agnocast::init() |
+| Global context required | ✓ | Call `agnocast::init()` before creating a node. `rclcpp::init()` does not replace it |
 | NodeOptions support | ✓ | Supports parameter_overrides, context, arguments, etc. |
 | Sub-nodes | ✗ | agnocast does not support sub-nodes |
 | Lifecycle nodes | ✗ | Not applicable |
@@ -404,9 +407,20 @@ The following tables compare methods that are **directly defined** in each class
 
 ## 5. Composable Node Considerations
 
-`agnocast::Node` implements `rclcpp::node_interfaces::NodeBaseInterface`, so it can be loaded as a Composable Node into a Component Container.
+Loading `agnocast::Node` into a Component Container is **intentionally not supported**. The container itself is a DDS participant, so the main benefit of `agnocast::Node`, a process without one, is lost there. Instead:
 
-**Note**: While `agnocast::Node` can be loaded into a Component Container, the Component Container itself becomes a DDS participant. Therefore, the performance maximization benefits—which are the primary purpose of using `agnocast::Node`—cannot be fully realized when using a Component Container.
+- Run the node as a standalone process with an Agnocast-only executor. `agnocast_components_register_node()` generates the executable from a component.
+- If the node has to stay in a container, keep it an `rclcpp::Node` and apply Agnocast per topic.
+
+On Jazzy and later, the executors of `agnocast_component_container` and `agnocast_component_container_mt` throw when an `agnocast::Node` is added. In other cases the node may load, and its publishers and subscriptions may appear to work. However, a container calls `rclcpp::init()` and not `agnocast::init()`, so:
+
+- With `use_sim_time` set to `true`, or with an `agnocast::TransformListener` that spins its own thread (the default), **the whole container process exits**, including the other nodes in it.
+- `agnocast::ok()` always returns `false`, so `wait_for_service()` returns `false` immediately instead of waiting.
+- Arguments given to the container, such as remappings, do not apply to the node.
+
+The same holds for any other process that calls only `rclcpp::init()`, which is why `agnocast::init()` is required.
+
+If you have a use case that needs `agnocast::Node` in a Component Container, please [open an issue](https://github.com/autowarefoundation/agnocast/issues). We can consider supporting it.
 
 ---
 
