@@ -22,9 +22,7 @@ void expect_request_layout_agrees()
   const auto * base = reinterpret_cast<const char *>(&wrapper);
 
   const auto * payload = static_cast<const typename ServiceT::Request *>(&wrapper);
-  EXPECT_EQ(reinterpret_cast<const char *>(payload), base)
-    << "the payload base must start the buffer: the generic path treats the buffer start as the "
-       "payload";
+  EXPECT_EQ(reinterpret_cast<const char *>(payload), base) << "the payload must start at offset 0";
 
   const auto * meta = static_cast<const agnocast::RequestMeta *>(&wrapper);
   EXPECT_EQ(
