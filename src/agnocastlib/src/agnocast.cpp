@@ -8,6 +8,7 @@
 
 #include <dlfcn.h>
 #include <strings.h>
+#include <sys/resource.h>
 #include <sys/stat.h>
 #include <sys/types.h>
 
@@ -19,7 +20,6 @@
 #include <mutex>
 #include <span>
 #include <string_view>
-#include <vector>
 
 extern "C" {
 const char * agnocast_get_version()
@@ -32,8 +32,6 @@ namespace agnocast
 {
 
 int agnocast_fd = -1;
-std::vector<int> shm_fds;
-std::mutex shm_fds_mtx;
 std::mutex mmap_mtx;
 // mmap_mtx serves two distinct purposes. Both require it to be held across the whole
 // receive/take ioctl *and* the shared-memory mapping that follows it, so it must stay
@@ -77,21 +75,15 @@ void * map_area(
   const int shm_mode = 0666;
   int shm_fd = shm_open(shm_name.c_str(), oflag, shm_mode);
   if (shm_fd == -1) {
-    RCLCPP_ERROR(logger, "shm_open failed: %s", strerror(errno));
+    const int open_errno = errno;
+    RCLCPP_ERROR(
+      logger, "shm_open failed: %s (pool=%s operation=%s caller_pid=%d)", strerror(open_errno),
+      shm_name.c_str(), writable ? "create" : "open", static_cast<int>(getpid()));
     close(agnocast_fd);
     return nullptr;
   }
 
-  {
-    std::lock_guard<std::mutex> lock(shm_fds_mtx);
-    shm_fds.push_back(shm_fd);
-  }
-
   auto cleanup_shm_fd = [&]() {
-    {
-      std::lock_guard<std::mutex> lock(shm_fds_mtx);
-      shm_fds.erase(std::remove(shm_fds.begin(), shm_fds.end(), shm_fd), shm_fds.end());
-    }
     close(shm_fd);
     if (writable) {
       shm_unlink(shm_name.c_str());
@@ -127,6 +119,8 @@ void * map_area(
     return nullptr;
   }
 
+  // The mapping holds its own file reference until it is unmapped.
+  close(shm_fd);
   return ret;
 }
 
@@ -175,7 +169,7 @@ void initialize_bridge_allocator(void * mempool_ptr, size_t mempool_size)
 initialize_agnocast_result acquire_agnocast_resources_for_bridge()
 {
   union ioctl_add_process_args add_process_args = {};
-  add_process_args.is_bridge_manager = true;
+  add_process_args.role = PROCESS_ROLE_BRIDGE_MANAGER;
   add_process_args.domain_id = get_ros_domain_id();
   if (ioctl(agnocast_fd, AGNOCAST_ADD_PROCESS_CMD, &add_process_args) < 0) {
     throw std::runtime_error(std::string("AGNOCAST_ADD_PROCESS_CMD failed: ") + strerror(errno));
@@ -201,6 +195,22 @@ initialize_agnocast_result acquire_agnocast_resources_for_bridge()
 
 void poll_for_unlink()
 {
+  // Register so the kernel module can tell a live daemon from a dead one. No domain_id: the
+  // kernel module records this daemon as belonging to none.
+  union ioctl_add_process_args add_process_args = {};
+  add_process_args.role = PROCESS_ROLE_UNLINK_DAEMON;
+  if (ioctl(agnocast_fd, AGNOCAST_ADD_PROCESS_CMD, &add_process_args) < 0) {
+    RCLCPP_ERROR(logger, "AGNOCAST_ADD_PROCESS_CMD failed: %s", strerror(errno));
+    close(agnocast_fd);
+    exit(EXIT_FAILURE);
+  }
+
+  // Another daemon won the race and registered first; this one has nothing to do.
+  if (add_process_args.ret_unlink_daemon_exist) {
+    close(agnocast_fd);
+    exit(EXIT_SUCCESS);
+  }
+
   while (true) {
     sleep(1);
 
@@ -226,10 +236,36 @@ void poll_for_unlink()
   exit(0);
 }
 
+// Each A2R bridge opens an eventfd and an epoll fd, so subscribing to many topics at once (e.g.
+// `ros2 bag record`) can exceed the default soft limit of 1024. Raising it to the hard limit needs
+// no privilege. Fds above 1023 must not be passed to select(): CycloneDDS selects on its UDP
+// sockets, but opens them with the bridge node before any bridge exists, unlike its TCP transport.
+void raise_nofile_soft_limit_to_hard()
+{
+  struct rlimit rl = {};
+  if (getrlimit(RLIMIT_NOFILE, &rl) != 0) {
+    RCLCPP_WARN(logger, "getrlimit(RLIMIT_NOFILE) failed: %s", strerror(errno));
+    return;
+  }
+  if (rl.rlim_cur >= rl.rlim_max) {
+    return;
+  }
+  const rlim_t old_soft = rl.rlim_cur;
+  rl.rlim_cur = rl.rlim_max;
+  if (setrlimit(RLIMIT_NOFILE, &rl) != 0) {
+    RCLCPP_WARN(logger, "setrlimit(RLIMIT_NOFILE) failed: %s", strerror(errno));
+    return;
+  }
+  RCLCPP_INFO(
+    logger, "Raised RLIMIT_NOFILE soft limit of the bridge manager from %llu to %llu",
+    static_cast<unsigned long long>(old_soft), static_cast<unsigned long long>(rl.rlim_cur));
+}
+
 void poll_for_bridge_manager()
 {
   try {
     const auto resources = acquire_agnocast_resources_for_bridge();
+    raise_nofile_soft_limit_to_hard();
     initialize_bridge_allocator(resources.mempool_ptr, resources.mempool_size);
     BridgeManager manager;
     manager.run();
@@ -538,8 +574,14 @@ struct initialize_agnocast_result initialize_agnocast(
 
   // add_process_args is a union, so ADD_PROCESS overwrites domain_id with its ret_* fields.
   const uint32_t domain_id = get_ros_domain_id();
+  if (domain_id == AGNOCAST_DOMAIN_ID_NONE) {
+    RCLCPP_ERROR(logger, "ROS_DOMAIN_ID=%u is reserved by Agnocast", domain_id);
+    close(agnocast_fd);
+    exit(EXIT_FAILURE);
+  }
 
   union ioctl_add_process_args add_process_args = {};
+  add_process_args.role = PROCESS_ROLE_APPLICATION;
   add_process_args.domain_id = domain_id;
   if (ioctl(agnocast_fd, AGNOCAST_ADD_PROCESS_CMD, &add_process_args) < 0) {
     RCLCPP_ERROR(logger, "AGNOCAST_ADD_PROCESS_CMD failed: %s", strerror(errno));
@@ -551,6 +593,8 @@ struct initialize_agnocast_result initialize_agnocast(
   auto bridge_mode = get_bridge_mode();
 
   // Create a shm_unlink daemon process if it doesn't exist in its ipc namespace.
+  // ret_unlink_daemon_exist is only an early-out hint: poll_for_unlink() makes the singleton
+  // decision when it registers.
   if (!add_process_args.ret_unlink_daemon_exist) {
     spawn_daemon_process([]() { poll_for_unlink(); });
   }
@@ -602,29 +646,5 @@ struct initialize_agnocast_result initialize_agnocast(
   result.mempool_size = add_process_args.ret_shm_size;
   return result;
 }
-
-static void shutdown_agnocast()
-{
-  std::lock_guard<std::mutex> lock(shm_fds_mtx);
-  for (int fd : shm_fds) {
-    if (close(fd) == -1) {
-      perror("[ERROR] [Agnocast] close shm_fd failed");
-    }
-  }
-}
-
-class Cleanup
-{
-public:
-  Cleanup(const Cleanup &) = delete;
-  Cleanup & operator=(const Cleanup &) = delete;
-  Cleanup(Cleanup &&) = delete;
-  Cleanup & operator=(Cleanup &&) = delete;
-
-  Cleanup() = default;
-  ~Cleanup() { shutdown_agnocast(); }
-};
-
-static Cleanup cleanup;
 
 }  // namespace agnocast

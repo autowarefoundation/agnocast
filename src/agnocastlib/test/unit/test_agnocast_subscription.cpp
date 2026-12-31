@@ -11,6 +11,7 @@
 #include <memory>
 #include <mutex>
 #include <string>
+#include <utility>
 
 namespace agnocast
 {
@@ -19,7 +20,7 @@ namespace agnocast
 // ~SubscriptionBase() issues no ioctl either.
 void SubscriptionBase::initialize(
   const rclcpp::QoS &, const bool, const bool, SubscriptionRole, const std::string &,
-  const std::string &)
+  const std::string &, const std::string &)
 {
 }
 }  // namespace agnocast
@@ -69,6 +70,7 @@ TEST_F(GetValidCallbackGroupTest, get_valid_callback_group_nullptr)
   auto result = agnocast::get_valid_callback_group(node.get(), options);
   EXPECT_EQ(result, node->get_node_base_interface()->get_default_callback_group());
 }
+/* --------------------- GetValidCallbackGroupTest: end --------------------- */
 
 using StringMsg = std_msgs::msg::String;
 
@@ -125,23 +127,59 @@ TEST_F(GetActualQosTest, get_actual_qos_reports_the_qos_of_a_take_subscription)
   const rclcpp::QoS qos = rclcpp::QoS(rclcpp::KeepLast(4)).best_effort();
 
   // Act
-  agnocast::TakeSubscription<StringMsg> sub(node.get(), "/test_actual_qos_take", qos);
+  auto sub =
+    agnocast::create_take_subscription<StringMsg>(node.get(), "/test_actual_qos_take", qos);
 
   // Assert
-  EXPECT_EQ(sub.get_actual_qos(), qos);
+  EXPECT_EQ(sub->get_actual_qos(), qos);
 }
 
-TEST_F(GetActualQosTest, get_actual_qos_reports_the_qos_of_a_polling_subscriber)
+TEST_F(GetActualQosTest, get_actual_qos_reports_the_depth_of_a_take_subscription_of_agnocast_node)
 {
   // Arrange
-  auto node = std::make_shared<rclcpp::Node>("test_actual_qos_polling");
-  const rclcpp::QoS qos = rclcpp::QoS(rclcpp::KeepLast(5)).best_effort();
+  rclcpp::NodeOptions options;
+  options.start_parameter_services(false);
+  auto node = std::make_shared<agnocast::Node>("test_actual_qos_take_agnocast_node", options);
 
   // Act
-  agnocast::PollingSubscriber<StringMsg> sub(node.get(), "/test_actual_qos_polling", qos);
+  auto sub = node->create_take_subscription<StringMsg>("/test_actual_qos_take_agnocast_node", 4);
 
   // Assert
-  EXPECT_EQ(sub.get_actual_qos(), qos);
+  EXPECT_EQ(sub->get_actual_qos(), rclcpp::QoS(rclcpp::KeepLast(4)));
+}
+
+TEST_F(GetActualQosTest, get_actual_qos_reports_the_depth_of_a_take_subscription_free_function)
+{
+  // Arrange
+  rclcpp::NodeOptions node_options;
+  node_options.start_parameter_services(false);
+  auto node = std::make_shared<agnocast::Node>("test_actual_qos_take_free", node_options);
+
+  // Act
+  auto sub =
+    agnocast::create_take_subscription<StringMsg>(node.get(), "/test_actual_qos_take_free", 4);
+
+  // Assert
+  EXPECT_EQ(sub->get_actual_qos(), rclcpp::QoS(rclcpp::KeepLast(4)));
+}
+
+TEST_F(GetActualQosTest, a_take_subscription_forwards_the_options_to_the_qos_override)
+{
+  // Arrange: a node that overrides the subscription depth to 9.
+  rclcpp::NodeOptions node_options;
+  node_options.parameter_overrides(
+    {rclcpp::Parameter("qos_overrides./test_actual_qos_take_override.subscription.depth", 9)});
+  auto node = std::make_shared<rclcpp::Node>("test_actual_qos_take_override", node_options);
+
+  agnocast::SubscriptionOptions options;
+  options.qos_overriding_options = rclcpp::QosOverridingOptions({rclcpp::QosPolicyKind::Depth});
+
+  // Act: construct with depth 1, which the override is expected to replace.
+  auto sub = agnocast::create_take_subscription<StringMsg>(
+    node.get(), "/test_actual_qos_take_override", rclcpp::QoS{1}, options);
+
+  // Assert
+  EXPECT_EQ(sub->get_actual_qos().depth(), 9u);
 }
 
 TEST_F(GetActualQosTest, get_actual_qos_reflects_a_qos_parameter_override)
@@ -184,3 +222,34 @@ TEST_F(GetActualQosTest, the_resolved_durability_reaches_the_callback_registry)
   ASSERT_NE(entry, agnocast::id2_callback_info.end());
   EXPECT_TRUE(entry->second.is_transient_local);
 }
+/* ------------------------- GetActualQosTest: end -------------------------- */
+
+using SubscriptionDestructorTest = GetActualQosTest;
+
+TEST_F(
+  SubscriptionDestructorTest,
+  destroying_a_subscription_whose_callback_owns_another_subscription_does_not_deadlock)
+{
+  // Arrange
+  auto node = std::make_shared<rclcpp::Node>("test_nested_subscription_destruction");
+
+  auto inner = agnocast::create_subscription<StringMsg>(
+    node.get(), "/test_nested_inner", 1, [](const agnocast::ipc_shared_ptr<const StringMsg> &) {});
+  std::weak_ptr<agnocast::Subscription<StringMsg>> inner_weak = inner;
+
+  auto outer = agnocast::create_subscription<StringMsg>(
+    node.get(), "/test_nested_outer", 1,
+    [inner = std::move(inner)](const agnocast::ipc_shared_ptr<const StringMsg> &) {});
+
+  ASSERT_EQ(inner_weak.use_count(), 1) << "The outer callback must hold the only reference";
+
+  // Act: destroy the outer subscription.
+  // It eventually destroys the inner subscription because the outer callback holds the only
+  // reference to it. That nested destructor (~Subscription()) must not cause a self-deadlock so
+  // the call below does not hang.
+  outer.reset();
+
+  // Assert
+  EXPECT_TRUE(inner_weak.expired());
+}
+/* -------------------- SubscriptionDestructorTest: end --------------------- */

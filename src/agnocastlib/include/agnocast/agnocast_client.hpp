@@ -3,15 +3,21 @@
 #include "agnocast/agnocast_ioctl.hpp"
 #include "agnocast/agnocast_public_api.hpp"
 #include "agnocast/agnocast_publisher.hpp"
+#include "agnocast/agnocast_service_event_publisher.hpp"
 #include "agnocast/agnocast_smart_pointer.hpp"
 #include "agnocast/agnocast_subscription.hpp"
 #include "agnocast/agnocast_utils.hpp"
 #include "agnocast/bridge/agnocast_bridge_utils.hpp"
+#include "agnocast/internal/future_and_request_id.hpp"
 #include "agnocast/internal/service_typesupport.hpp"
 #include "agnocast/internal/service_wire_type.hpp"
 #include "agnocast/node/agnocast_context.hpp"
 #include "rclcpp/node_interfaces/node_base_interface.hpp"
 #include "rclcpp/rclcpp.hpp"
+
+#include <rclcpp/serialized_message.hpp>
+
+#include <rmw/rmw.h>
 
 #include <atomic>
 #include <chrono>
@@ -21,6 +27,7 @@
 #include <future>
 #include <memory>
 #include <mutex>
+#include <optional>
 #include <string>
 #include <type_traits>
 #include <unordered_map>
@@ -88,13 +95,15 @@ protected:
   std::variant<rclcpp::Node *, agnocast::Node *> node_;
   std::string node_name_;
   std::string service_name_;
+  std::string response_topic_name_;
   std::function<bool()> check_context_ok_;
+  ServiceIntrospection introspection_;
 
   // Defined in the .cpp: agnocast::Node is only forward-declared here.
   rclcpp::Logger get_logger() const;
 
   template <typename NodeT>
-  void init_base(NodeT * node, const std::string & service_name)
+  void init_base(NodeT * node, const std::string & service_name, const std::string & service_type)
   {
     node_ = node;
     node_name_ = node->get_fully_qualified_name();
@@ -107,6 +116,8 @@ protected:
         return rclcpp::ok(context);
       }
     };
+
+    introspection_.init(node_, service_name_, service_type);
   }
 
 public:
@@ -132,6 +143,28 @@ public:
       check_context_ok_, service_name_,
       std::chrono::duration_cast<std::chrono::nanoseconds>(timeout));
   }
+
+#if AGNOCAST_HAS_SERVICE_INTROSPECTION
+  /**
+   * @brief Configure service introspection. Publishes REQUEST_SENT and RESPONSE_RECEIVED; the
+   * server reports its own two events through agnocast::Service::configure_introspection.
+   * @param clock The clock to use to generate introspection timestamps.
+   * @param qos_service_event_pub The QoS settings to use when creating the introspection publisher.
+   * @param introspection_state The state to set introspection to.
+   * @throws std::invalid_argument if @p clock is null, including when disabling, as in rcl, or if
+   * @p qos_service_event_pub cannot be used by Agnocast. The QoS is only checked when a publisher
+   * is about to be created, so disabling never rejects it.
+   * @throws std::runtime_error if the typesupport libraries for the event message cannot be
+   * loaded. Only the first transition out of OFF loads them.
+   */
+  AGNOCAST_PUBLIC
+  void configure_introspection(
+    const rclcpp::Clock::SharedPtr & clock, const rclcpp::QoS & qos_service_event_pub,
+    rcl_service_introspection_state_t introspection_state)
+  {
+    introspection_.configure(clock, qos_service_event_pub, introspection_state);
+  }
+#endif
 
   virtual ~ClientBase() = default;
 };
@@ -159,9 +192,9 @@ public:
   /// Return type of async_send_request() (no-callback overload). Contains a Future and the request
   /// ID. Access the future via the `future` member and the request ID via `request_id`.
   AGNOCAST_PUBLIC
-  struct FutureAndRequestId : rclcpp::detail::FutureAndRequestId<Future>
+  struct FutureAndRequestId : internal::FutureAndRequestId<Future>
   {
-    using rclcpp::detail::FutureAndRequestId<Future>::FutureAndRequestId;
+    using internal::FutureAndRequestId<Future>::FutureAndRequestId;
     /// Convert to a SharedFutureAndRequestId by sharing the underlying future.
     AGNOCAST_PUBLIC
     SharedFuture share() noexcept { return this->future.share(); }
@@ -170,9 +203,9 @@ public:
   /// request ID. Access the shared future via the `future` member and the request ID via
   /// `request_id`.
   AGNOCAST_PUBLIC
-  struct SharedFutureAndRequestId : rclcpp::detail::FutureAndRequestId<SharedFuture>
+  struct SharedFutureAndRequestId : internal::FutureAndRequestId<SharedFuture>
   {
-    using rclcpp::detail::FutureAndRequestId<SharedFuture>::FutureAndRequestId;
+    using internal::FutureAndRequestId<SharedFuture>::FutureAndRequestId;
   };
 
 private:
@@ -202,7 +235,20 @@ private:
         seqno2_response_call_info_.try_emplace(seqno, std::move(call_info)).first->second);
     }
 
+    // publish() releases ownership of the request, so copy it before publish() (CONTENTS mode
+    // only). If configure() switches the mode to CONTENTS after this check, this REQUEST_SENT event
+    // goes out without the payload; later requests include it.
+    const std::optional<typename ServiceT::Request> sent_request =
+      introspection_.want_contents()
+        ? std::optional<typename ServiceT::Request>(
+            static_cast<const typename ServiceT::Request &>(*internal_request))
+        : std::nullopt;
+
     publisher_->publish(std::move(internal_request));
+
+    introspection_.publish_request_sent_event(
+      sent_request ? &*sent_request : nullptr, seqno, get_gid().data);
+
     return seqno;
   }
 
@@ -211,15 +257,22 @@ private:
     NodeT * node, const std::string & service_name, const rclcpp::QoS & qos_arg,
     rclcpp::CallbackGroup::SharedPtr group, ClientRole role)
   {
-    init_base(node, service_name);
+    init_base(node, service_name, rosidl_generator_traits::name<ServiceT>());
 
     // TransientLocal durability is not allowed for services.
     const rclcpp::QoS qos = rclcpp::QoS(qos_arg).durability_volatile();
 
     agnocast::PublisherOptions pub_options;
+    if (role == ClientRole::Default && get_bridge_mode() == BridgeMode::On) {
+      pub_options.service_registration =
+        encode_service_registration(rosidl_generator_traits::name<ServiceT>(), std::nullopt);
+    }
     publisher_ = std::make_shared<ServiceRequestPublisher>(
       node, create_service_request_topic_name(service_name_), qos, pub_options,
       to_publisher_role(role));
+
+    response_topic_name_ =
+      create_service_response_topic_name(service_name_, node_name_, publisher_->get_id());
 
     auto subscriber_callback = [this](ipc_shared_ptr<ResponseT> && response) {
       std::unique_lock<std::mutex> lock(seqno2_response_call_info_mtx_);
@@ -228,13 +281,20 @@ private:
       auto it = seqno2_response_call_info_.find(response->ResponseMeta::seqno);
       if (it == seqno2_response_call_info_.end()) {
         lock.unlock();
-        RCLCPP_ERROR(get_logger(), "Agnocast internal implementation error: bad entry id");
+        // Another server of the name answered first: as rclcpp does, the extra response is dropped
+        // quietly.
+        RCLCPP_DEBUG(get_logger(), "Received a response with no waiting request; ignoring it");
+        // No RESPONSE_RECEIVED either: the event follows the pairing, not the arrival.
         return;
       }
       ResponseCallInfo info = std::move(it->second);
       seqno2_response_call_info_.erase(it);
       /* --- critical section end --- */
       lock.unlock();
+
+      // Must precede the move into the promise, which leaves `response` empty.
+      introspection_.publish_response_received_event(
+        response.get(), response->ResponseMeta::seqno, get_gid().data);
 
       info.promise.set_value(ipc_shared_ptr<typename ServiceT::Response>(std::move(response)));
       if (info.callback.has_value()) {
@@ -243,10 +303,9 @@ private:
     };
 
     SubscriptionOptions options{group};
-    std::string topic_name = create_service_response_topic_name(service_name_, node_name_);
     const SubscriptionRole subscriber_role = to_subscription_role(role);
     subscriber_ = std::make_shared<ServiceResponseSubscriber>(
-      node, topic_name, qos, std::move(subscriber_callback), options, subscriber_role);
+      node, response_topic_name_, qos, std::move(subscriber_callback), options, subscriber_role);
 
     if (role == ClientRole::Default) {
       register_service_bridge(
@@ -287,7 +346,7 @@ public:
     std::memcpy(
       static_cast<void *>(request->RequestMeta::client_gid),
       static_cast<const void *>(get_gid().data), RMW_GID_STORAGE_SIZE);
-    request->RequestMeta::node_name = node_name_;
+    request->RequestMeta::response_topic_name = response_topic_name_;
 
     return ipc_shared_ptr<typename ServiceT::Request>(std::move(request));
   }
@@ -343,14 +402,14 @@ public:
   using Future = std::future<ipc_shared_ptr<void>>;
   using SharedFuture = std::shared_future<ipc_shared_ptr<void>>;
 
-  struct FutureAndRequestId : rclcpp::detail::FutureAndRequestId<Future>
+  struct FutureAndRequestId : internal::FutureAndRequestId<Future>
   {
-    using rclcpp::detail::FutureAndRequestId<Future>::FutureAndRequestId;
+    using internal::FutureAndRequestId<Future>::FutureAndRequestId;
     SharedFuture share() noexcept { return this->future.share(); }
   };
-  struct SharedFutureAndRequestId : rclcpp::detail::FutureAndRequestId<SharedFuture>
+  struct SharedFutureAndRequestId : internal::FutureAndRequestId<SharedFuture>
   {
-    using rclcpp::detail::FutureAndRequestId<SharedFuture>::FutureAndRequestId;
+    using internal::FutureAndRequestId<SharedFuture>::FutureAndRequestId;
   };
 
 private:
@@ -363,12 +422,90 @@ private:
 
   ServiceTsBundle service_ts_bundle_;
 
+  template <typename Func>
+  int64_t send_request_impl(
+    ipc_shared_ptr<void> && request, ResponseCallInfo && call_info, Func && take_future)
+  {
+#if AGNOCAST_HAS_SERVICE_INTROSPECTION
+    auto copy_request_if_contents =
+      [this](const void * request) -> std::optional<std::shared_ptr<void>> {
+      if (!introspection_.want_contents()) {
+        return std::nullopt;
+      }
+
+      // NOTE: request_typesupport only exists from Iron on.
+      const auto * request_ts = service_ts_bundle_.service_ts->request_typesupport;
+
+      rclcpp::SerializedMessage serialized;
+      if (
+        rmw_serialize(request, request_ts, &serialized.get_rcl_serialized_message()) !=
+        RMW_RET_OK) {
+        RCLCPP_ERROR(
+          get_logger(),
+          "rmw_serialize() failed; only publishing metadata for this REQUEST_SENT service event");
+        rmw_reset_error();
+        return std::nullopt;
+      }
+
+      // Allocate and initialize memory for the copy.
+      auto * members = service_ts_bundle_.request_members;
+      void * copied_raw = ::operator new(members->size_of_);
+      members->init_function(copied_raw, rosidl_runtime_cpp::MessageInitialization::SKIP);
+      std::shared_ptr<void> copied(copied_raw, [members](void * p) {
+        members->fini_function(p);
+        ::operator delete(p);
+      });
+
+      if (
+        rmw_deserialize(&serialized.get_rcl_serialized_message(), request_ts, copied.get()) !=
+        RMW_RET_OK) {
+        RCLCPP_ERROR(
+          get_logger(),
+          "rmw_deserialize() failed; only publishing metadata for this REQUEST_SENT service event");
+        rmw_reset_error();
+        return std::nullopt;
+      }
+
+      return copied;
+    };
+#else
+    auto copy_request_if_contents = [](const void *) -> std::optional<std::shared_ptr<void>> {
+      return std::nullopt;
+    };
+#endif  // AGNOCAST_HAS_SERVICE_INTROSPECTION
+
+    auto generic_request_wrapper =
+      GenericRequestWrapper(service_ts_bundle_.request_members, std::move(request));
+    const int64_t seqno = generic_request_wrapper.seqno();
+
+    {
+      std::lock_guard<std::mutex> lock(seqno2_response_call_info_mtx_);
+      take_future(
+        seqno2_response_call_info_.try_emplace(seqno, std::move(call_info)).first->second);
+    }
+
+    // publish() releases ownership of the request, so copy it before publish() (CONTENTS mode
+    // only). If configure() switches the mode to CONTENTS after this check, this REQUEST_SENT event
+    // goes out without the payload; later requests include it.
+    std::optional<std::shared_ptr<void>> sent_request =
+      copy_request_if_contents(generic_request_wrapper.get());
+
+    publisher_->publish(std::move(generic_request_wrapper).take_request(), [this](void * p) {
+      GenericRequestWrapper::free(p, this->service_ts_bundle_.request_members);
+    });
+
+    introspection_.publish_request_sent_event(
+      sent_request ? sent_request->get() : nullptr, seqno, get_gid().data);
+
+    return seqno;
+  }
+
   template <typename NodeT>
   void constructor_impl(
     NodeT * node, const std::string & service_name, const std::string & service_type,
     const rclcpp::QoS & qos_arg, const rclcpp::CallbackGroup::SharedPtr & group, ClientRole role)
   {
-    init_base(node, service_name);
+    init_base(node, service_name, service_type);
 
     service_ts_bundle_ = load_service_typesupport(service_type);
 
@@ -376,9 +513,15 @@ private:
     const rclcpp::QoS qos = rclcpp::QoS(qos_arg).durability_volatile();
 
     agnocast::PublisherOptions pub_options;
+    if (role == ClientRole::Default && get_bridge_mode() == BridgeMode::On) {
+      pub_options.service_registration = encode_service_registration(service_type, std::nullopt);
+    }
     std::string req_topic_name = create_service_request_topic_name(service_name_);
     publisher_ = std::make_shared<TypeErasedPublisher>(
       node, req_topic_name, "", qos, pub_options, to_publisher_role(role));
+
+    response_topic_name_ =
+      create_service_response_topic_name(service_name_, node_name_, publisher_->get_id());
 
     auto subscriber_callback = [this](ipc_shared_ptr<void> && response) {
       auto generic_response_wrapper =
@@ -391,13 +534,19 @@ private:
       auto it = seqno2_response_call_info_.find(response_seqno);
       if (it == seqno2_response_call_info_.end()) {
         lock.unlock();
-        RCLCPP_ERROR(get_logger(), "Agnocast internal implementation error: bad entry id");
+        // Another server of the name answered first: as rclcpp does, the extra response is dropped
+        // quietly.
+        RCLCPP_DEBUG(get_logger(), "Received a response with no waiting request; ignoring it");
         return;
       }
       ResponseCallInfo info = std::move(it->second);
       seqno2_response_call_info_.erase(it);
       /* --- critical section end --- */
       lock.unlock();
+
+      // Must precede the move into the promise, which leaves `response` empty.
+      introspection_.publish_response_received_event(
+        generic_response_wrapper.get(), response_seqno, get_gid().data);
 
       info.promise.set_value(std::move(generic_response_wrapper).take_response());
       if (info.callback.has_value()) {
@@ -406,10 +555,10 @@ private:
     };
 
     SubscriptionOptions sub_options{group};
-    std::string res_topic_name = create_service_response_topic_name(service_name_, node_name_);
     const SubscriptionRole subscriber_role = to_subscription_role(role);
     subscriber_ = std::make_shared<Subscription<void>>(
-      node, res_topic_name, "", qos, std::move(subscriber_callback), sub_options, subscriber_role);
+      node, response_topic_name_, "", qos, std::move(subscriber_callback), sub_options,
+      subscriber_role);
 
     if (role == ClientRole::Default) {
       register_service_bridge(

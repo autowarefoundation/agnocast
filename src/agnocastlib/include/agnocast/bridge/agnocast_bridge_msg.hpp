@@ -15,17 +15,10 @@ inline constexpr size_t SERVICE_TYPE_BUFFER_SIZE = 256;
 enum class BridgeDirection : uint32_t { ROS2_TO_AGNOCAST = 0, AGNOCAST_TO_ROS2 = 1 };
 
 enum class BridgeMsgType : uint32_t {
-  PubSub = 0,
+  Wake = 0,
   Service = 1,
   DaemonPubSub = 2,
-};
-
-struct BridgeMsgPubSubPayload
-{
-  char message_type[MESSAGE_TYPE_BUFFER_SIZE];
-  char topic_name[TOPIC_NAME_BUFFER_SIZE];
-  topic_local_id_t target_id;
-  BridgeDirection direction;
+  DaemonService = 3,
 };
 
 struct BridgeMsgServicePayload
@@ -48,13 +41,22 @@ struct BridgeMsgDaemonPubSubPayload
   bool qos_is_reliable;
 };
 
+// A cross-IPC-namespace R2A service bridge lease from the per-NS discovery agent. It carries no
+// type because an Agnocast service registers none: its request topic carries
+// ServiceRequestWrapper<T>, which has no rosidl message name. Type and shadow node identity come
+// from the local Agnocast endpoint's own BridgeMsgServicePayload.
+struct BridgeMsgDaemonServicePayload
+{
+  char service_name[SERVICE_NAME_BUFFER_SIZE];
+};
+
 struct BridgeMsg
 {
   BridgeMsgType type;
   union Payload {
-    BridgeMsgPubSubPayload pubsub;
     BridgeMsgServicePayload service;
     BridgeMsgDaemonPubSubPayload daemon_pubsub;
+    BridgeMsgDaemonServicePayload daemon_service;
   } payload;
 };
 
@@ -68,5 +70,8 @@ constexpr size_t bridge_msg_wire_size()
 {
   return offsetof(BridgeMsg, payload) + sizeof(PayloadT);
 }
+
+// A Wake message is the tag alone.
+constexpr size_t BRIDGE_WAKE_MSG_SIZE = offsetof(BridgeMsg, payload);
 
 }  // namespace agnocast

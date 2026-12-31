@@ -294,7 +294,7 @@ void register_timer_info(
     id2_timer_info[timer_id] = std::move(timer_info);
   }
 
-  EpollUpdateDispatcher::get_instance().request_update_all();
+  EpollUpdateDispatcher::get_instance().request_update_all(callback_group.get());
 }
 
 void handle_timer_event(TimerInfo & timer_info)
@@ -349,6 +349,19 @@ bool group_has_agnocast_timer(const rclcpp::CallbackGroup::SharedPtr & group)
   });
 }
 
+std::vector<int64_t> get_agnocast_timer_periods_by_group(
+  const rclcpp::CallbackGroup::SharedPtr & group)
+{
+  std::vector<int64_t> periods;
+  std::lock_guard<std::mutex> lock(id2_timer_info_mtx);
+  for (const auto & [id, timer_info] : id2_timer_info) {
+    if (timer_info && timer_info->callback_group == group) {
+      periods.push_back(timer_info->period_ns.load(std::memory_order_relaxed));
+    }
+  }
+  return periods;
+}
+
 void TimerInfo::set_period(std::chrono::nanoseconds new_period)
 {
   // rcl_timer_exchange_period semantics.
@@ -384,7 +397,9 @@ void TimerEventHandler::prepare_epoll(
       continue;
     }
 
-    if (!timer_info.timer.lock() || !validate_callback_group(timer_info.callback_group)) {
+    // Use expired() instead of lock(): a temporary shared_ptr could become the last
+    // owner and run ~TimerBase() under id2_timer_info_mtx, causing a self-deadlock.
+    if (timer_info.timer.expired() || !validate_callback_group(timer_info.callback_group)) {
       continue;
     }
 
@@ -450,6 +465,8 @@ void TimerEventHandler::handle(EpollEventLocalID event_local_id)
   const void * callable_ptr = callable.get();
   // Create a callable that handles the timer event
   *callable = [timer_info, callable_ptr]() {
+    // Only the tracepoints below use the capture, and they compile out with TRACETOOLS_DISABLED.
+    (void)callable_ptr;
     TRACEPOINT(agnocast_callable_start, callable_ptr);
     handle_timer_event(*timer_info);
     TRACEPOINT(agnocast_callable_end, callable_ptr);
@@ -478,7 +495,9 @@ void ClockEventHandler::prepare_epoll(
       continue;
     }
 
-    if (!timer_info.timer.lock() || !validate_callback_group(timer_info.callback_group)) {
+    // Use expired() instead of lock(): a temporary shared_ptr could become the last
+    // owner and run ~TimerBase() under id2_timer_info_mtx, causing a self-deadlock.
+    if (timer_info.timer.expired() || !validate_callback_group(timer_info.callback_group)) {
       continue;
     }
 
@@ -544,6 +563,8 @@ void ClockEventHandler::handle(EpollEventLocalID event_local_id)
   const void * callable_ptr = callable.get();
 
   *callable = [timer_info, callable_ptr]() {
+    // Only the tracepoints below use the capture, and they compile out with TRACETOOLS_DISABLED.
+    (void)callable_ptr;
     TRACEPOINT(agnocast_callable_start, callable_ptr);
     handle_timer_event(*timer_info);
     TRACEPOINT(agnocast_callable_end, callable_ptr);

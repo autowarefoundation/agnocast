@@ -26,27 +26,26 @@ PARAMETER_NAMES = (
     'server_plugin, use_deferred_callback, client_plugin, use_response_callback, wait_response'
 )
 PARAMETER_SETS = [
-        # === synchronous client (wait_response = true) ===
-        # basic arrangement
-        ('TestServer', False, 'TestClient', False, True),
-        # deferred server callback
-        ('TestServer', True, 'TestClient', False, True),
-        # callback-based async_send_request()
-        ('TestServer', False, 'TestClient', True, True),
-        # ROS2 server to test A2R service bridge
-        ('TestROS2Server', False, 'TestClient', False, True),
-        # ROS2 client to test R2A service bridge
-        ('TestServer', False, 'TestROS2Client', True, True),
-
-        # === asynchronous client (wait_response = false) ===
-        # basic arrangement
-        ('TestServer', False, 'TestClient', True, False),
-        # deferred server callback
-        ('TestServer', True, 'TestClient', True, False),
-        # ROS2 server to test A2R service bridge
-        ('TestROS2Server', False, 'TestClient', True, False),
-        # ROS2 client to test R2A service bridge
-        ('TestServer', False, 'TestROS2Client', True, False),
+    # === synchronous client (wait_response = true) ===
+    # basic arrangement
+    ('TestServer', False, 'TestClient', False, True),
+    # deferred server callback
+    ('TestServer', True, 'TestClient', False, True),
+    # callback-based async_send_request()
+    ('TestServer', False, 'TestClient', True, True),
+    # ROS2 server to test A2R service bridge
+    ('TestROS2Server', False, 'TestClient', False, True),
+    # ROS2 client to test R2A service bridge
+    ('TestServer', False, 'TestROS2Client', True, True),
+    # === asynchronous client (wait_response = false) ===
+    # basic arrangement
+    ('TestServer', False, 'TestClient', True, False),
+    # deferred server callback
+    ('TestServer', True, 'TestClient', True, False),
+    # ROS2 server to test A2R service bridge
+    ('TestROS2Server', False, 'TestClient', True, False),
+    # ROS2 client to test R2A service bridge
+    ('TestServer', False, 'TestROS2Client', True, False),
 ]
 
 
@@ -59,7 +58,7 @@ def print_progress(params):
         f' ======================'
     )
     print('----------------------------------------------')
-    for name, value in zip(names, params):
+    for name, value in zip(names, params, strict=True):
         print(f'{name:{width}} : {value}')
     print('----------------------------------------------', flush=True)
 
@@ -94,7 +93,7 @@ def generate_test_description(
         ],
         output='screen',
         emulate_tty=True,
-        additional_env={'LD_PRELOAD': f"libagnocast_heaphook.so:{os.getenv('LD_PRELOAD', '')}"},
+        additional_env={'LD_PRELOAD': f'libagnocast_heaphook.so:{os.getenv("LD_PRELOAD", "")}'},
     )
 
     client_container = ComposableNodeContainer(
@@ -120,7 +119,7 @@ def generate_test_description(
         ],
         output='screen',
         emulate_tty=True,
-        additional_env={'LD_PRELOAD': f"libagnocast_heaphook.so:{os.getenv('LD_PRELOAD', '')}"},
+        additional_env={'LD_PRELOAD': f'libagnocast_heaphook.so:{os.getenv("LD_PRELOAD", "")}'},
     )
 
     params = (
@@ -146,7 +145,6 @@ def generate_test_description(
 
 
 class TestWaitForAllShutdown(unittest.TestCase):
-
     # This test ensures that post-shutdown tests are not run until all processes have exited.
     def test_wait_for_all_shutdown(self, proc_info, server_container, client_container):
         proc_info.assertWaitForShutdown(process=server_container, timeout=30)
@@ -155,7 +153,6 @@ class TestWaitForAllShutdown(unittest.TestCase):
 
 @launch_testing.post_shutdown_test()
 class TestService(unittest.TestCase):
-
     def test_exit_codes(self, proc_info):
         assertExitCodes(proc_info, allowable_exit_codes=[EXIT_OK])
 

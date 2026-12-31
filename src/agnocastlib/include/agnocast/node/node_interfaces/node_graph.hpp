@@ -30,6 +30,7 @@ public:
   NodeGraph(const NodeGraph &) = delete;
   NodeGraph & operator=(const NodeGraph &) = delete;
 
+  std::vector<std::string> get_node_names() const override;
   size_t count_publishers(const std::string & topic_name) const override;
   size_t count_subscribers(const std::string & topic_name) const override;
 
@@ -38,8 +39,6 @@ public:
   void notify_shutdown() override;
 
   // ===== Not supported methods (throw runtime_error) =====
-  // Reporting the agnocast nodes requires the kmod to expose them, which it does not do yet.
-  std::vector<std::string> get_node_names() const override;
   std::map<std::string, std::vector<std::string>> get_topic_names_and_types(
     bool no_demangle = false) const override;
   std::map<std::string, std::vector<std::string>> get_service_names_and_types() const override;
@@ -70,6 +69,14 @@ public:
 #if RCLCPP_VERSION_MAJOR >= 28
   size_t count_clients(const std::string & service_name) const override;
   size_t count_services(const std::string & service_name) const override;
+#endif
+
+  // rclcpp 30.1.3 added these methods to NodeGraphInterface.
+#if RCLCPP_VERSION_GTE(30, 1, 3)
+  std::vector<rclcpp::ServiceEndpointInfo> get_clients_info_by_service(
+    const std::string & service_name, bool no_mangle = false) const override;
+  std::vector<rclcpp::ServiceEndpointInfo> get_servers_info_by_service(
+    const std::string & service_name, bool no_mangle = false) const override;
 #endif
 
 private:

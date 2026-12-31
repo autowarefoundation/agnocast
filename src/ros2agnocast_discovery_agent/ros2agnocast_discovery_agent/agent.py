@@ -14,8 +14,7 @@ the kernel module (the ``add_discovery_agent`` ioctl) before starting;
 subsequent instances in the same (ns, domain) lose the claim and exit
 cleanly (code 0), leaving exactly one live agent per (ns, domain). The
 kmod is the single source of truth for agent liveness, so the idle self-exit
-is decided atomically against new processes and can never orphan a namespace
-(a process starting during the grace period keeps the agent running).
+is decided atomically against new processes and can never orphan a namespace.
 """
 
 import ctypes
@@ -28,11 +27,17 @@ import uuid
 
 import rclpy
 from rclpy.clock import Clock, ClockType
+from rclpy.duration import Duration
 from rclpy.executors import ExternalShutdownException
 from rclpy.node import Node
 from rclpy.parameter import Parameter
-from rclpy.qos import DurabilityPolicy, HistoryPolicy, LivelinessPolicy, QoSProfile, ReliabilityPolicy
-from rclpy.duration import Duration
+from rclpy.qos import (
+    DurabilityPolicy,
+    HistoryPolicy,
+    LivelinessPolicy,
+    QoSProfile,
+    ReliabilityPolicy,
+)
 
 from ros2agnocast_discovery_msgs.msg import (
     AgnocastDaemonState,
@@ -42,7 +47,6 @@ from ros2agnocast_discovery_msgs.msg import (
 
 from . import bridge_decider
 from .type_registry import TypeRegistryReader
-
 
 GOSSIP_TOPIC = '/_agnocast_discovery'
 SCHEMA_VERSION = 1
@@ -62,11 +66,10 @@ TOPIC_NAME_BUFFER_SIZE = 256
 # DDS-side liveliness loss and local prune happen on the same timescale.
 REMOTE_STATE_STALE_SEC = 30.0
 # Opt-in idle-exit (--exit-when-idle CLI flag or the env var): the agent exits
-# after its (IPC NS, domain) has had no Agnocast node for EXIT_WHEN_IDLE_GRACE_SEC.
+# once its (IPC NS, domain) has no Agnocast node.
 # Off by default, so a launch-started agent runs until the launch stops it.
 EXIT_WHEN_IDLE_FLAG = '--exit-when-idle'
 EXIT_WHEN_IDLE_ENV = 'AGNOCAST_DISCOVERY_AGENT_EXIT_WHEN_IDLE'
-EXIT_WHEN_IDLE_GRACE_SEC = 30.0
 
 
 def _exit_when_idle_enabled(argv=None) -> bool:
@@ -75,26 +78,6 @@ def _exit_when_idle_enabled(argv=None) -> bool:
     if EXIT_WHEN_IDLE_FLAG in argv:
         return True
     return os.environ.get(EXIT_WHEN_IDLE_ENV, '').strip().lower() in ('1', 'true', 'yes')
-
-
-class IdleExitTracker:
-    """Reports idle after ``threshold`` consecutive idle ticks.
-
-    ``update()`` returns True on every idle tick at or beyond the threshold
-    (on every such tick, not just the first); a single non-idle tick resets the
-    count, so a brief gap (e.g. a node restarting) does not trigger an exit.
-    """
-
-    def __init__(self, threshold: int):
-        self._threshold = max(1, threshold)
-        self._idle_count = 0
-
-    def update(self, is_idle: bool) -> bool:
-        self._idle_count = self._idle_count + 1 if is_idle else 0
-        return self._idle_count >= self._threshold
-
-    def reset(self) -> None:
-        self._idle_count = 0
 
 
 class TopicInfoRet(ctypes.Structure):
@@ -127,10 +110,16 @@ def _load_ioctl_wrapper():
     lib.free_agnocast_topic_domains.restype = None
 
     lib.get_agnocast_sub_nodes.argtypes = [
-        ctypes.c_char_p, ctypes.POINTER(ctypes.c_int), ctypes.c_uint32]
+        ctypes.c_char_p,
+        ctypes.POINTER(ctypes.c_int),
+        ctypes.c_uint32,
+    ]
     lib.get_agnocast_sub_nodes.restype = ctypes.POINTER(TopicInfoRet)
     lib.get_agnocast_pub_nodes.argtypes = [
-        ctypes.c_char_p, ctypes.POINTER(ctypes.c_int), ctypes.c_uint32]
+        ctypes.c_char_p,
+        ctypes.POINTER(ctypes.c_int),
+        ctypes.c_uint32,
+    ]
     lib.get_agnocast_pub_nodes.restype = ctypes.POINTER(TopicInfoRet)
     lib.free_agnocast_topic_info_ret.argtypes = [ctypes.POINTER(TopicInfoRet)]
     lib.free_agnocast_topic_info_ret.restype = None
@@ -146,8 +135,8 @@ def _load_ioctl_wrapper():
 
 
 def _ioctl_to_endpoint(
-        info: TopicInfoRet, topic_name: str, role: str,
-        registry: TypeRegistryReader | None = None) -> AgnocastEndpoint:
+    info: TopicInfoRet, topic_name: str, role: str, registry: TypeRegistryReader | None = None
+) -> AgnocastEndpoint:
     """Convert one ``topic_info_ret`` row to an AgnocastEndpoint msg.
 
     ``pid`` is looked up from the tmpfs type registry (written by agnocastlib
@@ -171,8 +160,8 @@ def _ioctl_to_endpoint(
 
 
 def read_local_topics(
-        lib, registry: TypeRegistryReader | None = None,
-        own_domain_id: int | None = None) -> list:
+    lib, registry: TypeRegistryReader | None = None, own_domain_id: int | None = None
+) -> list:
     """Snapshot the current namespace's Agnocast topics via the ioctl wrapper.
 
     Returns a list of AgnocastTopic msgs. The ioctl returns only the caller's
@@ -191,7 +180,8 @@ def read_local_topics(
     # returns it here; we own it and free it below.
     domain_ids_ptr = ctypes.POINTER(ctypes.c_uint32)()
     topic_names_ptr = lib.get_agnocast_topics(
-        ctypes.byref(topic_count), ctypes.pointer(domain_ids_ptr))
+        ctypes.byref(topic_count), ctypes.pointer(domain_ids_ptr)
+    )
     topics = []
     if not topic_names_ptr:
         return topics
@@ -211,11 +201,23 @@ def read_local_topics(
             agnocast_topic.type_name = ''
             agnocast_topic.domain_id = domain_id
             agnocast_topic.publishers = _collect_endpoints(
-                lib.get_agnocast_pub_nodes, lib, topic_name_b, topic_name, domain_id, 'pub',
-                registry)
+                lib.get_agnocast_pub_nodes,
+                lib,
+                topic_name_b,
+                topic_name,
+                domain_id,
+                'pub',
+                registry,
+            )
             agnocast_topic.subscribers = _collect_endpoints(
-                lib.get_agnocast_sub_nodes, lib, topic_name_b, topic_name, domain_id, 'sub',
-                registry)
+                lib.get_agnocast_sub_nodes,
+                lib,
+                topic_name_b,
+                topic_name,
+                domain_id,
+                'sub',
+                registry,
+            )
             # Type name comes from the tmpfs registry; any registered
             # endpoint on this topic carries the same type (ROS 2
             # invariant), so the first non-empty one wins.
@@ -231,8 +233,7 @@ def read_local_topics(
     return topics
 
 
-def _resolve_topic_type(
-        agnocast_topic: AgnocastTopic, registry: TypeRegistryReader) -> str:
+def _resolve_topic_type(agnocast_topic: AgnocastTopic, registry: TypeRegistryReader) -> str:
     for ep in agnocast_topic.publishers:
         entry = registry.lookup(agnocast_topic.topic_name, 'pub', ep.node_name)
         if entry is not None and entry.type_name:
@@ -245,8 +246,14 @@ def _resolve_topic_type(
 
 
 def _collect_endpoints(
-        getter, lib, topic_name_b: bytes, topic_name: str, domain_id: int, role: str,
-        registry: TypeRegistryReader | None = None) -> list:
+    getter,
+    lib,
+    topic_name_b: bytes,
+    topic_name: str,
+    domain_id: int,
+    role: str,
+    registry: TypeRegistryReader | None = None,
+) -> list:
     count = ctypes.c_int()
     array = getter(topic_name_b, ctypes.byref(count), domain_id)
     endpoints = []
@@ -268,9 +275,11 @@ def _read_host_uuid() -> str:
     except (OSError, ValueError) as exc:
         fallback = str(uuid.uuid4())
         logging.warning(
-            'agnocast_discovery_agent: failed to read %s (%s); '
-            'falling back to random host_uuid=%s',
-            BOOT_ID_PATH, exc, fallback)
+            'agnocast_discovery_agent: failed to read %s (%s); falling back to random host_uuid=%s',
+            BOOT_ID_PATH,
+            exc,
+            fallback,
+        )
         return fallback
 
 
@@ -283,7 +292,8 @@ def _read_ros_domain_id() -> int:
     """Return ROS_DOMAIN_ID from the environment (0 if unset, empty,
     unparsable, or outside the uint32 range), matching ROS 2's default and
     the kmod's get_ros_domain_id. An out-of-range value must not slip through:
-    it would wrap into an unintended domain when passed via the uint32 ioctl."""
+    it would wrap into an unintended domain when passed via the uint32 ioctl.
+    """
     raw = os.environ.get('ROS_DOMAIN_ID')
     if not raw:
         return 0
@@ -323,7 +333,8 @@ class DiscoveryAgent(Node):
 
     Also subscribes to its own gossip topic and caches the latest snapshot per
     ``(host_uuid, ipc_ns_inode)``; each tick the bridge decider diffs that
-    against the local state and issues cross-NS bridge requests.
+    against the local state and issues cross-NS bridge requests, plus the
+    cross-domain ones implied by the domain bridge rule config.
     """
 
     def __init__(
@@ -350,27 +361,30 @@ class DiscoveryAgent(Node):
         # Independent wall-clock for prune / receive timestamps so they stay
         # consistent even if a future change accidentally enables sim time.
         self._clock = Clock(clock_type=ClockType.SYSTEM_TIME)
-        self._registry = registry if registry is not None else TypeRegistryReader(
-            self._ipc_ns_inode, logger=self.get_logger())
+        self._registry = (
+            registry
+            if registry is not None
+            else TypeRegistryReader(self._ipc_ns_inode, logger=self.get_logger())
+        )
 
         qos = _gossip_qos()
         self._pub = self.create_publisher(AgnocastDaemonState, GOSSIP_TOPIC, qos)
         self._sub = self.create_subscription(
-            AgnocastDaemonState, GOSSIP_TOPIC, self._on_remote_state, qos)
+            AgnocastDaemonState, GOSSIP_TOPIC, self._on_remote_state, qos
+        )
         self._remote_states = {}
 
         if exit_when_idle is None:
             exit_when_idle = _exit_when_idle_enabled()
         self._exit_when_idle = exit_when_idle
-        self._idle_tracker = IdleExitTracker(
-            threshold=round(EXIT_WHEN_IDLE_GRACE_SEC / PUBLISH_INTERVAL_SEC))
 
         self._timer = self.create_timer(PUBLISH_INTERVAL_SEC, self._on_tick)
 
         self.get_logger().info(
             f'agnocast_discovery_agent up: host_uuid={self._host_uuid} '
             f'hostname={self._host_hostname} ipc_ns_inode={self._ipc_ns_inode} '
-            f'version={self._agnocast_version}')
+            f'version={self._agnocast_version}'
+        )
 
     def _on_tick(self) -> None:
         self._registry.rebuild()
@@ -382,29 +396,24 @@ class DiscoveryAgent(Node):
             self._maybe_exit_when_idle()
 
     def _maybe_exit_when_idle(self) -> None:
-        """Exit once this (IPC NS, domain) has had no Agnocast node for the grace period.
+        """Exit once this (IPC NS, domain) has no Agnocast node.
 
-        A query error counts as "not idle", so a transient failure never exits. When the grace
-        period elapses the exit is gated on the kmod's atomic commit, which only deregisters (and
-        clears us to exit) if the domain is still empty -- so a process that started during the
-        grace period vetoes the exit and the agent keeps serving it instead of orphaning it.
+        A query error counts as "not idle", so a transient failure never exits. The exit is gated
+        on the kmod's atomic commit, which only deregisters (and clears us to exit) if the domain
+        is still empty, so a process that races in vetoes the exit instead of being orphaned.
         """
-        ret = self._lib.agnocast_discovery_agent_should_exit(self._domain_id)
-        if ret < 0:
-            self._idle_tracker.reset()
+        if self._lib.agnocast_discovery_agent_should_exit(self._domain_id) != 1:
             return
-        if self._idle_tracker.update(ret == 1):
-            if self._lib.agnocast_discovery_agent_commit_exit(self._domain_id) == 1:
-                self.get_logger().debug(
-                    f'no Agnocast node in (ipc_ns={self._ipc_ns_inode}, domain={self._domain_id}) '
-                    f'for {EXIT_WHEN_IDLE_GRACE_SEC:.0f}s; exiting.')
-                raise ExternalShutdownException()
-            # A process raced in during the grace period; the kmod vetoed the exit.
-            self._idle_tracker.reset()
+        if self._lib.agnocast_discovery_agent_commit_exit(self._domain_id) == 1:
+            self.get_logger().debug(
+                f'no Agnocast node in (ipc_ns={self._ipc_ns_inode}, domain={self._domain_id}); '
+                'exiting.'
+            )
+            raise ExternalShutdownException()
 
     def _prune_stale_remote_states(
-            self, now_sec: float | None = None,
-            stale_after_sec: float = REMOTE_STATE_STALE_SEC) -> None:
+        self, now_sec: float | None = None, stale_after_sec: float = REMOTE_STATE_STALE_SEC
+    ) -> None:
         """Drop ``_remote_states`` entries whose local arrival time is too old.
 
         Mirrors the DDS Liveliness lease so dead-peer snapshots don't leak
@@ -414,7 +423,8 @@ class DiscoveryAgent(Node):
         if now_sec is None:
             now_sec = self._clock.now().nanoseconds / 1e9
         stale_keys = [
-            key for key, (_msg, received_at) in self._remote_states.items()
+            key
+            for key, (_msg, received_at) in self._remote_states.items()
             if now_sec - received_at > stale_after_sec
         ]
         for key in stale_keys:
@@ -427,13 +437,16 @@ class DiscoveryAgent(Node):
         return msg
 
     def _dispatch_bridge_requests(self, local_state: AgnocastDaemonState) -> None:
-        if not self._remote_states:
-            return
         remote_states = {key: msg for key, (msg, _received_at) in self._remote_states.items()}
         requests = bridge_decider.decide_bridges(local_state, remote_states)
         if requests:
-            bridge_decider.dispatch_requests(
-                requests, self._ipc_ns_inode, logger=self.get_logger())
+            bridge_decider.dispatch_requests(requests, self._ipc_ns_inode, logger=self.get_logger())
+
+        service_requests = bridge_decider.decide_service_bridges(local_state, remote_states)
+        if service_requests:
+            bridge_decider.dispatch_service_requests(
+                service_requests, self._ipc_ns_inode, logger=self.get_logger()
+            )
 
     def build_state(self) -> AgnocastDaemonState:
         msg = AgnocastDaemonState()
@@ -485,7 +498,8 @@ def main(argv=None) -> int:
     if claim == 1:
         sys.stderr.write(
             'agnocast_discovery_agent: another instance is already running in this '
-            f'(IPC namespace, domain={domain_id}); exiting.\n')
+            f'(IPC namespace, domain={domain_id}); exiting.\n'
+        )
         return 0
     if claim < 0:
         # Don't masquerade as "already running" — propagate failure so supervisors can detect it.
@@ -512,7 +526,8 @@ def main_deprecated_alias(argv=None) -> int:
     """
     sys.stderr.write(
         'agnocast_discovery_agent: the `discovery_agent` executable is deprecated; '
-        'use `agnocast_discovery_agent` instead.\n')
+        'use `agnocast_discovery_agent` instead.\n'
+    )
     return main(argv)
 
 

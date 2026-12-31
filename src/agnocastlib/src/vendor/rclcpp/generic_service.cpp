@@ -38,11 +38,20 @@ std::shared_ptr<rmw_request_id_t> GenericService::create_request_header()
   return std::make_shared<rmw_request_id_t>();
 }
 
+#if RCLCPP_VERSION_MAJOR >= 31
+void GenericService::handle_request(
+  const std::shared_ptr<rmw_request_id_t> & request_header, const std::shared_ptr<void> & request)
+#else
 void GenericService::handle_request(
   std::shared_ptr<rmw_request_id_t> request_header, std::shared_ptr<void> request)
+#endif
 {
   std::shared_ptr<void> response = any_callback_.dispatch(
+#if RCLCPP_VERSION_MAJOR >= 31
+    this->shared_from_this(), request_header, request,
+#else
     this->shared_from_this(), request_header, std::move(request),
+#endif
     [this]() { return create_response(); });
   if (response) {
     send_response(*request_header, response);

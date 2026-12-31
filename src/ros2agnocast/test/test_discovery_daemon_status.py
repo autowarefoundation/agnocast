@@ -11,8 +11,8 @@ from unittest.mock import MagicMock, patch
 
 from ros2agnocast.verb import agnocast_discovery_daemon_status as ds
 
-
 # --- type_registry: informational description (no OK/NG) --------------------
+
 
 def test_describe_type_registry_missing_dir():
     with tempfile.TemporaryDirectory() as tmpdir:
@@ -59,6 +59,7 @@ def test_describe_type_registry_stale_pid_noted():
 
 
 # --- daemon process: query the kmod agent registry -------------------------
+
 
 def _patch_exists(ret):
     """Patch the ioctl wrapper so agnocast_discovery_agent_exists returns ``ret``."""
@@ -120,15 +121,19 @@ def test_type_registry_base_honors_agnocast_tmpfs_dir(monkeypatch):
 
 # --- verdict (main) ---------------------------------------------------------
 
+
 def _run_main(proc, gossip, verbose=False):
     """Run the verb's main() with the checks patched. ``gossip=None`` asserts
-    the gossip check is never invoked (process down)."""
+    the gossip check is never invoked (process down).
+    """
     verb = ds.DiscoveryDaemonStatusVerb()
     args = Namespace(gossip_timeout=3.0, verbose=verbose)
-    with patch.object(ds, 'warn_if_gossip_timeout_overridden', lambda a: None), \
-            patch.object(ds, '_self_ipc_ns_inode', return_value=4026531839), \
-            patch.object(ds, '_check_daemon_process', return_value=proc), \
-            patch.object(ds, '_describe_type_registry', return_value='2 live registration(s) in /x'):
+    with (
+        patch.object(ds, 'warn_if_gossip_timeout_overridden', lambda a: None),
+        patch.object(ds, '_self_ipc_ns_inode', return_value=4026531839),
+        patch.object(ds, '_check_daemon_process', return_value=proc),
+        patch.object(ds, '_describe_type_registry', return_value='2 live registration(s) in /x'),
+    ):
         if gossip is None:
             with patch.object(ds, '_check_gossip') as gossip_mock:
                 rc = verb.main(args=args)
@@ -140,8 +145,10 @@ def _run_main(proc, gossip, verbose=False):
 
 
 def test_verdict_running(capsys):
-    rc = _run_main(proc=(True, 'registered in the kmod (domain 0)'),
-                   gossip=(True, 'snapshot received on /_agnocast_discovery'))
+    rc = _run_main(
+        proc=(True, 'registered in the kmod (domain 0)'),
+        gossip=(True, 'snapshot received on /_agnocast_discovery'),
+    )
     out = capsys.readouterr().out
     assert rc == 0
     assert 'OK. The discovery agent is running.' in out
@@ -157,8 +164,10 @@ def test_verdict_not_running_skips_gossip(capsys):
 
 
 def test_verdict_running_but_not_publishing(capsys):
-    rc = _run_main(proc=(True, 'registered in the kmod (domain 0)'),
-                   gossip=(False, 'no snapshot on /_agnocast_discovery within 3.0s'))
+    rc = _run_main(
+        proc=(True, 'registered in the kmod (domain 0)'),
+        gossip=(False, 'no snapshot on /_agnocast_discovery within 3.0s'),
+    )
     out = capsys.readouterr().out
     assert rc == 1
     assert 'running but not publishing' in out
@@ -167,15 +176,20 @@ def test_verdict_running_but_not_publishing(capsys):
 
 def test_default_output_is_verdict_only(capsys):
     """Default output carries no inode header, type_registry, or per-check reason."""
-    _run_main(proc=(True, 'registered in the kmod (domain 0)'),
-              gossip=(True, 'snapshot received on /_agnocast_discovery'))
+    _run_main(
+        proc=(True, 'registered in the kmod (domain 0)'),
+        gossip=(True, 'snapshot received on /_agnocast_discovery'),
+    )
     out = capsys.readouterr().out
     assert out.strip() == 'OK. The discovery agent is running.'
 
 
 def test_verbose_shows_inode_checks_and_type_registry(capsys):
-    rc = _run_main(proc=(True, 'registered in the kmod (domain 0)'),
-                   gossip=(True, 'snapshot received on /_agnocast_discovery'), verbose=True)
+    rc = _run_main(
+        proc=(True, 'registered in the kmod (domain 0)'),
+        gossip=(True, 'snapshot received on /_agnocast_discovery'),
+        verbose=True,
+    )
     out = capsys.readouterr().out
     assert rc == 0
     assert 'IPC namespace inode: 4026531839' in out

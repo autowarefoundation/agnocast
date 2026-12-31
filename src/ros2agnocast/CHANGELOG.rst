@@ -2,6 +2,49 @@
 Changelog for package ros2agnocast
 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 
+3.0.0 (2026-12-24)
+------------------
+* fix(agnocastlib, ros2agnocast): keep the bridge manager running when a service bridge callback throws (`#1787 <https://github.com/tier4/agnocast/issues/1787>`_)
+* refactor(ros2agnocast_discovery_agent, ros2agnocast, agnocastlib)[needs major version update]: stop forcing bridges from the domain bridge config and generate plugins for the R2A services only (`#1753 <https://github.com/tier4/agnocast/issues/1753>`_)
+* fix(ros2agnocast, agnocastlib): hide the bridges' ROS 2 endpoints in topic info_agnocast, and warn less about the requests an A2R service bridge drops (`#1770 <https://github.com/tier4/agnocast/issues/1770>`_)
+* feat(agnocast_kmod, agnocastlib)[needs minor version update]: follow the other side's depth in the service bridges and bridge the parameter services up front (`#1752 <https://github.com/tier4/agnocast/issues/1752>`_)
+* feat(agnocastlib): bridge the services up front (`#1751 <https://github.com/tier4/agnocast/issues/1751>`_)
+* refactor(agnocastlib, ros2agnocast)[needs major version update]: look up the typesupport library once for the bridge's ROS 2 endpoints and bridge the topics without plugins (`#1754 <https://github.com/tier4/agnocast/issues/1754>`_)
+* refactor: replace ament_target_dependencies with target_link_libraries (`#1730 <https://github.com/tier4/agnocast/issues/1730>`_)
+* style: adopt Ruff for Python linting and formatting (`#1729 <https://github.com/tier4/agnocast/issues/1729>`_)
+* fix(ros2agnocast): check only the current ROS domain's bridge daemon (`#1676 <https://github.com/tier4/agnocast/issues/1676>`_)
+
+2.4.2 (2026-11-11)
+------------------
+
+2.4.1 (2026-09-25)
+------------------
+* fix(bridge): request buffering in A2R service bridge (`#1641 <https://github.com/tier4/agnocast/issues/1641>`_)
+* refactor(agnocastlib): introduce ServiceBase (`#1640 <https://github.com/tier4/agnocast/issues/1640>`_)
+* fix(agnocast_kmod): skip response topics and raise the topic list limit (`#1617 <https://github.com/tier4/agnocast/issues/1617>`_)
+
+2.4.0 (2026-09-01)
+------------------
+* feat(agnocastlib): support service introspection on the server side (`#1551 <https://github.com/tier4/agnocast/issues/1551>`_)
+* feat(agnocastlib): mark bridge-owned services and clients as bridges in kmod (`#1555 <https://github.com/tier4/agnocast/issues/1555>`_)
+* feat(ros2agnocast): add --spin-time to topic list_agnocast (`#1483 <https://github.com/tier4/agnocast/issues/1483>`_)
+* refactor(kmod)[need-minor-update]: rename performance bridge manager to bridge manager (`#1513 <https://github.com/tier4/agnocast/issues/1513>`_)
+* refactor(ros2agnocast_discovery_agent): rename the executable to agnocast_discovery_agent (`#1496 <https://github.com/tier4/agnocast/issues/1496>`_)
+* feat(agnocastlib): add generic A2R service bridge fallback (`#1475 <https://github.com/tier4/agnocast/issues/1475>`_)
+* fix(bridge): A2R bridge subscription lost when its group is classified before the sub exists (`#1455 <https://github.com/tier4/agnocast/issues/1455>`_)
+* refactor(agnocastlib): extract ClientBase class with shared client functionality (`#1468 <https://github.com/tier4/agnocast/issues/1468>`_)
+* perf(bridge): avoid redundant copying in service bridge plugin (`#1453 <https://github.com/tier4/agnocast/issues/1453>`_)
+* feat(ros2agnocast): hide internal CIE and discovery agent nodes/topics unless -d is passed (`#1456 <https://github.com/tier4/agnocast/issues/1456>`_)
+* fix(ros2agnocast): error handling for discovery agent (`#1444 <https://github.com/tier4/agnocast/issues/1444>`_)
+* feat(agnocast_ioctl_wrapper, ros2agnocast_discovery_agent): claim the discovery-agent singleton via the kmod (`#1427 <https://github.com/tier4/agnocast/issues/1427>`_)
+* feat(bridge): add performance-mode A2R service bridging (`#1383 <https://github.com/tier4/agnocast/issues/1383>`_)
+* fix(ros2agnocast): don't flag a missing discovery agent when there is no Agnocast (`#1429 <https://github.com/tier4/agnocast/issues/1429>`_)
+* refactor(agnocastlib): remove the BridgeRegistrationPolicy template parameter from pub/sub classes (`#1412 <https://github.com/tier4/agnocast/issues/1412>`_)
+* fix(ros2agnocast): probe the per-(namespace, domain) discovery-agent lock (`#1425 <https://github.com/tier4/agnocast/issues/1425>`_)
+* feat(agnocast_ioctl_wrapper, ros2agnocast_discovery_agent): make cross-NS discovery and bridge decisions domain-aware (`#1410 <https://github.com/tier4/agnocast/issues/1410>`_)
+* chore(docs, ros2agnocast, agnocast_kmod): reflect standard bridge removal (`#1406 <https://github.com/tier4/agnocast/issues/1406>`_)
+* refactor(agnocastlib): rename bridge "request" APIs to "registration" (`#1388 <https://github.com/tier4/agnocast/issues/1388>`_)
+
 2.3.5 (2026-06-09)
 ------------------
 * Feat/ros2 bag record agnocast/topic filter (`#1377 <https://github.com/autowarefoundation/agnocast/issues/1377>`_)

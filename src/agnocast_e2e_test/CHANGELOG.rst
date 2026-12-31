@@ -2,6 +2,37 @@
 Changelog for package agnocast_e2e_test
 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 
+3.0.0 (2026-12-24)
+------------------
+* feat(agnocastlib): add a static bridge config to make topics wait for the other side and to set their ROS 2 QoS (`#1756 <https://github.com/tier4/agnocast/issues/1756>`_)
+* feat(agnocast_kmod, agnocastlib)[needs minor version update]: follow the other side's depth in the service bridges and bridge the parameter services up front (`#1752 <https://github.com/tier4/agnocast/issues/1752>`_)
+* feat(agnocastlib): add set_callback_group_name for stable callback group IDs (`#1759 <https://github.com/tier4/agnocast/issues/1759>`_)
+* feat(agnocast_kmod, agnocastlib)[needs minor version update]: bridge each QoS group of a topic apart (`#1749 <https://github.com/tier4/agnocast/issues/1749>`_)
+* refactor: replace ament_target_dependencies with target_link_libraries (`#1730 <https://github.com/tier4/agnocast/issues/1730>`_)
+* style: adopt Ruff for Python linting and formatting (`#1729 <https://github.com/tier4/agnocast/issues/1729>`_)
+* fix(agnocast_cie_thread_configurator): spin one executor per rclcpp context (`#1718 <https://github.com/tier4/agnocast/issues/1718>`_)
+* ci: speed-up kmod-integration-test by splitting the tests and applying ccache (`#1690 <https://github.com/tier4/agnocast/issues/1690>`_)
+* fix(cie): avoid data race on node_wrappers\_ in the callback group monitor (`#1713 <https://github.com/tier4/agnocast/issues/1713>`_)
+* feat(e2e_tests): enhance 2to2 test script with parallel execution and cleanup handling (`#1695 <https://github.com/tier4/agnocast/issues/1695>`_)
+
+2.4.2 (2026-11-11)
+------------------
+* fix(cie): retry child cancellation until executor thread exits (`#1684 <https://github.com/tier4/agnocast/issues/1684>`_)
+* fix(agnocast_components): fire Agnocast timers in timer-only callback groups (`#1672 <https://github.com/tier4/agnocast/issues/1672>`_)
+
+2.4.1 (2026-09-25)
+------------------
+* fix(agnocastlib): count same-process subscribers like rclcpp does (`#1613 <https://github.com/tier4/agnocast/issues/1613>`_)
+
+2.4.0 (2026-09-01)
+------------------
+* feat(agnocastlib): add create_take_subscription() factories (`#1581 <https://github.com/tier4/agnocast/issues/1581>`_)
+* feat(agnocast_cie_thread_configurator): apply kernel thread and IRQ configs with reapply support (`#1546 <https://github.com/tier4/agnocast/issues/1546>`_)
+* test(e2e_test): add e2e service tests (`#1476 <https://github.com/tier4/agnocast/issues/1476>`_)
+* fix(agnocast_cie_thread_configurator): take 'nice' instead of 'priority' for CFS policies (`#1529 <https://github.com/tier4/agnocast/issues/1529>`_)
+* feat(agnocast_cie_thread_configurator): support wildcard callback group ids (<node name>/*) in the config YAML (`#1454 <https://github.com/tier4/agnocast/issues/1454>`_)
+* refactor(agnocastlib): remove standard bridge code (`#1402 <https://github.com/tier4/agnocast/issues/1402>`_)
+
 2.3.5 (2026-06-09)
 ------------------
 

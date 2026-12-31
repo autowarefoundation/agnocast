@@ -1,9 +1,11 @@
 // SPDX-License-Identifier: GPL-2.0-only OR BSD-2-Clause
 #include "agnocast.h"
 #include "agnocast_kunit/agnocast_kunit_add_bridge.h"
+#include "agnocast_kunit/agnocast_kunit_add_domain_bridge_prefix.h"
 #include "agnocast_kunit/agnocast_kunit_add_process.h"
 #include "agnocast_kunit/agnocast_kunit_add_publisher.h"
 #include "agnocast_kunit/agnocast_kunit_add_subscriber.h"
+#include "agnocast_kunit/agnocast_kunit_bridge_route.h"
 #include "agnocast_kunit/agnocast_kunit_bridge_shutdown.h"
 #include "agnocast_kunit/agnocast_kunit_check_and_request_bridge_shutdown.h"
 #include "agnocast_kunit/agnocast_kunit_discovery_agent.h"
@@ -11,16 +13,20 @@
 #include "agnocast_kunit/agnocast_kunit_domain_bridge.h"
 #include "agnocast_kunit/agnocast_kunit_exit_free_data.h"
 #include "agnocast_kunit/agnocast_kunit_get_exit_process.h"
+#include "agnocast_kunit/agnocast_kunit_get_node_names.h"
 #include "agnocast_kunit/agnocast_kunit_get_node_publisher_topics.h"
 #include "agnocast_kunit/agnocast_kunit_get_node_subscriber_topics.h"
 #include "agnocast_kunit/agnocast_kunit_get_publisher_num.h"
 #include "agnocast_kunit/agnocast_kunit_get_publisher_qos.h"
 #include "agnocast_kunit/agnocast_kunit_get_subscriber_num.h"
 #include "agnocast_kunit/agnocast_kunit_get_subscriber_qos.h"
+#include "agnocast_kunit/agnocast_kunit_get_topic_endpoints.h"
+#include "agnocast_kunit/agnocast_kunit_get_topic_list.h"
 #include "agnocast_kunit/agnocast_kunit_get_topic_publisher_info.h"
 #include "agnocast_kunit/agnocast_kunit_get_topic_subscriber_info.h"
 #include "agnocast_kunit/agnocast_kunit_get_version.h"
 #include "agnocast_kunit/agnocast_kunit_init_memory_allocator.h"
+#include "agnocast_kunit/agnocast_kunit_ipc_ns.h"
 #include "agnocast_kunit/agnocast_kunit_publish_msg.h"
 #include "agnocast_kunit/agnocast_kunit_receive_msg.h"
 #include "agnocast_kunit/agnocast_kunit_release_sub_ref.h"
@@ -56,17 +62,23 @@ struct kunit_case agnocast_test_cases[] = {
   TEST_CASES_ADD_BRIDGE,
   TEST_CASES_REMOVE_BRIDGE,
   TEST_CASES_DOMAIN_BRIDGE,
+  TEST_CASES_BRIDGE_ROUTE,
+  TEST_CASES_ADD_DOMAIN_BRIDGE_PREFIX,
   TEST_CASES_SET_ROS2_SUBSCRIBER_NUM,
   TEST_CASES_SET_ROS2_PUBLISHER_NUM,
   TEST_CASES_DO_EXIT,
   TEST_CASES_GET_NODE_SUBSCRIBER_TOPICS,
+  TEST_CASES_GET_NODE_NAMES,
   TEST_CASES_GET_NODE_PUBLISHER_TOPICS,
+  TEST_CASES_GET_TOPIC_LIST,
   TEST_CASES_GET_TOPIC_SUBSCRIBER_INFO,
   TEST_CASES_GET_TOPIC_PUBLISHER_INFO,
+  TEST_CASES_GET_TOPIC_ENDPOINTS,
   TEST_CASES_GET_VERSION,
   TEST_CASES_INIT_MEMORY_ALLOCATOR,
   TEST_CASES_EXIT_FREE_DATA,
   TEST_CASES_GET_EXIT_PROCESS,
+  TEST_CASES_IPC_NS,
   {},
 };
 
@@ -77,6 +89,8 @@ static int agnocast_test_init(struct kunit * test)
 
 static void agnocast_test_exit(struct kunit * test)
 {
+  agnocast_kunit_ns_alloc_reset();
+  agnocast_kunit_pid_ns_reset();
   agnocast_exit_free_data();
   exit_memory_allocator();
 }
@@ -114,8 +128,8 @@ static int agnocast_test_suite_init(struct kunit_suite * test_suite)
 
 static void agnocast_test_suite_exit(struct kunit_suite * test_suite)
 {
-  agnocast_exit_kthread();
   agnocast_exit_exit_hook();
+  agnocast_exit_kthread();
   cleanup_memory_allocator();
   agnocast_exit_device();
 }

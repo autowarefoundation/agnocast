@@ -4,7 +4,8 @@
 #include "agnocast/node/agnocast_context.hpp"
 #include "agnocast/node/agnocast_node.hpp"
 
-#include <array>
+#include <rosidl_runtime_cpp/message_initialization.hpp>
+
 #include <chrono>
 #include <cstring>
 #include <memory>
@@ -20,28 +21,26 @@ rclcpp::Logger ClientBase::get_logger() const
   return std::visit([](auto * n) { return n->get_logger(); }, node_);
 }
 
-uint32_t get_agnocast_sub_count(const std::string & topic_name)
+uint32_t get_reachable_agnocast_sub_count(const std::string & topic_name)
 {
-  auto topic_info_buffer = std::make_unique<std::array<topic_info_ret, MAX_TOPIC_INFO_RET_NUM>>();
-
-  ioctl_topic_info_args topic_info_args = {};
-  topic_info_args.topic_name = {topic_name.c_str(), topic_name.size()};
-  topic_info_args.topic_info_ret_buffer_addr =
-    reinterpret_cast<uint64_t>(topic_info_buffer->data());
-  topic_info_args.topic_info_ret_buffer_size = MAX_TOPIC_INFO_RET_NUM;
-  topic_info_args.domain_id = get_ros_domain_id();
-  if (ioctl(agnocast_fd, AGNOCAST_GET_TOPIC_SUBSCRIBER_INFO_CMD, &topic_info_args) < 0) {
-    RCLCPP_ERROR(logger, "AGNOCAST_GET_TOPIC_SUBSCRIBER_INFO_CMD failed: %s", strerror(errno));
+  union ioctl_get_subscriber_num_args args = {};
+  args.topic_name = {topic_name.c_str(), topic_name.size()};
+  if (ioctl(agnocast_fd, AGNOCAST_GET_SUBSCRIBER_NUM_CMD, &args) < 0) {
+    RCLCPP_ERROR(logger, "AGNOCAST_GET_SUBSCRIBER_NUM_CMD failed: %s", strerror(errno));
     close(agnocast_fd);
     exit(EXIT_FAILURE);
   }
 
-  return topic_info_args.ret_topic_info_ret_num;
+  // On a request topic, a bridge subscriber is the A2R bridge's service, which does answer. The
+  // kmod counts those apart from the others.
+  return args.ret_same_process_subscriber_num + args.ret_other_process_subscriber_num +
+         args.ret_other_domain_subscriber_num + args.ret_bridge_subscriber_num;
 }
 
 bool service_is_ready_core(const std::string & service_name)
 {
-  uint32_t sub_count = get_agnocast_sub_count(create_service_request_topic_name(service_name));
+  const uint32_t sub_count =
+    get_reachable_agnocast_sub_count(create_service_request_topic_name(service_name));
 
   if (sub_count == 0) {
     return false;
@@ -110,7 +109,7 @@ ipc_shared_ptr<void> GenericClient::borrow_loaned_request()
   std::memcpy(
     static_cast<void *>(generic_request_wrapper.client_gid()),
     static_cast<const void *>(get_gid().data), RMW_GID_STORAGE_SIZE);
-  generic_request_wrapper.node_name() = node_name_;
+  generic_request_wrapper.response_topic_name() = response_topic_name_;
 
   return std::move(generic_request_wrapper).take_request();
 }
@@ -119,38 +118,18 @@ GenericClient::SharedFutureAndRequestId GenericClient::async_send_request(
   ipc_shared_ptr<void> && request, std::function<void(SharedFuture)> && callback)
 {
   SharedFuture shared_future;
-  auto generic_request_wrapper =
-    GenericRequestWrapper(service_ts_bundle_.request_members, std::move(request));
-  int64_t seqno = generic_request_wrapper.seqno();
-
-  {
-    std::lock_guard<std::mutex> lock(seqno2_response_call_info_mtx_);
-    auto it = seqno2_response_call_info_.try_emplace(seqno, std::move(callback)).first;
-    shared_future = it->second.shared_future.value();
-  }
-
-  publisher_->publish(std::move(generic_request_wrapper).take_request(), [this](void * p) {
-    GenericRequestWrapper::free(p, this->service_ts_bundle_.request_members);
-  });
+  const int64_t seqno = send_request_impl(
+    std::move(request), ResponseCallInfo(std::move(callback)),
+    [&shared_future](ResponseCallInfo & info) { shared_future = info.shared_future.value(); });
   return {std::move(shared_future), seqno};
 }
 
 GenericClient::FutureAndRequestId GenericClient::async_send_request(ipc_shared_ptr<void> && request)
 {
   Future future;
-  auto generic_request_wrapper =
-    GenericRequestWrapper(service_ts_bundle_.request_members, std::move(request));
-  int64_t seqno = generic_request_wrapper.seqno();
-
-  {
-    std::lock_guard<std::mutex> lock(seqno2_response_call_info_mtx_);
-    auto it = seqno2_response_call_info_.try_emplace(seqno).first;
-    future = it->second.promise.get_future();
-  }
-
-  publisher_->publish(std::move(generic_request_wrapper).take_request(), [this](void * p) {
-    GenericRequestWrapper::free(p, this->service_ts_bundle_.request_members);
-  });
+  const int64_t seqno = send_request_impl(
+    std::move(request), ResponseCallInfo(),
+    [&future](ResponseCallInfo & info) { future = info.promise.get_future(); });
   return {std::move(future), seqno};
 }
 

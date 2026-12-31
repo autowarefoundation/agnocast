@@ -19,10 +19,13 @@
 
 #pragma once
 
+#include "agnocast/internal/future_and_request_id.hpp"
 #include "agnocast/internal/service_typesupport.hpp"
 
 #include <rclcpp/client.hpp>
 #include <rclcpp/node.hpp>
+
+#include <rclcpp/version.h>
 
 #include <future>
 #include <map>
@@ -47,14 +50,14 @@ public:
 
   using CallbackType = std::function<void(SharedFuture)>;
 
-  struct FutureAndRequestId : rclcpp::detail::FutureAndRequestId<Future>
+  struct FutureAndRequestId : agnocast::internal::FutureAndRequestId<Future>
   {
-    using rclcpp::detail::FutureAndRequestId<Future>::FutureAndRequestId;
+    using agnocast::internal::FutureAndRequestId<Future>::FutureAndRequestId;
     SharedFuture share() noexcept { return this->future.share(); }
   };
-  struct SharedFutureAndRequestId : rclcpp::detail::FutureAndRequestId<SharedFuture>
+  struct SharedFutureAndRequestId : agnocast::internal::FutureAndRequestId<SharedFuture>
   {
-    using rclcpp::detail::FutureAndRequestId<SharedFuture>::FutureAndRequestId;
+    using agnocast::internal::FutureAndRequestId<SharedFuture>::FutureAndRequestId;
   };
 
   GenericClient(
@@ -69,10 +72,23 @@ public:
   // --- rclcpp::ClientBase overrides (driven by the executor) ---
   std::shared_ptr<void> create_response() override;
   std::shared_ptr<rmw_request_id_t> create_request_header() override;
+  // rclcpp 31 takes the shared pointers by const reference.
+#if RCLCPP_VERSION_MAJOR >= 31
+  void handle_response(
+    const std::shared_ptr<rmw_request_id_t> & request_header,
+    const std::shared_ptr<void> & response) override;
+#else
   void handle_response(
     std::shared_ptr<rmw_request_id_t> request_header, std::shared_ptr<void> response) override;
+#endif
 
   SharedFutureAndRequestId async_send_request(const void *& request, CallbackType && cb);
+
+  // Drops every request still waiting for a response, as rclcpp::Client::prune_pending_requests().
+  // The callbacks are destroyed outside the lock, so what they hold may be released from here.
+  size_t prune_pending_requests();
+  // The requests still waiting for a response.
+  size_t pending_request_count();
 
 protected:
   using PendingRequest = std::tuple<CallbackType, SharedFuture, Promise>;

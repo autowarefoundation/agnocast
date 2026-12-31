@@ -28,12 +28,20 @@ AgnocastExecutor::AgnocastExecutor(const rclcpp::ExecutorOptions & options)
     my_pid_, &ready_agnocast_executables_mutex_, &ready_agnocast_executables_);
   sources[static_cast<uint32_t>(EpollEventType::Clock)] = std::make_unique<ClockEventHandler>(
     my_pid_, &ready_agnocast_executables_mutex_, &ready_agnocast_executables_);
-  sources[static_cast<uint32_t>(EpollEventType::Shutdown)] = std::make_unique<DummyEventHandler>();
+  sources[static_cast<uint32_t>(EpollEventType::Shutdown)] = std::make_unique<WakeEventHandler>();
 
   epoll_manager_ = std::make_unique<EpollManager>(std::move(sources));
 }
 
 AgnocastExecutor::~AgnocastExecutor() = default;
+
+void AgnocastExecutor::cancel()
+{
+  // Set the flag before rclcpp::Executor::cancel() clears `spinning`. A spin() that misses the
+  // flag then sees `spinning` cleared.
+  cancel_requested_.store(true);
+  rclcpp::Executor::cancel();
+}
 
 void AgnocastExecutor::prepare_epoll()
 {

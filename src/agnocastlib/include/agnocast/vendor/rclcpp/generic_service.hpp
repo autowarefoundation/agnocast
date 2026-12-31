@@ -29,6 +29,7 @@
 
 #include <rcl/node.h>
 #include <rcl/service.h>
+#include <rclcpp/version.h>
 #include <rmw/types.h>
 
 #include <memory>
@@ -37,6 +38,21 @@
 
 namespace agnocast::vendor_rclcpp
 {
+
+// Adapted from rclcpp/include/rclcpp/any_service_callback.hpp.
+template <typename T, typename = void>
+struct can_be_nullptr : std::false_type
+{
+};
+
+// Some lambdas define a comparison with nullptr, but we see a warning that they can never be null
+// when using it. We also test if `T &` can be assigned to `nullptr` to avoid the issue.
+template <typename T>
+struct can_be_nullptr<
+  T, std::void_t<decltype(std::declval<T>() == nullptr), decltype(std::declval<T &>() = nullptr)>>
+: std::true_type
+{
+};
 
 class GenericService;
 
@@ -52,7 +68,7 @@ public:
   template <typename Func>
   GenericServiceCallback(Func && callback)
   {
-    if constexpr (::rclcpp::detail::can_be_nullptr<std::decay_t<Func>>::value) {
+    if constexpr (can_be_nullptr<std::decay_t<Func>>::value) {
       if (!callback) {
         throw std::invalid_argument("GenericServiceCallback cannot be initialized with nullptr");
       }
@@ -108,12 +124,13 @@ public:
       throw;
     }
 
-    service_handle_ =
-      std::shared_ptr<rcl_service_t>(new rcl_service_t, [this](rcl_service_t * service) {
-        if (rcl_service_fini(service, node_handle_.get()) != RCL_RET_OK) {
+    service_handle_ = std::shared_ptr<rcl_service_t>(
+      new rcl_service_t,
+      [handle = node_handle_, service_name = service_name_](rcl_service_t * service) {
+        if (rcl_service_fini(service, handle.get()) != RCL_RET_OK) {
           RCLCPP_ERROR(
-            node_logger_.get_child("agnocast.rclcpp"),
-            "Error in destruction of rcl service handle '%s': %s", service_name_.c_str(),
+            ::rclcpp::get_node_logger(handle.get()).get_child("agnocast.rclcpp"),
+            "Error in destruction of rcl service handle '%s': %s", service_name.c_str(),
             rcl_get_error_string().str);
           rcl_reset_error();
         }
@@ -162,8 +179,15 @@ public:
   // --- rclcpp::ServiceBase overrides (driven by the executor) ---
   std::shared_ptr<void> create_request() override;
   std::shared_ptr<rmw_request_id_t> create_request_header() override;
+  // rclcpp 31 takes the shared pointers by const reference.
+#if RCLCPP_VERSION_MAJOR >= 31
+  void handle_request(
+    const std::shared_ptr<rmw_request_id_t> & request_header,
+    const std::shared_ptr<void> & request) override;
+#else
   void handle_request(
     std::shared_ptr<rmw_request_id_t> request_header, std::shared_ptr<void> request) override;
+#endif
 
   std::shared_ptr<void> create_response();
 

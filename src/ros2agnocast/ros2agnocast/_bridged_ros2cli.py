@@ -1,21 +1,21 @@
 import contextlib
 import os
 import time
-from typing import Callable
+from collections.abc import Callable
 
 import rclpy
 from ros2cli.node.strategy import NodeStrategy
+
 from ros2agnocast.bridge_utils import create_dummy_subscription, load_msg_class
 from ros2agnocast.discovery import (
-    DEFAULT_COLLECT_TIMEOUT_SEC,
     add_gossip_timeout_arg,
     collect_announcements_with_fallback,
     warn_if_gossip_timeout_overridden,
     warn_if_using_fallback,
 )
 
-DEFAULT_BRIDGE_TIMEOUT = 10.0   # seconds
-POLL_INTERVAL = 0.2             # seconds between publisher-count checks
+DEFAULT_BRIDGE_TIMEOUT = 10.0  # seconds
+POLL_INTERVAL = 0.2  # seconds between publisher-count checks
 
 _AGNOCAST_BRIDGE_NOTE = (
     '\n\nnote:\n'
@@ -32,12 +32,15 @@ def add_bridge_arguments(parser) -> None:
         parser.description = _AGNOCAST_BRIDGE_NOTE.lstrip()
     parser.add_argument(
         '--bridge-timeout',
-        dest='bridge_timeout', type=float, default=DEFAULT_BRIDGE_TIMEOUT,
+        dest='bridge_timeout',
+        type=float,
+        default=DEFAULT_BRIDGE_TIMEOUT,
         metavar='SEC',
         help='Seconds to wait for the Agnocast bridge (ROS 2 publisher) to appear '
-             '(default: %.1f). '
-             'If no publisher appears within this time, the topic is assumed to not '
-             'exist in Agnocast.' % DEFAULT_BRIDGE_TIMEOUT)
+        f'(default: {DEFAULT_BRIDGE_TIMEOUT:.1f}). '
+        'If no publisher appears within this time, the topic is assumed to not '
+        'exist in Agnocast.',
+    )
     add_gossip_timeout_arg(parser)
 
 
@@ -67,28 +70,36 @@ def resolve_type_name(topic_name: str, gossip_timeout: float):
     with NodeStrategy(None) as proxy_node:
         # First, check if the topic already exists in the ROS 2 graph.
         type_name = next(
-            (types[0]
-             for name, types in proxy_node.get_topic_names_and_types()
-             if name == topic_name and types),
-            '')
+            (
+                types[0]
+                for name, types in proxy_node.get_topic_names_and_types()
+                if name == topic_name and types
+            ),
+            '',
+        )
 
         if not type_name:
             # If not found, fall back to /_agnocast_discovery to look up the Agnocast topic.
-            snapshots, used_fallback = collect_announcements_with_fallback(proxy_node, timeout_sec=gossip_timeout)
+            snapshots, used_fallback = collect_announcements_with_fallback(
+                proxy_node, timeout_sec=gossip_timeout
+            )
             warn_if_using_fallback(proxy_node, used_fallback, gossip_timeout, snapshots)
             type_name = next(
-                (topic.type_name
-                 for snap in snapshots
-                 for topic in snap.topics
-                 if topic.topic_name == topic_name and topic.type_name),
-                '')
+                (
+                    topic.type_name
+                    for snap in snapshots
+                    for topic in snap.topics
+                    if topic.topic_name == topic_name and topic.type_name
+                ),
+                '',
+            )
 
     if not type_name:
         print(
-            "ERROR: Could not resolve message type for '%s'. "
+            f"ERROR: Could not resolve message type for '{topic_name}'. "
             'The topic was not found in the ROS 2 graph or via /_agnocast_discovery. '
             'Make sure the topic exists and, for Agnocast topics, the discovery agent is running.'
-            % topic_name)
+        )
         return None
 
     return type_name
@@ -107,9 +118,7 @@ def _create_dummy_subscription(topic_name: str, msg_type):
     rclpy.init(context=ctx)
     node = None
     try:
-        node = rclpy.create_node(
-            '_ros2agnocast_cli_%d' % os.getpid(),
-            context=ctx)
+        node = rclpy.create_node(f'_ros2agnocast_cli_{os.getpid()}', context=ctx)
         create_dummy_subscription(node, topic_name, msg_type)
         yield node, ctx
     finally:
@@ -122,16 +131,15 @@ def _create_dummy_subscription(topic_name: str, msg_type):
 
 
 def spawn_bridge_and_run(
-        args, topic_name: str, action_fn: Callable, *, message_type: str | None = None) -> int:
+    args, topic_name: str, action_fn: Callable, *, message_type: str | None = None
+) -> int:
     """Resolve the message type for topic_name, trigger the A2R bridge, and run action_fn(args).
 
     message_type: if provided, skip discovery and use this type string directly.
     Returns the exit code from action_fn, or 1 on failure.
     """
     warn_if_gossip_timeout_overridden(args)
-    print(
-        "[*] Triggering A2R bridge for '%s'. "
-        'This may take a few seconds...' % topic_name)
+    print(f"[*] Triggering A2R bridge for '{topic_name}'. This may take a few seconds...")
 
     # Phase 1: resolve type name.
     # If the caller already supplied a type string (e.g. ros2 topic echo_agnocast <topic> <type>),
@@ -153,14 +161,14 @@ def spawn_bridge_and_run(
     #       across every namespace.  For simplicity, we currently only wait for a single
     #       publisher to appear.
     with _create_dummy_subscription(topic_name, msg_type) as (node, ctx):
-        ready = wait_for_ros2_publisher(
-            node, topic_name, args.bridge_timeout, context=ctx)
+        ready = wait_for_ros2_publisher(node, topic_name, args.bridge_timeout, context=ctx)
 
         if not ready:
             print(
-                "ERROR: No ROS 2 publisher appeared on '%s' within %.1f s. "
+                f"ERROR: No ROS 2 publisher appeared on '{topic_name}' within "
+                f'{args.bridge_timeout:.1f} s. '
                 'The topic may not exist in Agnocast or the bridge failed to start.'
-                % (topic_name, args.bridge_timeout))
+            )
             return 1
 
         print('[*] Starting ros2cli command...')

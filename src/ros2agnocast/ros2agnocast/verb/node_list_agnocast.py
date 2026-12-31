@@ -1,7 +1,6 @@
 import sys
 
-from ros2cli.node.strategy import add_arguments
-from ros2cli.node.strategy import NodeStrategy
+from ros2cli.node.strategy import NodeStrategy, add_arguments
 from ros2node.api import get_node_names
 from ros2topic.verb import VerbExtension
 
@@ -14,32 +13,41 @@ from ros2agnocast.discovery import (
     warn_if_using_fallback,
 )
 
+
 def split_fqn(fqn):
     namespace, _, name = fqn.rpartition('/')
     return (namespace or '/'), name
 
+
 class ListAgnocastVerb(VerbExtension):
-    "Output a list of available nodes including Agnocast::Node"
+    """Output a list of available nodes including Agnocast::Node."""
 
     def add_arguments(self, parser, cli_name):
         add_arguments(parser)
         parser.add_argument(
-            '-a', '--all', action='store_true',
-            help='Display all nodes even hidden ones')
+            '-a', '--all', action='store_true', help='Display all nodes even hidden ones'
+        )
         parser.add_argument(
-            '-c', '--count-nodes', action='store_true',
-            help='Only display the number of nodes discovered')
+            '-c',
+            '--count-nodes',
+            action='store_true',
+            help='Only display the number of nodes discovered',
+        )
         parser.add_argument(
-            '-d', '--debug', action='store_true',
+            '-d',
+            '--debug',
+            action='store_true',
             help='Include internal nodes (domain bridge, CIE thread configurator, '
-                 'discovery agent) in the output')
+            'discovery agent) in the output',
+        )
         add_gossip_timeout_arg(parser)
 
     def main(self, *, args):
         warn_if_gossip_timeout_overridden(args)
         with NodeStrategy(None) as node:
             snapshots, used_fallback = collect_announcements_with_fallback(
-                node, timeout_sec=args.gossip_timeout)
+                node, timeout_sec=args.gossip_timeout
+            )
             warn_if_using_fallback(node, used_fallback, args.gossip_timeout, snapshots)
 
             # Get node names which contains Agnocast topics from gossip.
@@ -56,14 +64,12 @@ class ListAgnocastVerb(VerbExtension):
                 try:
                     # A normal rclcpp node is likely to have parameter services, so start by testing
                     # services.
-                    if (
-                        len(node.get_service_names_and_types_by_node(name, ns)) != 0
-                        or len(node.get_publisher_names_and_types_by_node(name, ns)) != 0
-                        or len(node.get_subscriber_names_and_types_by_node(name, ns)) != 0
-                        or len(node.get_client_names_and_types_by_node(name, ns)) != 0
-                    ):
-                        return False
-                    return True
+                    return (
+                        len(node.get_service_names_and_types_by_node(name, ns)) == 0
+                        and len(node.get_publisher_names_and_types_by_node(name, ns)) == 0
+                        and len(node.get_subscriber_names_and_types_by_node(name, ns)) == 0
+                        and len(node.get_client_names_and_types_by_node(name, ns)) == 0
+                    )
                 except Exception:
                     return False
 
@@ -80,24 +86,30 @@ class ListAgnocastVerb(VerbExtension):
                     'Agnocast nodes only. A participant with an empty node name may '
                     'be present in the DDS graph; try '
                     '`ros2 daemon stop && ros2 daemon start`.',
-                    file=sys.stderr)
+                    file=sys.stderr,
+                )
                 ros2_node_name_list = []
-            # Exclude shadow nodes so that the corresponding Agnocast nodes are listed with "(Agnocast enabled)"
-            ros2_node_name = {n.full_name for n in ros2_node_name_list if not likely_shadow_node(n.full_name)}
+            # Exclude shadow nodes so that the corresponding Agnocast nodes are listed with
+            # "(Agnocast enabled)"
+            ros2_node_name = {
+                n.full_name for n in ros2_node_name_list if not likely_shadow_node(n.full_name)
+            }
 
             ########################################################################
             # Print node list
             ########################################################################
             merged_node_name = agnocast_node_name | ros2_node_name
             if not args.all and not args.debug:
-                merged_node_name = {node for node in merged_node_name if not is_internal_node_name(node)}
+                merged_node_name = {
+                    node for node in merged_node_name if not is_internal_node_name(node)
+                }
             if args.count_nodes:
                 total_nodes = len(merged_node_name)
                 print(total_nodes)
             else:
                 for node_name in sorted(merged_node_name):
                     if node_name in agnocast_node_name and node_name not in ros2_node_name:
-                        suffix = " (Agnocast enabled)"
+                        suffix = ' (Agnocast enabled)'
                     else:
-                        suffix = ""
-                    print(f"{node_name}{suffix}")
+                        suffix = ''
+                    print(f'{node_name}{suffix}')

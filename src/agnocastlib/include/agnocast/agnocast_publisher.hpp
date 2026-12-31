@@ -21,14 +21,20 @@ class Node;
 const void * get_node_base_address(Node * node);
 
 // These are cut out of the class for information hiding.
+// `service_registration` (see PublisherOptions) is registered with the kernel module in place of
+// the empty `type_name`.
 topic_local_id_t initialize_publisher(
   const std::string & topic_name, const std::string & node_name, const rclcpp::QoS & qos,
-  const bool is_bridge, const std::string & type_name);
+  const bool is_bridge, const std::string & type_name,
+  const std::string & service_registration = "");
 union ioctl_publish_msg_args publish_core(
   [[maybe_unused]] const void * publisher_handle, /* for CARET */ const std::string & topic_name,
   const topic_local_id_t publisher_id, const uint64_t msg_virtual_address);
 uint32_t get_subscription_count_core(const std::string & topic_name);
-uint32_t get_intra_subscription_count_core(const std::string & topic_name);
+// Counts only the ROS 2 subscribers the bridge reaches from this publisher.
+uint32_t get_subscription_count_core(
+  const std::string & topic_name, const topic_local_id_t publisher_id);
+uint32_t get_same_process_subscription_count_core(const std::string & topic_name);
 void increment_borrowed_publisher_num();
 void decrement_borrowed_publisher_num();
 
@@ -41,10 +47,13 @@ extern "C" uint32_t agnocast_get_borrowed_publisher_num();
 AGNOCAST_PUBLIC
 struct PublisherOptions
 {
-  /// @deprecated Use the `AGNOCAST_BRIDGE_MODE` environment variable instead.
-  bool do_always_ros2_publish = false;
   /// QoS parameter override options (same semantics as rclcpp).
   rclcpp::QosOverridingOptions qos_overriding_options{};
+  /// Internal: set by agnocast::Client and GenericClient on their request topic. Leave empty.
+  /// The client's registration with the bridge (see encode_service_registration()), kept in the
+  /// kernel module as the topic's type so that a bridge manager started after the client can still
+  /// learn of it.
+  std::string service_registration{};
 };
 
 /**
@@ -52,29 +61,35 @@ struct PublisherOptions
  *
  * Encodes two properties of a publisher:
  *   - whether it is used by the bridge implementation itself
- *   - whether it should issue an A2R bridge request on construction
+ *   - whether it wakes the bridge manager on construction
  *
- *   | Role            | kmod `is_bridge` | bridge request issued |
- *   |-----------------|------------------|-----------------------|
- *   | Default         | false            | yes (A2R)             |
- *   | AgnocastOnly    | false            | no                    |
- *   | BridgeInternal  | true             | no                    |
+ * The bridge manager decides what to bridge from the endpoints it reads from the kmod, leaving out
+ * those marked `is_bridge` and the topics of Agnocast services. The wake only makes it read them at
+ * once rather than on its next pass: apart from BridgeInternal, the role does not decide whether a
+ * publisher is bridged.
+ *
+ *   | Role            | kmod `is_bridge` | wakes the bridge manager |
+ *   |-----------------|------------------|--------------------------|
+ *   | Default         | false            | yes                      |
+ *   | AgnocastOnly    | false            | no                       |
+ *   | BridgeInternal  | true             | no                       |
  */
 enum class PublisherRole : uint8_t {
-  /// User-created publisher; issues an A2R bridge request.
+  /// User-created publisher; wakes the bridge manager.
   Default,
-  /// Used internally; no bridge request is issued.
+  /// Used internally by the service/client implementation, on the topics of Agnocast services,
+  /// which the bridge manager leaves to the service bridges; does not wake the bridge manager.
   /// Not intended for direct use by application code.
   AgnocastOnly,
-  /// Used by the bridge implementation itself; marked as bridge in kmod and
-  /// issues no bridge request.
+  /// Used by the bridge implementation itself; marked as bridge in kmod, so that the bridge manager
+  /// leaves it out, and does not wake the bridge manager.
   /// Not intended for direct use by application code.
   BridgeInternal,
 };
 
 // Base class for Agnocast publishers. This class handles the common operations
 // shared with all Agnocast publishers, such as kernel registration, GID generation, and
-// bridge registration.
+// waking the bridge manager.
 class PublisherBase
 {
   void generate_gid();
@@ -110,20 +125,57 @@ public:
   const rmw_gid_t & get_gid() const { return gid_; }
 
   /**
-   * @brief Return the total subscriber count for this topic (Agnocast + ROS 2 via bridge).
+   * @brief Return the per-topic id the kernel module assigned to this publisher.
+   * @return Publisher id.
+   */
+  AGNOCAST_PUBLIC
+  topic_local_id_t get_id() const { return id_; }
+
+  /**
+   * @brief Return the total subscriber count for this topic (Agnocast + ROS 2 via bridge),
+   * including Agnocast subscribers in the publisher's own process. As in ROS 2, a ROS 2 subscriber
+   * is counted only if its QoS matches the bridge's ROS 2 publisher that carries this publisher's
+   * messages.
+   *
+   * A same-process subscriber that set `ignore_local_publications` is counted even though it never
+   * receives.
    * @return Total subscriber count.
    */
   AGNOCAST_PUBLIC
-  uint32_t get_subscription_count() const { return get_subscription_count_core(topic_name_); }
+  uint32_t get_subscription_count() const { return get_subscription_count_core(topic_name_, id_); }
 
   /**
-   * @brief Return the number of Agnocast intra-process subscribers only (excludes ROS 2).
-   * @return Agnocast subscriber count.
+   * @brief Return the number of Agnocast subscribers in the publisher's own process.
+   *
+   * Unlike `rclcpp::Publisher::get_intra_process_subscription_count()`, this does not depend on
+   * `use_intra_process_comms` or on QoS compatibility: Agnocast has no equivalent of rclcpp's
+   * intra-process manager to exclude a subscriber from. The count can therefore be larger than
+   * what rclcpp reports for the same configuration.
+   *
+   * @return Intra-process subscriber count.
+   */
+  AGNOCAST_PUBLIC
+  uint32_t get_intra_process_subscription_count() const
+  {
+    return get_same_process_subscription_count_core(topic_name_);
+  }
+
+  /**
+   * @brief Return the number of Agnocast subscribers in the publisher's own process.
+   * @deprecated Renamed to get_intra_process_subscription_count(). Note that
+   * get_subscription_count() now includes these subscribers, so adding the two together
+   * double-counts them.
+   * @return Agnocast same-process subscriber count.
    */
   AGNOCAST_PUBLIC
   uint32_t get_intra_subscription_count() const
   {
-    return get_intra_subscription_count_core(topic_name_);
+    RCLCPP_WARN_ONCE(
+      logger,
+      "PublisherBase::get_intra_subscription_count() is deprecated. Use "
+      "get_intra_process_subscription_count() instead. Note that get_subscription_count() now "
+      "includes these subscribers, so adding the two together double-counts them.");
+    return get_intra_process_subscription_count();
   }
 
   /**
@@ -156,7 +208,7 @@ class Publisher : public PublisherBase
     const PublisherOptions & options, const PublisherRole role)
   {
     // Gated to message types only — service types pulled in by
-    // BasicService<ServiceT> have no rosidl message name. The empty string
+    // Service<ServiceT> have no rosidl message name. The empty string
     // signals "skip registry" to initialize_publisher.
     std::string type_name;
     if constexpr (rosidl_generator_traits::is_message<MessageT>::value) {
@@ -205,8 +257,16 @@ public:
   ipc_shared_ptr<MessageT> borrow_loaned_message()
   {
     increment_borrowed_publisher_num();
-    MessageT * ptr = new MessageT();
-    return ipc_shared_ptr<MessageT>(ptr, topic_name_.c_str(), id_);
+    // Both message construction and allocation of the loan's control block can throw.
+    MessageT * ptr = nullptr;
+    try {
+      ptr = new MessageT();
+      return ipc_shared_ptr<MessageT>(ptr, topic_name_, id_);
+    } catch (...) {
+      decrement_borrowed_publisher_num();
+      delete ptr;
+      throw;
+    }
   }
 
   /**
@@ -219,7 +279,7 @@ public:
   AGNOCAST_PUBLIC
   void publish(ipc_shared_ptr<MessageT> && message)
   {
-    if (!message || topic_name_ != message.get_topic_name()) {
+    if (!message || !message.matches_topic(topic_name_)) {
       RCLCPP_ERROR(logger, "Invalid message to publish.");
       close(agnocast_fd);
       exit(EXIT_FAILURE);
@@ -282,7 +342,7 @@ public:
   template <typename Deleter>
   void cancel_message(ipc_shared_ptr<void> && message, Deleter && deleter)
   {
-    if (!message || topic_name_ != message.get_topic_name()) {
+    if (!message || !message.matches_topic(topic_name_)) {
       RCLCPP_ERROR(logger, "Invalid message to cancel.");
       close(agnocast_fd);
       exit(EXIT_FAILURE);
@@ -302,7 +362,7 @@ public:
   template <typename Deleter>
   void publish(ipc_shared_ptr<void> && message, Deleter && deleter)
   {
-    if (!message || topic_name_ != message.get_topic_name()) {
+    if (!message || !message.matches_topic(topic_name_)) {
       RCLCPP_ERROR(logger, "Invalid message to publish.");
       close(agnocast_fd);
       exit(EXIT_FAILURE);

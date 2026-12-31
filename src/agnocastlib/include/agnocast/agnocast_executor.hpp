@@ -5,6 +5,7 @@
 #include "agnocast/agnocast_public_api.hpp"
 #include "rclcpp/rclcpp.hpp"
 
+#include <atomic>
 #include <memory>
 
 namespace agnocast
@@ -46,6 +47,11 @@ protected:
 
   EpollUpdateTracker epoll_update_tracker_;
 
+  // cancel() sets this flag, so a cancel() that comes before spin() is not lost when spin() sets
+  // `spinning`. spin() clears the flag before `spinning` when it returns, so a cancel() after that
+  // point stops the next spin().
+  std::atomic_bool cancel_requested_{false};
+
 public:
   /// Construct the executor.
   /// @param options Executor options.
@@ -58,6 +64,12 @@ public:
   /// the executor is cancelled.
   AGNOCAST_PUBLIC
   virtual void spin() override = 0;
+
+  /// Request the executor to stop spinning. Causes the current or next spin() call to return.
+  /// On Humble, rclcpp::Executor::cancel() is not virtual, so a call through an rclcpp::Executor
+  /// pointer only stops a spin() that is already running.
+  AGNOCAST_PUBLIC
+  void cancel();
 };
 
 }  // namespace agnocast

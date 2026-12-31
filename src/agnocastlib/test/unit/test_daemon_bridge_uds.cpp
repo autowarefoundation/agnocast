@@ -4,7 +4,6 @@
 
 #include <gtest/gtest.h>
 
-#include <chrono>
 #include <cstddef>
 #include <cstdlib>
 #include <string>
@@ -54,11 +53,22 @@ TEST(DaemonBridgeUdsTest, DaemonPayloadWireLayout)
   EXPECT_EQ(offsetof(BridgeMsgDaemonPubSubPayload, qos_is_reliable), 521u);
 }
 
+// Same contract for the service variant, whose layout the daemon mirrors as
+// `_SERVICE_MSG_PACK_FORMAT`.
+TEST(DaemonBridgeUdsTest, DaemonServicePayloadWireLayout)
+{
+  using agnocast::BridgeMsgDaemonServicePayload;
+  EXPECT_EQ(sizeof(BridgeMsgDaemonServicePayload), 256u);
+  EXPECT_EQ(offsetof(BridgeMsgDaemonServicePayload, service_name), 0u);
+  EXPECT_EQ(agnocast::bridge_msg_wire_size<BridgeMsgDaemonServicePayload>(), 260u);
+}
+
 TEST(DaemonBridgeUdsTest, BridgeMsgTypeNumeric)
 {
-  EXPECT_EQ(static_cast<uint32_t>(agnocast::BridgeMsgType::PubSub), 0u);
+  EXPECT_EQ(static_cast<uint32_t>(agnocast::BridgeMsgType::Wake), 0u);
   EXPECT_EQ(static_cast<uint32_t>(agnocast::BridgeMsgType::Service), 1u);
   EXPECT_EQ(static_cast<uint32_t>(agnocast::BridgeMsgType::DaemonPubSub), 2u);
+  EXPECT_EQ(static_cast<uint32_t>(agnocast::BridgeMsgType::DaemonService), 3u);
 }
 
 TEST(DaemonBridgeUdsTest, BridgeMsgWireLayout)
@@ -68,9 +78,7 @@ TEST(DaemonBridgeUdsTest, BridgeMsgWireLayout)
   EXPECT_EQ(
     agnocast::bridge_msg_wire_size<agnocast::BridgeMsgDaemonPubSubPayload>(),
     4u + sizeof(agnocast::BridgeMsgDaemonPubSubPayload));
-  EXPECT_EQ(
-    agnocast::bridge_msg_wire_size<agnocast::BridgeMsgPubSubPayload>(),
-    4u + sizeof(agnocast::BridgeMsgPubSubPayload));
+  EXPECT_EQ(agnocast::BRIDGE_WAKE_MSG_SIZE, 4u);
   EXPECT_EQ(
     agnocast::bridge_msg_wire_size<agnocast::BridgeMsgServicePayload>(),
     4u + sizeof(agnocast::BridgeMsgServicePayload));
@@ -81,7 +89,7 @@ TEST(DaemonBridgeUdsTest, BridgeUdsAddrEmptyDomainIdHasNoSuffix)
 {
   const ScopedRosDomainId guard;
   setenv("ROS_DOMAIN_ID", "", 1);
-  const auto addr = agnocast::create_uds_addr_for_bridge();
+  const auto addr = agnocast::create_uds_addr_for_bridge_request();
   ASSERT_FALSE(addr.empty());
   EXPECT_EQ(addr[0], '\0');
   const auto expected =
@@ -93,7 +101,7 @@ TEST(DaemonBridgeUdsTest, BridgeUdsAddrAppendsDomainId)
 {
   const ScopedRosDomainId guard;
   setenv("ROS_DOMAIN_ID", "7", 1);
-  const auto addr = agnocast::create_uds_addr_for_bridge();
+  const auto addr = agnocast::create_uds_addr_for_bridge_request();
   ASSERT_FALSE(addr.empty());
   EXPECT_EQ(addr[0], '\0');
   const auto expected =
@@ -105,7 +113,7 @@ TEST(DaemonBridgeUdsTest, BridgeUdsAddrUnsetDomainIdHasNoSuffix)
 {
   const ScopedRosDomainId guard;
   unsetenv("ROS_DOMAIN_ID");
-  const auto addr = agnocast::create_uds_addr_for_bridge();
+  const auto addr = agnocast::create_uds_addr_for_bridge_request();
   ASSERT_FALSE(addr.empty());
   EXPECT_EQ(addr[0], '\0');
   const auto expected =
@@ -121,11 +129,11 @@ TEST(DaemonBridgeUdsTest, BridgeUdsAddrIsCanonicalPerDomain)
   const ScopedRosDomainId guard;
   const auto addr_for = [](const char * value) {
     setenv("ROS_DOMAIN_ID", value, 1);
-    return agnocast::create_uds_addr_for_bridge();
+    return agnocast::create_uds_addr_for_bridge_request();
   };
 
   unsetenv("ROS_DOMAIN_ID");
-  const auto domain_0 = agnocast::create_uds_addr_for_bridge();
+  const auto domain_0 = agnocast::create_uds_addr_for_bridge_request();
 
   // Spellings that get_ros_domain_id() normalizes to 0.
   EXPECT_EQ(addr_for("0"), domain_0);
@@ -134,65 +142,4 @@ TEST(DaemonBridgeUdsTest, BridgeUdsAddrIsCanonicalPerDomain)
   EXPECT_EQ(addr_for("4294967296"), domain_0);
 
   EXPECT_EQ(addr_for("007"), addr_for("7"));
-}
-
-// Daemon bridges have no local endpoint to query, so the QoS
-// must be rebuilt faithfully from the request's explicit fields.
-TEST(DaemonBridgeUdsTest, DaemonRequestQosReliableTransientLocal)
-{
-  agnocast::BridgeMsgDaemonPubSubPayload req{};
-  req.qos_depth = 10;
-  req.qos_is_reliable = true;
-  req.qos_is_transient_local = true;
-
-  const rclcpp::QoS qos = agnocast::daemon_request_qos(req);
-  EXPECT_EQ(qos.depth(), 10u);
-  EXPECT_EQ(qos.reliability(), rclcpp::ReliabilityPolicy::Reliable);
-  EXPECT_EQ(qos.durability(), rclcpp::DurabilityPolicy::TransientLocal);
-}
-
-TEST(DaemonBridgeUdsTest, DaemonRequestQosBestEffortVolatile)
-{
-  agnocast::BridgeMsgDaemonPubSubPayload req{};
-  req.qos_depth = 1;
-  req.qos_is_reliable = false;
-  req.qos_is_transient_local = false;
-
-  const rclcpp::QoS qos = agnocast::daemon_request_qos(req);
-  EXPECT_EQ(qos.depth(), 1u);
-  EXPECT_EQ(qos.reliability(), rclcpp::ReliabilityPolicy::BestEffort);
-  EXPECT_EQ(qos.durability(), rclcpp::DurabilityPolicy::Volatile);
-}
-
-// The daemon-forced lease (used by the bridge manager to keep a
-// cross-NS bridge alive without a same-graph DDS counterpart) is active for the
-// half-open window [registered, registered + DAEMON_FORCE_TTL).
-TEST(DaemonBridgeUdsTest, DaemonForceLeaseWindowIsHalfOpen)
-{
-  const std::chrono::steady_clock::time_point t0{};
-  const auto deadline = agnocast::daemon_force_deadline(t0);
-
-  // The lease lasts exactly DAEMON_FORCE_TTL.
-  EXPECT_EQ(deadline - t0, agnocast::DAEMON_FORCE_TTL);
-
-  EXPECT_TRUE(agnocast::is_daemon_force_active(deadline, t0));  // just registered
-  EXPECT_TRUE(agnocast::is_daemon_force_active(
-    deadline, t0 + agnocast::DAEMON_FORCE_TTL - std::chrono::milliseconds(1)));  // within
-  // Boundary: the window is half-open, so the exact deadline is already expired.
-  EXPECT_FALSE(agnocast::is_daemon_force_active(deadline, t0 + agnocast::DAEMON_FORCE_TTL));
-  EXPECT_FALSE(agnocast::is_daemon_force_active(
-    deadline, t0 + agnocast::DAEMON_FORCE_TTL + std::chrono::seconds(1)));  // after
-}
-
-// Re-asserting the request (the daemon does so every tick) pushes the deadline
-// out, so a continuously-requested bridge never lapses.
-TEST(DaemonBridgeUdsTest, DaemonForceLeaseRenewalExtendsDeadline)
-{
-  const std::chrono::steady_clock::time_point t0{};
-  const auto first = agnocast::daemon_force_deadline(t0);
-  const auto renewed = agnocast::daemon_force_deadline(t0 + std::chrono::seconds(1));
-
-  EXPECT_GT(renewed, first);
-  // Still active at the original deadline because it was renewed before lapsing.
-  EXPECT_TRUE(agnocast::is_daemon_force_active(renewed, first));
 }

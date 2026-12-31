@@ -27,19 +27,16 @@ class Node;
 /**
  * @brief Base class for Stage 2 executors that handle only Agnocast callbacks (no RMW). Used with
  * agnocast::Node.
- *
- * One-shot: once cancel() is called, spin() will not run again on the same instance -- create a
- * new executor instead. All current uses (clock executor, CIE child executors) are recreated.
- * TODO: to support re-spin, replace the spinning_ / cancel_requested_ flags with one atomic state
- * enum (Idle / Spinning / Cancelled) so spin() can re-arm to Idle on exit.
  */
 AGNOCAST_PUBLIC
 class AgnocastOnlyExecutor
 {
 protected:
   std::atomic_bool spinning_{false};
-  // Sticky cancel flag: set by cancel(), never cleared, so a cancel() before spin() is not lost
-  // when spin() does spinning_.exchange(true). Never cleared -> the executor is one-shot.
+  // cancel() sets this flag, so a cancel() that comes before spin() is not lost when spin() sets
+  // spinning_. The single- and multi-threaded spin() clear the flag before spinning_ when they
+  // return, so a cancel() after that point stops the next spin().
+  // AgnocastOnlyCallbackIsolatedExecutor never clears it.
   std::atomic_bool cancel_requested_{false};
   std::unique_ptr<EpollManager> epoll_manager_;
   int shutdown_event_fd_;
@@ -68,6 +65,12 @@ protected:
 
   void add_callback_groups_from_nodes_associated_to_executor();
 
+  // Consume the wakeups that cancel() wrote to shutdown_event_fd_. The Shutdown handler does not
+  // read the eventfd, so one write wakes every thread blocked in epoll_wait(). A spin() that waits
+  // on the eventfd must call this before its workers start, or a cancel() from an earlier spin()
+  // makes every epoll_wait() return at once.
+  void consume_shutdown_event();
+
 public:
   /// Construct the executor.
   AGNOCAST_PUBLIC
@@ -76,13 +79,10 @@ public:
   virtual ~AgnocastOnlyExecutor();
 
   /// Block the calling thread and process Agnocast callbacks in a loop until cancel() is called.
-  /// One-shot: if cancel() was already called, spin() returns at once (see class comment).
   AGNOCAST_PUBLIC
   virtual void spin() = 0;
 
-  /// Request the executor to stop spinning. Causes the current spin() call to return.
-  /// One-shot: once called, the executor is permanently stopped -- every subsequent spin()
-  /// returns immediately. Create a new instance to spin again.
+  /// Request the executor to stop spinning. Causes the current or next spin() call to return.
   AGNOCAST_PUBLIC
   virtual void cancel();
 

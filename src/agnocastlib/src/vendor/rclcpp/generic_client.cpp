@@ -83,8 +83,13 @@ std::shared_ptr<rmw_request_id_t> GenericClient::create_request_header()
   return std::make_shared<rmw_request_id_t>();
 }
 
+#if RCLCPP_VERSION_MAJOR >= 31
+void GenericClient::handle_response(
+  const std::shared_ptr<rmw_request_id_t> & request_header, const std::shared_ptr<void> & response)
+#else
 void GenericClient::handle_response(
   std::shared_ptr<rmw_request_id_t> request_header, std::shared_ptr<void> response)
+#endif
 {
   auto optional_pending_request =
     this->get_and_erase_pending_request(request_header->sequence_number);
@@ -133,6 +138,22 @@ std::optional<GenericClient::PendingRequest> GenericClient::get_and_erase_pendin
   auto value = std::move(it->second.second);
   pending_requests_.erase(sequence_number);
   return value;
+}
+
+size_t GenericClient::prune_pending_requests()
+{
+  decltype(pending_requests_) pruned;
+  {
+    std::lock_guard<std::mutex> lock(pending_requests_mutex_);
+    pruned.swap(pending_requests_);
+  }
+  return pruned.size();
+}
+
+size_t GenericClient::pending_request_count()
+{
+  std::lock_guard<std::mutex> lock(pending_requests_mutex_);
+  return pending_requests_.size();
 }
 
 }  // namespace agnocast::vendor_rclcpp

@@ -1,3 +1,80 @@
+agnocast-kmod-v3.0.0 (3.0.0-1) resolute; urgency=medium
+
+  * fix(agnocast_kmod): lower MAX_TOPIC_LOCAL_ID to 15936 so that a message entry fits in kmalloc-2k (#1791 <https://github.com/tier4/agnocast/issues/1791>)
+  * docs(agnocastlib, agnocast_kmod): note the known limits of the bridge in comments (#1785 <https://github.com/tier4/agnocast/issues/1785>)
+  * fix(agnocast_kmod): remove a PID namespace's exited entries once its init exits (#1774 <https://github.com/tier4/agnocast/issues/1774>)
+  * fix(agnocast_kmod, agnocastlib)[needs minor version update]: keep each publisher's history in a transient-local bridge receiver and count its ROS 2 subscribers once its writer has matched them (#1767 <https://github.com/tier4/agnocast/issues/1767>)
+  * fix(agnocast_kmod): give the unlink daemon only its own PID namespace's exited pids (#1768 <https://github.com/tier4/agnocast/issues/1768>)
+  * feat(agnocast_kmod, agnocastlib)[needs minor version update]: follow the other side's depth in the service bridges and bridge the parameter services up front (#1752 <https://github.com/tier4/agnocast/issues/1752>)
+  * fix(agnocast_kmod): leave removed and exited publishers out of the publisher count and info (#1761 <https://github.com/tier4/agnocast/issues/1761>)
+  * feat(agnocast_kmod, agnocastlib)[needs minor version update]: follow the ROS 2 side's depth and keep each publisher's history in the bridge (#1750 <https://github.com/tier4/agnocast/issues/1750>)
+  * feat(agnocast_kmod, agnocastlib)[needs minor version update]: bridge each QoS group of a topic apart (#1749 <https://github.com/tier4/agnocast/issues/1749>)
+  * perf(agnocast_kmod): collect receive window in a single reverse walk (#1726 <https://github.com/tier4/agnocast/issues/1726>)
+  * feat(agnocast_kmod, agnocastlib)[needs minor version update]: add an ioctl that lists a topic's endpoints (#1742 <https://github.com/tier4/agnocast/issues/1742>)
+  * fix(agnocast_kmod): give each IPC namespace its own lock (#1706 <https://github.com/tier4/agnocast/issues/1706>)
+  * refactor(agnocast_kmod): keep topic, bridge and domain-rule tables per IPC namespace (#1705 <https://github.com/tier4/agnocast/issues/1705>)
+  * fix(agnocast_kmod): raise MAX_TOPIC_LOCAL_ID, MAX_TOPIC_NUM and MAX_NODE_NUM (#1710 <https://github.com/tier4/agnocast/issues/1710>)
+  * Implement agnocast_ioctl_abi.h for shared ioctl definitions (#1654 <https://github.com/tier4/agnocast/issues/1654>)
+  * fix(agnocast_kmod): size the topic list scratch to the actual topic count (#1711 <https://github.com/tier4/agnocast/issues/1711>)
+
+ -- Koichi Imai <kotty.0704@gmail.com>  Thu, 24 Dec 2026 11:55:34 +0900
+
+agnocast-kmod-v2.4.2 (2.4.2-1) noble; urgency=medium
+
+  * fix(agnocast_kmod): raise MAX_TOPIC_NUM to 4096 (#1693 <https://github.com/tier4/agnocast/issues/1693>)
+  * fix(agnocast_kmod): link mmap update pools in the add ioctls (#1677 <https://github.com/tier4/agnocast/issues/1677>)
+  * fix(agnocast_kmod): allocate and copy topic info outside the global read lock (#1675 <https://github.com/tier4/agnocast/issues/1675>)
+  * test(agnocast_kmod): stop leaking the suite allocator in the non-default init test (#1678 <https://github.com/tier4/agnocast/issues/1678>)
+  * fix(agnocast_kmod): take topic->rwsem only around the entries tree (#1674 <https://github.com/tier4/agnocast/issues/1674>)
+  * fix(agnocast_kmod): skip the global write lock on idle daemon polls (#1673 <https://github.com/tier4/agnocast/issues/1673>)
+  * refactor(agnocast_kmod): replace manual process setup with helper functions (#1609 <https://github.com/tier4/agnocast/issues/1609>)
+  * refactor(agnocast_kmod): drop the redundant wakeup before kthread_stop() (#1660 <https://github.com/tier4/agnocast/issues/1660>)
+  * perf(agnocast_kmod): take pid_queue_lock without disabling IRQs (#1661 <https://github.com/tier4/agnocast/issues/1661>)
+  * ci(agnocast_kmod): run the KUnit suite on both default and PREEMPT_RT kernels (#1666 <https://github.com/tier4/agnocast/issues/1666>)
+  * fix(agnocast_kmod): unregister the exit tracepoint before stopping the exit worker (#1606 <https://github.com/tier4/agnocast/issues/1606>)
+  * fix(agnocast_kmod): make the exit tracepoint path atomic-safe on PREEMPT_RT (#1605 <https://github.com/tier4/agnocast/issues/1605>)
+
+ -- Koichi Imai <kotty.0704@gmail.com>  Wed, 11 Nov 2026 18:36:25 +0900
+
+agnocast-kmod-v2.4.1 (2.4.1-1) noble; urgency=medium
+
+  * chore(agnocast): warn that the kmod domain bridge is unsupported (#1626 <https://github.com/tier4/agnocast/issues/1626>)
+  * fix(agnocast_kmod): skip response topics and raise the topic list limit (#1617 <https://github.com/tier4/agnocast/issues/1617>)
+
+ -- Koichi Imai <kotty.0704@gmail.com>  Fri, 25 Sep 2026 09:25:08 +0900
+
+agnocast-kmod-v2.4.0 (2.4.0-1) noble; urgency=medium
+
+  * fix(agnocast_kmod): count qos_depth in messages the subscriber can be handed (#1602 <https://github.com/tier4/agnocast/issues/1602>)
+  * fix(agnocast_kmod): track the unlink daemon instead of inferring it from the process count (#1582 <https://github.com/tier4/agnocast/issues/1582>)
+  * feat(agnocastlib)[need-minor-update]: report the agnocast nodes in get_node_names() (#1573 <https://github.com/tier4/agnocast/issues/1573>)
+  * feat(agnocast_kmod)[need-minor-update]: add prefix domain bridge rules (#1547 <https://github.com/tier4/agnocast/issues/1547>)
+  * fix(agnocast_kmod): reject a domain bridge direction added after an endpoint joined (#1559 <https://github.com/tier4/agnocast/issues/1559>)
+  * fix(agnocast_kmod): keep bridge endpoints out of cross-domain delivery (#1557 <https://github.com/tier4/agnocast/issues/1557>)
+  * feat(agnocast_kmod)[need-minor-update]: count subscribers reachable across a domain bridge (#1542 <https://github.com/tier4/agnocast/issues/1542>)
+  * refactor(agnocast_kmod): split the domain bridge rule add path into helpers (#1539 <https://github.com/tier4/agnocast/issues/1539>)
+  * perf(agnocastlib)[need-minor-update]: exec the discovery agent directly instead of via ros2 run (#1473 <https://github.com/tier4/agnocast/issues/1473>)
+  * perf(agnocast_kmod): take read lock in receive/take ioctls (#1420 <https://github.com/tier4/agnocast/issues/1420>)
+  * perf(agnocast_kmod): precompute each publisher's notify list at registration (#1504 <https://github.com/tier4/agnocast/issues/1504>)
+  * fix(kmod): read-lock get_exit_process phase 1 and stop the exit-flag copy from leaking shm (#1520 <https://github.com/tier4/agnocast/issues/1520>)
+  * refactor(agnocast)[need-minor-update]: remove the subscriber MQ machinery eventfd made dead (#1503 <https://github.com/tier4/agnocast/issues/1503>)
+  * refactor(kmod)[need-minor-update]: rename performance bridge manager to bridge manager (#1513 <https://github.com/tier4/agnocast/issues/1513>)
+  * feat(agnocast)[need-minor-update]: replace POSIX MQ publish notification with eventfd (#1432 <https://github.com/tier4/agnocast/issues/1432>)
+  * fix(agnocast_kmod): build against the target kernel instead of the running one (#1514 <https://github.com/tier4/agnocast/issues/1514>)
+  * test(agnocast_kmod): move the discovery agent kunit cases out of add_process (#1509 <https://github.com/tier4/agnocast/issues/1509>)
+  * refactor(agnocast_kmod): funnel publisher/subscriber_info release through helpers (#1502 <https://github.com/tier4/agnocast/issues/1502>)
+  * feat(agnocast_kmod, agnocastlib)[needs minor version update]: notify renamed cross-domain subscribers on the canonical MQ (#1443 <https://github.com/tier4/agnocast/issues/1443>)
+  * feat(agnocast_kmod)[needs minor version update]: support cross-domain topic rename in the domain bridge (#1436 <https://github.com/tier4/agnocast/issues/1436>)
+  * feat(agnocast_kmod)[needs minor version update]: manage the discovery agent in a kmod registry (#1426 <https://github.com/tier4/agnocast/issues/1426>)
+  * feat(agnocast_kmod)[needs minor version update]: domain bridge for same-IPC-namespace cross-domain zero-copy (#1417 <https://github.com/tier4/agnocast/issues/1417>)
+  * refactor(agnocast_kmod): heap-allocate topic_struct behind a pointer (#1416 <https://github.com/tier4/agnocast/issues/1416>)
+  * feat(agnocast_ioctl_wrapper, ros2agnocast_discovery_agent): make cross-NS discovery and bridge decisions domain-aware (#1410 <https://github.com/tier4/agnocast/issues/1410>)
+  * feat(agnocast_kmod, agnocast_ioctl_wrapper)[needs minor version update]: make the kmod domain-aware (topic ioctls + bridge-manager spawn) (#1409 <https://github.com/tier4/agnocast/issues/1409>)
+  * feat(agnocast_kmod, agnocastlib)[need-minor-update]: isolate topics by ROS_DOMAIN_ID (#1398 <https://github.com/tier4/agnocast/issues/1398>)
+  * chore(docs, ros2agnocast, agnocast_kmod): reflect standard bridge removal (#1406 <https://github.com/tier4/agnocast/issues/1406>)
+
+ -- Koichi Imai <kotty.0704@gmail.com>  Tue, 01 Sep 2026 13:43:00 +0900
+
 agnocast-kmod-v2.3.5 (2.3.5-1) noble; urgency=medium
 
  -- Takahiro Ishikawa-Aso <sykwer@gmail.com>  Tue, 09 Jun 2026 18:30:00 +0900

@@ -40,6 +40,8 @@ public:
   {
     captured_log.clear();
     captured_warn_count = 0;
+    const rcutils_ret_t ret = rcutils_logging_initialize();
+    EXPECT_EQ(RCUTILS_RET_OK, ret);
     previous_ = rcutils_logging_get_output_handler();
     rcutils_logging_set_output_handler(capture_log_handler);
   }
@@ -234,4 +236,11 @@ TEST(AgnocastUtilsTest, validate_subscription_qos_liveliness_lease_duration_warn
     rclcpp::QoS(10).liveliness_lease_duration(rclcpp::Duration(1, 0)));
   EXPECT_EQ(captured_warn_count, 1);
   EXPECT_NE(captured_log.find("liveliness_lease_duration"), std::string::npos) << captured_log;
+}
+
+TEST(AgnocastUtilsTest, create_service_response_topic_name_appends_client_identity)
+{
+  EXPECT_EQ(
+    agnocast::create_service_response_topic_name("/srv/add", "/client_node", 7),
+    "/AGNOCAST_SRV_RESPONSE/srv/add_SEP_/client_node_SEP_7");
 }
