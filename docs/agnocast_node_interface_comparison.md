@@ -12,6 +12,7 @@ Since `rclcpp::Node` is composed of ten modular node interfaces, this document o
 **Key Characteristics of agnocast::Node**:
 
 - `agnocast::Node` is a node implementation that bypasses the RMW layer entirely (e.g., it does not create a DDS participant)
+- A process must call `agnocast::init()`, not `rclcpp::init()`, before it creates an `agnocast::Node`
 - Nodes inheriting from `agnocast::Node` must be executed with Agnocast-only executors (i.e., `AgnocastOnlySingleThreadedExecutor`, `AgnocastOnlyMultiThreadedExecutor` or `AgnocastOnlyCallbackIsolatedExecutor`)
 - Loading `agnocast::Node` into a Component Container is intentionally not supported (see [Section 5](#5-composable-node-considerations))
 
@@ -396,7 +397,7 @@ The following tables compare methods that are **directly defined** in each class
 
 | Aspect | agnocast | Notes |
 |--------|----------|-------|
-| Global context required | ✗ (Optional) | A node can be created without `agnocast::init()`, with the limitations in [Section 5](#5-composable-node-considerations) |
+| Global context required | ✓ | Call `agnocast::init()` before creating a node. `rclcpp::init()` does not replace it |
 | NodeOptions support | ✓ | Supports parameter_overrides, context, arguments, etc. |
 | Sub-nodes | ✗ | agnocast does not support sub-nodes |
 | Lifecycle nodes | ✗ | Not applicable |
@@ -416,7 +417,7 @@ Nothing rejects such a node when it is loaded, and its publishers and subscripti
 - `agnocast::ok()` always returns `false`, so `wait_for_service()` returns `false` immediately instead of waiting.
 - Arguments given to the container, such as remappings, do not apply to the node.
 
-The same holds for any other process that calls only `rclcpp::init()`.
+The same holds for any other process that calls only `rclcpp::init()`, which is why `agnocast::init()` is required.
 
 If you have a use case that needs `agnocast::Node` in a Component Container, please [open an issue](https://github.com/autowarefoundation/agnocast/issues). We can consider supporting it.
 
