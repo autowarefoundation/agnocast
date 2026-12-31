@@ -16,6 +16,7 @@
 #include <functional>
 #include <memory>
 #include <mutex>
+#include <vector>
 
 using namespace std::chrono_literals;
 
@@ -926,4 +927,33 @@ TYPED_TEST(PrepareEpollLivenessTest, liveness_probe_creates_no_strong_reference)
   EXPECT_EQ(validator_calls, 1);
   EXPECT_EQ(use_count_during_probe, 1);
   EXPECT_FALSE(info->need_epoll_update);
+}
+
+template <typename Handler>
+class HandleTimerEpollEventTest : public TestTimer
+{
+};
+
+TYPED_TEST_SUITE(HandleTimerEpollEventTest, PrepareEpollHandlerTypes);
+
+// Another thread can destroy a timer after epoll_wait() returned its event, before handle() runs.
+TYPED_TEST(HandleTimerEpollEventTest, event_of_a_destroyed_timer_is_ignored)
+{
+  // Arrange. The timer unregisters itself when it is destroyed.
+  const uint32_t timer_id = 1;
+  auto clock = std::make_shared<rclcpp::Clock>(RCL_STEADY_TIME);
+  auto timer = std::make_shared<agnocast::GenericTimer<std::function<void()>>>(
+    timer_id, 50ms, clock, std::function<void()>{[]() {}});
+  agnocast::register_timer_info(timer_id, timer, 50ms, nullptr, clock);
+  timer.reset();
+
+  std::mutex ready_mutex;
+  std::vector<agnocast::AgnocastExecutable> ready_executables;
+  TypeParam handler(getpid(), &ready_mutex, &ready_executables);
+
+  // Act. The process must not exit here.
+  handler.handle(timer_id);
+
+  // Assert
+  EXPECT_TRUE(ready_executables.empty());
 }
