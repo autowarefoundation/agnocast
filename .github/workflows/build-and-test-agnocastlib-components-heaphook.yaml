@@ -309,10 +309,11 @@ jobs:
   # requires an exact job name. This job uses the original name so existing branch
   # protection rules continue to work without manual changes.
   build-and-test-agnocastlib-heaphook:
-    # GitHub counts a skipped required check as passed, so use another name when this event
-    # does not run the tests. The required check then stays missing, or keeps its last result.
+    # When this event does not run the tests, use another name, so that this job does not stand
+    # in for the required check. Do not skip the job: GitHub counts a skipped required check as
+    # passed, and it does not evaluate the name of a skipped job.
     name: ${{ (github.event_name == 'push' || (contains(github.event.pull_request.labels.*.name, 'run-build-test') && (github.event.action != 'labeled' || github.event.label.name == 'run-build-test'))) && 'build-and-test-agnocastlib-heaphook' || 'build-and-test-agnocastlib-heaphook (not run)' }}
-    if: ${{ always() && (github.event_name == 'push' || (contains(github.event.pull_request.labels.*.name, 'run-build-test') && (github.event.action != 'labeled' || github.event.label.name == 'run-build-test'))) }}
+    if: ${{ always() }}
     needs: build-and-test-matrix
     runs-on: ubuntu-24.04
     steps:
