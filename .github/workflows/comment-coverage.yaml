@@ -50,4 +50,13 @@ jobs:
         run: |
           coverage_text=$(<coverage.txt)
           PR_NUMBER=$(<pr_number.txt)
-          gh pr comment "$PR_NUMBER" --repo "${{ github.repository }}" --body "$(echo -e '<details>\n<summary>Coverage Report (${{ matrix.ros_distro }})</summary>\n\n```\n'"$coverage_text"'\n```\n</details>')"
+          # Each push to a PR uploads a new report, so update the existing comment if there is one.
+          SUMMARY='<summary>Coverage Report (${{ matrix.ros_distro }})</summary>'
+          printf '<details>\n%s\n\n```\n%s\n```\n</details>\n' "$SUMMARY" "$coverage_text" > comment.md
+          COMMENT_ID=$(SUMMARY="$SUMMARY" gh api --paginate "repos/${{ github.repository }}/issues/${PR_NUMBER}/comments" \
+            --jq '.[] | select(.user.login == "github-actions[bot]" and (.body | contains(env.SUMMARY))) | .id' | tail -n 1)
+          if [ -n "$COMMENT_ID" ]; then
+            gh api --method PATCH "repos/${{ github.repository }}/issues/comments/${COMMENT_ID}" -F body=@comment.md > /dev/null
+          else
+            gh pr comment "$PR_NUMBER" --repo "${{ github.repository }}" --body-file comment.md
+          fi
