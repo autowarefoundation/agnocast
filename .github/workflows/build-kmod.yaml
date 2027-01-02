@@ -3,23 +3,41 @@ name: build-kmod
 on:
   pull_request:
     types:
+      - opened
+      - synchronize
+      - reopened
       - labeled
+
+# Once a PR has the run-build-test label, every push to it runs this workflow again and
+# cancels the run for the previous commit. Adding another label must not cancel that run,
+# so such an event gets a group of its own.
+concurrency:
+  group: ${{ github.workflow }}-${{ (contains(github.event.pull_request.labels.*.name, 'run-build-test') && (github.event.action != 'labeled' || github.event.label.name == 'run-build-test')) && github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: true
 
 jobs:
   build-kmod:
-    if: ${{ github.event.label.name == 'run-build-test' }}
+    # When this event does not run the tests, use another name, so that this job does not stand
+    # in for the required check. Do not skip the job: GitHub counts a skipped required check as
+    # passed, and it does not evaluate the name of a skipped job.
+    name: ${{ (contains(github.event.pull_request.labels.*.name, 'run-build-test') && (github.event.action != 'labeled' || github.event.label.name == 'run-build-test')) && 'build-kmod' || 'build-kmod (not run)' }}
     runs-on: ubuntu-24.04
+    env:
+      RUN_BUILD: ${{ contains(github.event.pull_request.labels.*.name, 'run-build-test') && (github.event.action != 'labeled' || github.event.label.name == 'run-build-test') }}
 
     steps:
     - name: Set PR fetch depth
+      if: env.RUN_BUILD == 'true'
       run: echo "PR_FETCH_DEPTH=$(( ${{ github.event.pull_request.commits }} + 1 ))" >> "${GITHUB_ENV}"
 
     - name: Checkout repository
+      if: env.RUN_BUILD == 'true'
       uses: actions/checkout@v4
       with:
         fetch-depth: ${{ env.PR_FETCH_DEPTH }}
 
     - name: Check for agnocast_kmod changes
+      if: env.RUN_BUILD == 'true'
       id: check_changes
       run: |
         set -e

@@ -13,17 +13,27 @@ name: kmod-integration-test
 on:
   pull_request:
     types:
+      - opened
+      - synchronize
+      - reopened
       - labeled
   push:
     branches:
       - main
+
+# Once a PR has the run-build-test label, every push to it runs this workflow again and
+# cancels the run for the previous commit. Adding another label must not cancel that run,
+# so such an event gets a group of its own.
+concurrency:
+  group: ${{ github.workflow }}-${{ (github.event_name == 'push' || (contains(github.event.pull_request.labels.*.name, 'run-build-test') && (github.event.action != 'labeled' || github.event.label.name == 'run-build-test'))) && (github.event.pull_request.number || github.sha) || github.run_id }}
+  cancel-in-progress: true
 
 env:
   RUST_TOOLCHAIN: "1.75.0"
 
 jobs:
   check-changes:
-    if: ${{ github.event_name == 'pull_request' && github.event.label.name == 'run-build-test' }}
+    if: ${{ github.event_name == 'pull_request' && contains(github.event.pull_request.labels.*.name, 'run-build-test') && (github.event.action != 'labeled' || github.event.label.name == 'run-build-test') }}
     runs-on: ubuntu-24.04
     outputs:
       relevant: ${{ steps.check_diff.outputs.relevant }}
@@ -271,7 +281,11 @@ jobs:
   # Summary job that provides a single status check for branch protection rules,
   # since matrix jobs report one status per combination.
   kmod-integration-test:
-    if: ${{ always() && (github.event_name == 'push' || github.event.label.name == 'run-build-test') }}
+    # When this event does not run the tests, use another name, so that this job does not stand
+    # in for the required check. Do not skip the job: GitHub counts a skipped required check as
+    # passed, and it does not evaluate the name of a skipped job.
+    name: ${{ (github.event_name == 'push' || (contains(github.event.pull_request.labels.*.name, 'run-build-test') && (github.event.action != 'labeled' || github.event.label.name == 'run-build-test'))) && 'kmod-integration-test' || 'kmod-integration-test (not run)' }}
+    if: ${{ always() }}
     needs: [check-changes, kmod-integration-test-matrix]
     runs-on: ubuntu-24.04
     steps:
